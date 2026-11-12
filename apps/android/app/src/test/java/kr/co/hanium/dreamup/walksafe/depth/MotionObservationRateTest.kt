@@ -9,6 +9,18 @@ import org.junit.Test
 import kotlin.math.abs
 
 class MotionObservationRateTest {
+    @Test fun samplingNearTwoHundredMillisecondsHasNoDoubleIntervalCliff() {
+        for (interval in listOf(199L, 200L, 201L)) {
+            val fixture = Fixture(SCENARIOS[1])
+            var firstMeasured: Long? = null
+            for (at in 0L..2_000L step interval) {
+                fixture.observe(at)
+                if (fixture.kinematics().timeToCollisionMs != null && firstMeasured == null) firstMeasured = at
+            }
+            assertTrue("interval=$interval first=$firstMeasured", firstMeasured != null && firstMeasured <= 600L + interval)
+            assertMeasuredMotion(SCENARIOS[1], fixture.estimate(), 2_000L / interval * interval, "$interval ms")
+        }
+    }
     @Test
     fun twoHertzObservationsRetainWorldRelativeAndCameraVelocities() {
         assertRateIndependentMotion(hz = 2)
@@ -525,3 +537,4 @@ class MotionObservationRateTest {
         fun depthClock(atMs: Long): Long = 9_000_000_000L + atMs * 1_000_000L
     }
 }
+

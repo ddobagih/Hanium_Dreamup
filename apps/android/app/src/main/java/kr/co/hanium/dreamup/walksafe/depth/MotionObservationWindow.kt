@@ -141,9 +141,15 @@ internal class MotionObservationWindow {
     private fun sample(history: List<DistanceObservation>, atMs: Long): List<DistanceObservation> {
         val latest = history.lastOrNull()?.takeIf { it.timestampMs == atMs } ?: return emptyList()
         val selected = mutableListOf(latest)
-        for (observation in history.asReversed().drop(1)) {
-            if (latest.timestampMs - observation.timestampMs > MAX_WINDOW_MS) break
-            if (selected.last().timestampMs - observation.timestampMs < MIN_SAMPLE_INTERVAL_MS) continue
+        // Choose the closest observation in each time bucket. A 199ms cadence must not
+        // accidentally become 398ms just because it falls 1ms short of a greedy cutoff.
+        val buckets = history.asReversed().drop(1)
+            .filter { latest.timestampMs - it.timestampMs in 1L..MAX_WINDOW_MS }
+            .groupBy { (latest.timestampMs - it.timestampMs + MIN_SAMPLE_INTERVAL_MS / 2) / MIN_SAMPLE_INTERVAL_MS }
+        for ((bucket, observations) in buckets.toSortedMap()) {
+            if (bucket == 0L) continue
+            val observation = observations.minBy { kotlin.math.abs(latest.timestampMs - it.timestampMs - bucket * MIN_SAMPLE_INTERVAL_MS) }
+            if (selected.last().timestampMs - observation.timestampMs < 100L) continue
             selected += observation
             if (selected.size >= 4 && latest.timestampMs - observation.timestampMs >= TARGET_SPAN_MS) break
         }
@@ -158,3 +164,4 @@ internal class MotionObservationWindow {
         const val TARGET_SPAN_MS = 1_500L
     }
 }
+

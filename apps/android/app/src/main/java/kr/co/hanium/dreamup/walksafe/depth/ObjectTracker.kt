@@ -838,7 +838,14 @@ class ObjectTracker(
         val spatiallyNonClosing = motionEstimate.observedAtMs == track.lastSeenAtMs &&
             motionEstimate.confidence >= 0.55f &&
             motionEstimate.relativeClosingSpeedMps?.let { it.isFinite() && it <= 0f } == true
-        val approachTimeMs = if (speedSupported && !spatiallyNonClosing)
+        val reference = usable.first().cameraPoseEvidence?.referenceId
+        val poseSupportsApproachTime = !track.requiresIndependentDistance() || usable.all { sample ->
+            sample.cameraPoseEvidence?.let { pose ->
+                pose.referenceId == reference && pose.referenceId >= 0L && pose.timestampMs == sample.timestampMs &&
+                    pose.objectCenterInAnchor(Point2(.5f, .5f), 1f) != null
+            } == true
+        }
+        val approachTimeMs = if (speedSupported && !spatiallyNonClosing && poseSupportsApproachTime)
             ((currentDistanceM / approachSpeed) * 1000f).toLong() else null
         return ApproachKinematics(
             trend = trend,
@@ -862,16 +869,18 @@ class ObjectTracker(
                     b.depthObservationTimestampNs <= a.depthObservationTimestampNs
             }
         ) return false
-        val firstPose = samples.firstOrNull()?.cameraPoseEvidence ?: return false
-        if (firstPose.referenceId < 0L ||
-            samples.mapNotNull {it.depthObservationTimestampNs?.takeIf { stamp -> stamp > 0L }}.distinct().size != samples.size
-        ) return false
+        // Missing pose cannot cancel rotation already visible in the other observations.
+        // With no rotation evidence, the scalar trend remains usable; TTC separately needs
+        // a complete valid pose history in the independent runtime path above.
+        val poses = samples.mapNotNull { sample -> sample.cameraPoseEvidence?.takeIf { pose ->
+            sample.source.trustedForStepGuidance && sample.confidence >= .55f && sample.confidence.isFinite() &&
+                pose.referenceId >= 0L && pose.timestampMs == sample.timestampMs &&
+                pose.objectCenterInAnchor(Point2(.5f, .5f), 1f) != null
+        } }
+        val firstPose = poses.firstOrNull() ?: return false
         var rotated = false
-        for (sample in samples) {
-            val pose = sample.cameraPoseEvidence ?: return false
-            if (!sample.source.trustedForStepGuidance || sample.confidence < 0.55f || !sample.confidence.isFinite() ||
-                pose.referenceId != firstPose.referenceId || pose.timestampMs != sample.timestampMs ||
-                pose.objectCenterInAnchor(Point2(.5f,.5f),1f) == null) return false
+        for (pose in poses) {
+            if (pose.referenceId != firstPose.referenceId) return true
             val alignment = pose.forwardX*firstPose.forwardX + pose.forwardY*firstPose.forwardY + pose.forwardZ*firstPose.forwardZ
             if (alignment < .9961947f) rotated = true
         }
@@ -1161,3 +1170,4 @@ private const val MAX_VISUAL_TREND_SAMPLES = 96
 private const val MAX_CONTINUOUS_CENTER_MOVE_NORM = 0.35f
 private const val MAX_CONTINUOUS_AREA_RATIO = 4f
 private const val MIN_COMPARABLE_AREA_NORM = 0.0001f
+

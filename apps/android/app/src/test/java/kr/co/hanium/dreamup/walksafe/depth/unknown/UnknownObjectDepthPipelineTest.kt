@@ -176,6 +176,24 @@ class UnknownObjectDepthPipelineTest {
         assertNull(recovered.objects.single().timeToCollisionMs)
     }
 
+    @Test fun alternatingIndependentRawAndFullKeepsRegionConfirmationWithoutMotion() {
+        val t = token(0)
+        val binary = BinaryImageMask.fromPackedRoi(width, height, 5, 5, 20, 20, ByteArray(50) { -1 })
+        val geometry = MaskPolygonExtractor().extract(DetectionCandidate(UNNAMED_OBSTACLE_CLASS, .99f,
+            RectNorm(.125f, .15625f, .5f, .625f)))
+        val stats = DepthStats(400, 1f, 1f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
+        val regions = UnknownProximityRegions()
+        val observations = (0..4).map { i ->
+            val sample = UnknownProximityRegions.Sample(0, binary, geometry,
+                if (i % 2 == 0) DepthSource.ARCORE_RAW_DEPTH else DepthSource.ARCORE_FULL_DEPTH,
+                stats, 1.1f, t.cpuImageTimestampNs + i * 250_000_000L, true)
+            regions.update(listOf(sample), 10_000L + i * 250L).single()
+        }
+        assertEquals(1, observations.map { it.regionId }.distinct().size)
+        assertEquals(5, observations.last().count)
+        assertEquals(1_000L, observations.last().stableMs)
+    }
+
     @Test fun regionSpeechUsesTheSameConservativeRiskDistanceAsTheMetricOutput() {
         val t = token(0)
         val c = capture(t)
