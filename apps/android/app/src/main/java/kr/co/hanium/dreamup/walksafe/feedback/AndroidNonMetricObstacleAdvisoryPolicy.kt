@@ -60,7 +60,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
 
     private data class Sighting(
         var consecutiveFrames: Int,
-        val firstSeenAtMs: Long,
+        var firstSeenAtMs: Long,
         var lastSeenAtMs: Long,
         var lastFrameId: Long,
         var observation: Observation,
@@ -89,6 +89,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
     private var nextQueueSequence = 0L
     private var lastGlobalDeliveryAtMs: Long? = null
     private var lastAcceptedFrameId: Long? = null
+    private var nextObservationId = 0L
 
     init {
         require(config.minStableFrames > 0) { "minStableFrames must be positive" }
@@ -108,20 +109,35 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         frameId: Long,
         nowMs: Long,
     ): NonMetricObstacleAdvisoryAction? {
-        if (!gate.allowed) {
-            reset()
-            return null
-        }
         pendingDelivery?.let { pending ->
             if (pending.state == DeliveryState.RESERVED && nowMs > pending.action.validUntilMs) {
                 pendingDelivery = null
             }
         }
         if (lastAcceptedFrameId?.let { frameId <= it } == true) return null
+        if (!gate.allowed) {
+            // Retire START permission immediately, but a brief IMU/detector gap must not
+            // erase delivered-speech cooldowns or turn the same object into a new identity.
+            queuedAdvisories.clear()
+            pendingDelivery = null
+            sightings.entries.removeAll { nowMs - it.value.lastSeenAtMs !in 0L..config.maxContinuityGapMs }
+            sightings.values.forEach { it.consecutiveFrames = 0; it.firstSeenAtMs = nowMs }
+            lastAcceptedFrameId = frameId
+            return null
+        }
         lastAcceptedFrameId = frameId
-        val observations = detections.mapNotNull(::toObservation)
-            .groupBy(Observation::key)
-            .mapNotNull { (_, candidates) -> candidates.maxByOrNull { it.candidate.visualPriority() } }
+        val rawObservations = detections.mapNotNull(::toObservation)
+        val matches = rawObservations.map { current -> sightings.values.filter { old ->
+            nowMs - old.lastSeenAtMs in 0L..config.maxContinuityGapMs &&
+                old.observation.categoryLabelKo == current.categoryLabelKo &&
+                old.observation.candidate.iouWith(current.candidate) >= config.minContinuityIou
+        } }
+        val observations = rawObservations.mapIndexed { index, current ->
+            val old = matches[index].singleOrNull()?.takeIf { candidate -> matches.count { candidate in it } == 1 }
+            current.copy(key = old?.observation?.key ?: "${current.key}#${++nextObservationId}")
+        }
+        val retentionMs = maxOf(config.perKeyIntervalMs, config.globalIntervalMs, config.maxContinuityGapMs) + config.actionTtlMs
+        lastDeliveredByKey.entries.removeAll { nowMs >= it.value && nowMs - it.value > retentionMs }
         val observedKeys = observations.mapTo(hashSetOf(), Observation::key)
         sightings.keys.retainAll(observedKeys)
         observations.forEach { observation ->
@@ -245,6 +261,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         nextQueueSequence = 0L
         lastGlobalDeliveryAtMs = null
         lastAcceptedFrameId = null
+        nextObservationId = 0L
     }
 
     private fun toObservation(candidate: DetectionCandidate): Observation? {
@@ -319,3 +336,4 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         )
     }
 }
+

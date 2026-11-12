@@ -524,6 +524,13 @@ class WalkSafeFeedbackPolicy(
         // Retain a briefly missing entry's FIFO position until its TTL, but evict it before any
         // current candidate when capacity is needed. It is never eligible for delivery while absent.
         val priority = compareBy<QueuedFeedback> { it.candidate.trackId !in currentByTrack }
+            .thenBy { queued ->
+                val candidate = queued.candidate
+                val last = lastTrackEmitAt[candidate.trackId]
+                last != null && nowMs - last < config.perTrackIntervalMs &&
+                    !isUrgentEscalation(candidate.level, completedTrackHistory[candidate.trackId]?.level) &&
+                    !isSameLevelRiskWorsening(candidate)
+            }
             .thenByDescending { it.candidate.level.ordinal }
             .thenBy { it.candidate.approachTimeMs?.takeIf { value -> value >= 0L } ?: Long.MAX_VALUE }
             .thenBy { it.candidate.riskDistanceM?.takeIf { value -> value.isFinite() && value > 0f } ?: Float.MAX_VALUE }
@@ -1019,3 +1026,4 @@ fun TrackedObjectDepth.toFeedbackCandidate(stale: Boolean = false): FeedbackCand
         collisionAssessment = collisionAssessment,
     )
 }
+
