@@ -62,7 +62,7 @@ object UnknownSpatialRelevance {
         val cameraForward = Vec3(pose.forwardX, pose.forwardY, pose.forwardZ)
         val travel = context.travelVelocityInAnchorMps?.takeIf { finite(it) && it.norm() in .15f..3.5f }
             ?.let { it - up * it.dot(up) }?.takeIf { it.norm() >= .15f }
-        val forward = (travel ?: (cameraForward - up * cameraForward.dot(up)))
+        val forward = (travel?.normalized() ?: (cameraForward - up * cameraForward.dot(up)))
             .takeIf { it.norm() >= .25f }?.normalized()
             ?: return uncertain("camera_vertical_travel_direction_unknown", range, confidence)
         val right = cross(forward, up).normalized()
@@ -168,3 +168,4 @@ object UnknownSpatialRelevance {
     private fun finite(point: Vec3) = point.x.isFinite() && point.y.isFinite() && point.z.isFinite()
     private fun cross(a: Vec3, b: Vec3) = Vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
+

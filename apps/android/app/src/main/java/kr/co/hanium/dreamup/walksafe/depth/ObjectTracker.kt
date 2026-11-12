@@ -535,7 +535,11 @@ class ObjectTracker(
             trackCount = tracks.size,
             geometryCount = geometries.size,
         ).filter { candidate ->
-            anchoredMatches.none { it.trackIndex == candidate.trackIndex || it.geometryIndex == candidate.geometryIndex }
+            // Retain disjoint alternatives in the ambiguity graph, but center proximity alone
+            // cannot transfer a departed object's distance to a different, disjoint object.
+            candidate.iou > 0f && anchoredMatches.none {
+                it.trackIndex == candidate.trackIndex || it.geometryIndex == candidate.geometryIndex
+            }
         }
         // S11-20: weak neighbors need not erase a complete, strongly separated correspondence.
         // Count changes, tied costs and crossing paths still cannot inherit the old identities.

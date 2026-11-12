@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UnknownSpatialRelevanceTest {
+    @Test fun acceptedSlowTravelDirectionDoesNotFallThroughTheUnitVectorGate() {
+        for (speed in listOf(.15f, .20f, .249f, .25f)) {
+            val evidence = UnknownSpatialRelevance.evaluate(patch(), context().copy(
+                travelVelocityInAnchorMps = Vec3(0f, 0f, speed)))
+            assertEquals("speed=$speed", UnknownSpatialDisposition.CORRIDOR_OBSTACLE, evidence.disposition)
+            assertTrue(evidence.reason.contains("measured_travel_direction"))
+        }
+    }
     private val pose = CameraPoseEvidence(1, 1000, 0f, 1.5f, 0f, 0f, 0f, 1f,
         CameraImageProjection(100, 100, 100f, 100f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f))
     private val up = Vec3(0f, 1f, 0f)
@@ -201,3 +209,4 @@ class UnknownSpatialRelevanceTest {
         assertNull(UnknownSpatialRelevance.evaluate(emptyList(), context()).nearestReliableRangeM)
     }
 }
+

@@ -6,6 +6,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DepthRecoveryReviewTest {
+    @Test fun disjointNearbyPersonCannotInheritPreviousPersonsDistance() {
+        val tracker = ObjectTracker()
+        fun person(x: Float) = MaskPolygonExtractor().extract(DetectionCandidate("person", .95f, RectNorm(x, .2f, .05f, .4f)))
+        val old = tracker.update(listOf(person(.3f)), 1_000L).single()
+        tracker.recordDistance(old, 1f, DepthSource.ARCORE_RAW_DEPTH, .9f, 1_000L)
+        val replacement = tracker.update(listOf(person(.37f)), 1_200L).single { it.lastSeenAtMs == 1_200L }
+        assertNotEquals(old.trackId, replacement.trackId)
+        assertTrue(replacement.distanceHistory.isEmpty())
+        assertEquals(1, replacement.ageFrames)
+    }
+    @Test fun overlappingOrdinaryMovementRetainsTheTrack() {
+        val tracker = ObjectTracker()
+        fun person(x: Float) = MaskPolygonExtractor().extract(DetectionCandidate("person", .95f, RectNorm(x, .2f, .1f, .4f)))
+        val old = tracker.update(listOf(person(.3f)), 1_000L).single()
+        val current = tracker.update(listOf(person(.32f)), 1_200L).single()
+        assertEquals(old.trackId, current.trackId)
+    }
     private fun kinematics(rotating: Boolean, missingPose: Int? = null, noPose: Boolean = false): ApproachKinematics {
         val tracker = ObjectTracker()
         val geometry = MaskPolygonExtractor().extract(DetectionCandidate("car", .95f, RectNorm(.3f, .2f, .4f, .5f)))
