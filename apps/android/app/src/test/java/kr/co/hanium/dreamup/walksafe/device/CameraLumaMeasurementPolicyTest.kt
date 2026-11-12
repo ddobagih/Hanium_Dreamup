@@ -6,6 +6,27 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CameraLumaMeasurementPolicyTest {
+    @Test fun cropBrightnessIgnoresDarkPixelsOutsideTheRecognitionRegion() {
+        val width = 8; val height = 6; val rowStride = 20; val pixelStride = 2
+        val buffer = ByteBuffer.allocate(rowStride * height + 3).apply { position(3) }
+        for (y in 2 until 4) for (x in 2 until 6) buffer.put(3 + y * rowStride + x * pixelStride, 255.toByte())
+        val cropped = requireNotNull(CameraLumaMeasurementPolicy.croppedPlane(buffer, width, height,
+            rowStride, pixelStride, 2, 2, 6, 4))
+        val reading = requireNotNull(CameraLumaMeasurementPolicy.measure(cropped, 4, 2, rowStride, pixelStride))
+        assertEquals(1.0, reading.normalizedBrightness, .00001)
+        assertEquals(0.0, reading.nearBlackFraction, .00001)
+        assertEquals(3, buffer.position())
+    }
+    @Test fun brightOutsidePixelsCannotHideADarkRecognitionCrop() {
+        val pixels = ByteArray(8 * 6) { 255.toByte() }
+        for (y in 2 until 4) for (x in 2 until 6) pixels[y * 8 + x] = 0
+        val cropped = requireNotNull(CameraLumaMeasurementPolicy.croppedPlane(ByteBuffer.wrap(pixels), 8, 6, 8, 1, 2, 2, 6, 4))
+        assertEquals(0.0, CameraLumaMeasurementPolicy.measure(cropped, 4, 2, 8, 1)!!.normalizedBrightness, .00001)
+    }
+    @Test fun invalidCropAndTruncatedPlaneRemainUnknown() {
+        assertNull(CameraLumaMeasurementPolicy.croppedPlane(ByteBuffer.allocate(48), 8, 6, 8, 1, -1, 0, 4, 4))
+        assertNull(CameraLumaMeasurementPolicy.croppedPlane(ByteBuffer.allocate(10), 8, 6, 8, 1, 2, 2, 6, 4))
+    }
     @Test
     fun `measures brightness and near-black fraction from packed plane`() {
         val result = CameraLumaMeasurementPolicy.measure(
@@ -81,3 +102,4 @@ class CameraLumaMeasurementPolicyTest {
         )
     }
 }
+

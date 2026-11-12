@@ -21,6 +21,8 @@ public final class DecodeResult {
     }
     public List<InstanceMask> instances() { return instances; }
     public int candidatesAboveConfidence() { return candidatesAboveConfidence; }
+    /** Candidates actually evaluated after box suppression, including empties during refill.
+     * May exceed MAX_DETECTIONS; returned nonempty instances remain capped there. */
     public int selectedBeforeEmptyMaskFilter() { return selectedBeforeEmptyMaskFilter; }
     public int emptyMasksDropped() { return selectedBeforeEmptyMaskFilter - instances.size(); }
     public long filterNmsNanos() { return filterNmsNanos; }
@@ -31,3 +33,4 @@ public final class DecodeResult {
     public long prototypePixelsComputed() { return prototypePixelsComputed; }
     public long sampledOutputPixels() { return sampledOutputPixels; }
 }
+

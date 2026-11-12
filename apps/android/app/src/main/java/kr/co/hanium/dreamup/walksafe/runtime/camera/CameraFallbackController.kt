@@ -21,6 +21,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.device.CameraLumaMeasurementPolicy
 
 internal enum class CameraFallbackStartReason(val fieldValue: String) {
     CAPABILITY_DISTANCE_UNAVAILABLE("capability_distance_unavailable"),
@@ -413,8 +414,8 @@ private class CameraXFallbackSource(
 private class ImageProxyFallbackAccess(private val proxy: ImageProxy) : CameraFallbackImageAccess {
     override val timestampNs get() = proxy.imageInfo.timestamp
     override val quarterTurns get() = (proxy.imageInfo.rotationDegrees / 90) % 4
-    override val width get() = proxy.width
-    override val height get() = proxy.height
+    override val width get() = proxy.cropRect.width()
+    override val height get() = proxy.cropRect.height()
     private var observedImage = false
     private var image: android.media.Image? = null
     override fun hasImage(): Boolean {
@@ -423,7 +424,10 @@ private class ImageProxyFallbackAccess(private val proxy: ImageProxy) : CameraFa
     }
     override fun <T> inspectLuma(block: (ByteBuffer?, Int?, Int?) -> T): T {
         val plane = proxy.planes.firstOrNull()
-        return block(plane?.buffer, plane?.rowStride, plane?.pixelStride)
+        val crop = proxy.cropRect
+        val pixels = plane?.let { CameraLumaMeasurementPolicy.croppedPlane(it.buffer,
+            proxy.width, proxy.height, it.rowStride, it.pixelStride, crop.left, crop.top, crop.right, crop.bottom) }
+        return block(pixels, plane?.rowStride, plane?.pixelStride)
     }
     override fun copyOwnedFrame(): OwnedYuvFrame? {
         if (!hasImage()) return null
@@ -431,3 +435,4 @@ private class ImageProxyFallbackAccess(private val proxy: ImageProxy) : CameraFa
     }
     override fun close() { proxy.close(); image = null }
 }
+
