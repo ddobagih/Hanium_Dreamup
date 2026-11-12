@@ -231,6 +231,18 @@ class VoiceInputSessionControllerBehaviorTest {
         session.directory.delete()
     }
 
+    @Test fun serverWakeDoesNotTreatCueAsSpokenPreparation() {
+        val f = Fixture(); f.environment.serverCommands = true
+        val session = WakeSession()
+        val wake = ForegroundWakeInputController(f.environment, session, f.presentation, f.platform, NoDiagnostics)
+        try {
+            wake.acknowledgeForegroundHomeWake(null, null)
+            f.platform.ack.finish(WakeAcknowledgementResult.COMPLETED)
+            assertEquals(0, session.cues)
+            assertEquals(1, session.started)
+        } finally { session.directory.delete() }
+    }
+
     @Test fun walkingWakeKeepsItsPageAndCannotCrossBackIntoHome() {
         val f = Fixture(); val session = WakeSession().apply { homeAvailable = false }
         f.environment.walkArea = true; f.environment.walkWake = true
@@ -440,6 +452,8 @@ class VoiceInputSessionControllerBehaviorTest {
     }
     private enum class Page { COMMAND, OTHER }
     private class Environment : VoiceInputEnvironment {
+        var serverCommands = false
+        override fun serverCommandRecognitionEnabled() = serverCommands
         var walkArea = false; var walkWake = false
         override fun walkAreaCommandAvailable() = walkArea
         override fun walkWakeContextAvailable() = walkWake

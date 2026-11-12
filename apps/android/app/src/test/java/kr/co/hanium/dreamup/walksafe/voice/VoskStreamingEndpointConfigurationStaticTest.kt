@@ -22,14 +22,16 @@ class VoskStreamingEndpointConfigurationStaticTest {
     }
 
     @Test
-    fun wakeEndpointingDefaultsToListeningModeAndCanBeChosenIndependently() {
-        assertTrue(probe.contains("listenUntilWake: Boolean = false"))
-        assertTrue(probe.contains("wakeEndpointing: Boolean = listenUntilWake"))
-        assertTrue(probe.contains("homeWakeEndpointing = wakeEndpointing"))
-        assertTrue(probe.contains("homeWakeEndpointing: Boolean,"))
-        assertTrue(probe.contains("homeWakeEndpointing = homeWakeEndpointing"))
-        assertEquals(1, Regex("homeWakeEndpointing = wakeEndpointing").findAll(probe).count())
-        assertEquals(0, Regex("homeWakeEndpointing = listenUntilWake").findAll(probe).count())
+    fun foregroundAndSessionWakeUseWhisperWithoutChangingLegacyVoskDecoding() {
+        val wakeStream = probe.substringAfter("private class AndroidVoskWakePhraseStream(")
+        val session = readSource("voice/HandsFreeVoiceController.kt")
+        assertTrue(wakeStream.contains("WhisperWakeTranscriber("))
+        assertFalse(wakeStream.contains("VoskStreamingTranscriber("))
+        assertFalse(wakeStream.contains("homeWakeEndpointing = homeWakeEndpointing"))
+        assertTrue(session.contains("WhisperWakeTranscriber("))
+        assertFalse(session.contains("VoskStreamingTranscriber("))
+        assertTrue(probe.contains("override fun onWakeDetected("))
+        assertTrue(session.contains("override fun onWakeDetected("))
     }
 
     @Test

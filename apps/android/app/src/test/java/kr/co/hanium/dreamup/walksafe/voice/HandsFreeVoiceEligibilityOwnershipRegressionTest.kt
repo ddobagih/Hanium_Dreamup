@@ -8,6 +8,40 @@ import org.junit.Test
 
 class HandsFreeVoiceEligibilityOwnershipRegressionTest {
     @Test
+    fun whisperWakeAcknowledgesOnceAndLateWakeAfterStopDoesNothing() = withFixture { f ->
+        val run = f.startRun()
+        f.stream.ready(run)
+        f.runtime.drain()
+        repeat(2) { f.stream.wake(run) }
+        f.runtime.drain()
+        assertEquals(1, f.acknowledgementPlays)
+        assertTrue(f.commands.isEmpty())
+        f.controller.stop()
+        f.stream.wake(run)
+        f.runtime.drain()
+        assertEquals(1, f.acknowledgementPlays)
+        assertTrue(f.commands.isEmpty())
+    }
+
+    @Test
+    fun whisperWakeRejectsQueuedOldRunAndWrongGeneration() = withFixture { f ->
+        val oldRun = f.startRun()
+        f.stream.ready(oldRun)
+        f.runtime.drain()
+        f.stream.wake(oldRun)
+        f.controller.stop()
+        val current = f.startRun()
+        f.stream.ready(current)
+        f.runtime.drain()
+        f.stream.wake(current, -1L)
+        f.runtime.drain()
+        assertEquals(0, f.acknowledgementPlays)
+        f.stream.wake(current)
+        f.runtime.drain()
+        assertEquals(1, f.acknowledgementPlays)
+    }
+
+    @Test
     fun replacedEligibilityPollCannotEndOrRescheduleIntoTheNewRun() {
         EligibilityReturn.entries.forEach { result ->
             withFixture { fixture ->
@@ -204,9 +238,9 @@ class HandsFreeVoiceEligibilityOwnershipRegressionTest {
         val controller = HandsFreeVoiceController(
             dependencies = HandsFreeVoiceDependencies(
                 runtime = runtime,
-                createStream = { listener, _, _ ->
+                createStream = { listener, _, generation ->
                     streamCreations += 1
-                    FakeStream(listener).also { stream = it }
+                    FakeStream(listener, generation).also { stream = it }
                 },
                 playAcknowledgement = { _ -> acknowledgementPlays += 1 },
                 cancelAcknowledgement = {},
@@ -249,6 +283,7 @@ class HandsFreeVoiceEligibilityOwnershipRegressionTest {
     /** Stream reservation and callback delivery only; no controller decisions. */
     private class FakeStream(
         private val listener: VoskStreamingListener,
+        private val generation: () -> Long,
     ) : HandsFreeStreamingPort {
         var lastReservedRunId = 0L
             private set
@@ -278,6 +313,10 @@ class HandsFreeVoiceEligibilityOwnershipRegressionTest {
         override fun close() {
             closeCalls += 1
             running = false
+        }
+
+        fun wake(runId: Long, inputGeneration: Long = generation()) {
+            listener.onWakeDetected(runId, inputGeneration)
         }
 
         fun ready(runId: Long) {

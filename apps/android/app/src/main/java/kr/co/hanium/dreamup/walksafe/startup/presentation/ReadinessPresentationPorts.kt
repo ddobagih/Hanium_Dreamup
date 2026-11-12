@@ -89,6 +89,7 @@ internal interface StartupCapabilityPresentationFacts {
     fun wakeSignal(): PostLoginDeviceCheckSignal
     fun voiceModelReady(): Boolean
     fun wakeProbeActive(): Boolean
+    fun wakeProbeListening(): Boolean = false
     fun wakeStartScheduled(): Boolean
     fun awaitingExplicitResume(): Boolean
     fun onboardingComplete(): Boolean

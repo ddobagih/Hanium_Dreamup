@@ -9355,6 +9355,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             },
             deviceValues = values,
             wakeProbeActive = wakeProbeActive,
+            wakeProbeListening = postLoginDeviceProbes.wakeListening,
             wakeReady = postLoginWakePhraseSignal == PostLoginDeviceCheckSignal.READY,
             wakeProbeRequired = deviceState == PostLoginDeviceCheckState.RUNNING &&
                 postLoginWakePhraseSignal == PostLoginDeviceCheckSignal.PENDING,
@@ -11852,6 +11853,7 @@ private fun openPostLoginDeviceCheckSettings() = voiceDataSettingsRecovery.openP
             override fun wakeSignal() = postLoginWakePhraseSignal
             override fun voiceModelReady() = handsFreeVoiceModelDirectory != null
             override fun wakeProbeActive() = postLoginDeviceProbes.wakeActive
+            override fun wakeProbeListening() = postLoginDeviceProbes.wakeListening
             override fun wakeStartScheduled() = postLoginDeviceProbes.wakeStartScheduled
             override fun awaitingExplicitResume() = permissionRecoveryGate.state == PermissionRecoveryGateState.AWAITING_EXPLICIT_RESUME
             override fun onboardingComplete() = firstRunOnboardingComplete()

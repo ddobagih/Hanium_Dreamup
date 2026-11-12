@@ -28,6 +28,8 @@ internal fun voskAudioInputFailure(code: Int): VoskStreamingError =
 
 internal interface VoskStreamingListener {
     fun onReady(runId: Long)
+    /** Experimental wake-only event, never represents a Vosk confidence score. */
+    fun onWakeDetected(runId: Long, inputGeneration: Long?) = Unit
     /** Decoder utterance endpoint, not physical microphone release. */
     fun onAudioEnd(runId: Long) = Unit
     fun onAudioEnd(runId: Long, inputGeneration: Long?) {

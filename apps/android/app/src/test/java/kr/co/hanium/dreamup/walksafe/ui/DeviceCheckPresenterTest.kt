@@ -120,7 +120,10 @@ class DeviceCheckPresenterTest {
         assertTrue(result.wakeInstructionVisible)
         assertTrue(result.wakeAction.visible)
         assertFalse(result.wakeAction.enabled)
-        assertEquals("길라잡이 호출어 듣는 중", result.wakeAction.text)
+        assertEquals("호출어 마이크 준비 중", result.wakeAction.text)
+        val listening = DeviceCheckPresenter.startupPresentation(facts.copy(wake = facts.wake.copy(probeListening = true)))
+        assertEquals("길라잡이 호출어 듣는 중", listening.wakeAction.text)
+        assertFalse(listening.wakeAction.enabled)
     }
 
     @Test

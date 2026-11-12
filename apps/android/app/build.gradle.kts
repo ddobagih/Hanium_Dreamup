@@ -256,6 +256,27 @@ val verifyBundledVoskModelAssets by tasks.registering {
     }
 }
 
+val verifyWhisperWakeAssets by tasks.registering {
+    doLast {
+        val root = file("src/main/assets/voice-models/whisper-wake")
+        val expected = mapOf(
+            "model.bin" to "777fc6ff35f369d1cab3e500197fad94a90e75d760bf0a6bedd849ef658194bf",
+            "vad.bin" to "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+        )
+        expected.forEach { (name, hash) ->
+            val asset = root.resolve(name)
+            check(asset.isFile) { "Missing Whisper wake asset: $name; see 음성_호출어_설치.md" }
+            val digest = MessageDigest.getInstance("SHA-256")
+            asset.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+            }
+            check(digest.digest().joinToString("") { "%02x".format(it) } == hash) { "Invalid Whisper wake asset: $name" }
+        }
+        check(file("src/main/jniLibs/arm64-v8a/libwakeprobe.so").isFile) { "Missing Whisper wake native library" }
+    }
+}
+
 val verifyBundledVoskModelAssetsRegression by tasks.registering {
     dependsOn(verifyBundledVoskModelAssets)
     doLast {
@@ -416,6 +437,7 @@ tasks.configureEach {
     if (name == "preReleaseBuild") dependsOn(validateWalkSafeSourceCommit)
     if (name == "mergeDebugAssets" || name == "mergeReleaseAssets" || name == "mergeMobileSamAssets") {
         dependsOn(verifyBundledVoskModelAssets)
+        dependsOn(verifyWhisperWakeAssets)
     }
     if (name == "mergeMobileSamAssets") dependsOn(verifyMobileSamAssets)
 }
@@ -471,7 +493,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "WALKSAFE_DEBUG_GATEWAY_ORIGIN_PINNED", "false")
         buildConfigField("boolean", "WALKSAFE_SERVER_STT_ENABLED",
-            "${providers.gradleProperty("walksafe.serverSttEnabled").orNull == "true"}")
+            "true")
         buildConfigField("String", "WALKSAFE_PRODUCT_ROLE", "\"USER\"")
         buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "$reportQueueEnabled")
         buildConfigField(

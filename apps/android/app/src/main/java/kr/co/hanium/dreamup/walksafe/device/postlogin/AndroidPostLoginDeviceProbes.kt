@@ -230,6 +230,8 @@ internal class AndroidPostLoginDeviceProbes(
 
     private var wakeProbe: PostLoginWakeProbe? = null
     val wakeActive get() = wakeProbe != null
+    var wakeListening = false
+        private set
     private var wakeReadyCue: PostLoginHapticProbe? = null
     private var wakeStart: Runnable? = null
     val wakeStartScheduled get() = wakeStart != null
@@ -249,6 +251,7 @@ internal class AndroidPostLoginDeviceProbes(
         locationTerminalFailure = null
         wakeSignal = PostLoginDeviceCheckSignal.PENDING
         wakeUserStarted = false
+        wakeListening = false
         hapticSignal = PostLoginDeviceCheckSignal.PENDING
     }
 
@@ -434,14 +437,17 @@ internal class AndroidPostLoginDeviceProbes(
         probe = wakeFactory.create(directory,
             onReady = {
                 if (wakeProbe === probe && isCurrent(binding)) {
+                    wakeListening = true
                     observer.wakeReady()
                     wakeReadyCue?.close()
                     wakeReadyCue = hapticFactory().also { it.requestTestVibration() }
+                    observer.changed()
                 }
             },
             onResult = { result ->
                 if (wakeProbe === probe) {
                     wakeProbe = null
+                    wakeListening = false
                     wakeReadyCue?.close()
                     wakeReadyCue = null
                     if (isCurrent(binding)) {
@@ -456,6 +462,7 @@ internal class AndroidPostLoginDeviceProbes(
             },
         )
         wakeProbe = probe
+        wakeListening = false
         if (!probe.start()) observer.navigationDiagnostic("postLoginDeviceCheck=vosk_probe_start_failed")
         else {
             observer.navigationDiagnostic("postLoginDeviceCheck=vosk_wake_phrase_listening")
@@ -470,6 +477,7 @@ internal class AndroidPostLoginDeviceProbes(
         wakeUserStarted = false
         val retired = wakeProbe
         wakeProbe = null
+        wakeListening = false
         retired?.cancel()
         wakeReadyCue?.close()
         wakeReadyCue = null

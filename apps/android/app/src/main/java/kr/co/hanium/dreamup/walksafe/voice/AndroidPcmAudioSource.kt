@@ -296,7 +296,10 @@ internal class AndroidPcmAudioSource(
             }
             val bufferSizeBytes = maxOf(
                 minBufferBytes,
-                READ_CHUNK_SAMPLES * BYTES_PER_PCM16_SAMPLE,
+                // Vosk decoding runs synchronously after each read and can briefly stall it.
+                // Device measurement: 60 ms platform buffer, 1.03 s decode stall, audio overflow.
+                // Keep two seconds (64 KB) for bursts; reads remain 20 ms, not two-second batches.
+                2 * SAMPLE_RATE_HZ * BYTES_PER_PCM16_SAMPLE,
             )
             return AudioRecord(
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,

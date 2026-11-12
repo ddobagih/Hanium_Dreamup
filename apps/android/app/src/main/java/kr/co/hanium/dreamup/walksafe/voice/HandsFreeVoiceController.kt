@@ -135,9 +135,8 @@ internal class HandsFreeVoiceController internal constructor(
         dependencies = HandsFreeVoiceDependencies(
             runtime = HandlerVoiceCallbackRuntime(mainHandler),
             createStream = { listener, isInputSuppressed, inputGeneration ->
-                val delegate = VoskStreamingTranscriber(
+                val delegate = WhisperWakeTranscriber(
                     context = context.applicationContext,
-                    modelDirectory = modelDirectory,
                     isInputSuppressed = isInputSuppressed,
                     listener = listener,
                     inputGeneration = inputGeneration,
@@ -203,6 +202,18 @@ internal class HandsFreeVoiceController internal constructor(
         object : VoskStreamingListener {
             override fun onReady(runId: Long) {
                 dependencies.runtime.post { handleReady(runId) }
+            }
+
+            override fun onWakeDetected(runId: Long, inputGeneration: Long?) {
+                dependencies.runtime.post {
+                    if (closed || activeRunId != runId || !eligibility().allowsListening() ||
+                        inputGeneration != stateMachine.snapshot().generation || shouldSuppressInput()) return@post
+                    when (stateMachine.snapshot()) {
+                        is HandsFreeVoiceState.WaitingForWakeWord,
+                        is HandsFreeVoiceState.WaitingForCommandResult -> acknowledgeWake(runId)
+                        else -> Unit
+                    }
+                }
             }
 
             override fun onTranscript(runId: Long, transcript: VoskTranscript) {

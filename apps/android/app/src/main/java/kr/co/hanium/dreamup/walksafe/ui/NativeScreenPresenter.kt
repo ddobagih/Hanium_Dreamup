@@ -87,6 +87,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         val voiceActionContentDescription: String,
         val deviceProgressMessage: String? = null,
         val wakeProbeRequired: Boolean = false,
+        val wakeProbeListening: Boolean = false,
     )
 
     data class PaneFacts(
@@ -324,7 +325,8 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
             }
             if (facts.deviceDetails) {
                 nativeDeviceCheckValues.forEach { (label, view) ->
-                    view.text = if (label == "호출어" && readiness.wakeProbeActive) "듣는 중"
+                    view.text = if (label == "호출어" && readiness.wakeProbeActive)
+                        if (readiness.wakeProbeListening) "듣는 중" else "마이크 준비 중"
                         else readiness.deviceValues[label] ?: "확인 중"
                     view.contentDescription = "$label: ${view.text}"
                 }

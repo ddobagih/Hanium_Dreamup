@@ -100,6 +100,7 @@ internal class DeviceCheckPresenter(
         val modelReady: Boolean,
         val probeActive: Boolean,
         val startScheduled: Boolean,
+        val probeListening: Boolean = false,
     )
 
     data class ConfirmationFacts(
@@ -527,7 +528,8 @@ internal class DeviceCheckPresenter(
             val needsWakePhrase = interactiveCheckRunning && facts.wake.signal == PostLoginDeviceCheckSignal.PENDING
             val wakeAction = ButtonPresentation(
                 text = when {
-                    facts.wake.probeActive -> "길라잡이 호출어 듣는 중"
+                    facts.wake.probeActive && facts.wake.probeListening -> "길라잡이 호출어 듣는 중"
+                    facts.wake.probeActive || facts.wake.startScheduled -> "호출어 마이크 준비 중"
                     !facts.wake.modelReady -> "호출어 음성 모델 준비 중"
                     else -> "호출어 테스트 시작"
                 },

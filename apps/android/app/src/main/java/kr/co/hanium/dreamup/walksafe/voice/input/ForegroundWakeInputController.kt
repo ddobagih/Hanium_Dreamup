@@ -113,8 +113,10 @@ internal class ForegroundWakeInputController(
                 return@play
             }
             if (command == null || environment.serverCommandRecognitionEnabled()) {
-                // A completed cue is the listening prompt; a failed cue uses the normal spoken prompt.
-                if (result == kr.co.hanium.dreamup.walksafe.voice.WakeAcknowledgementResult.COMPLETED) {
+                // Server recognition always follows the spoken preparation prompt.
+                if (result == kr.co.hanium.dreamup.walksafe.voice.WakeAcknowledgementResult.COMPLETED &&
+                    !environment.serverCommandRecognitionEnabled()
+                ) {
                     session.cueCompletedForCurrentRecognition()
                 }
                 session.startCommandRecognition()

@@ -164,6 +164,14 @@ internal class VoskWakePhraseProbe internal constructor(
             handleReady(runId)
         }
 
+        override fun onWakeDetected(runId: Long, inputGeneration: Long?) {
+            dispatcher.post {
+                if (!isInputCurrent(inputGeneration) || expireIfDue(State.LISTENING, runId)) return@post
+                finish(VoskWakePhraseProbeResult.available(), expectedState = State.LISTENING,
+                    expectedRunId = runId, expectedInputGeneration = inputGeneration)
+            }
+        }
+
         override fun onTranscript(runId: Long, transcript: VoskTranscript) {
             val capturedGeneration = runCatching(inputGeneration).getOrElse { return }
             onTranscript(runId, transcript, capturedGeneration)
@@ -510,9 +518,8 @@ private class AndroidVoskWakePhraseStream(
     inputGeneration: () -> Long?,
 ) : VoskWakePhraseStream {
     private var previousSuppression: Boolean? = null
-    private val transcriber = VoskStreamingTranscriber(
+    private val transcriber = WhisperWakeTranscriber(
         context = context,
-        modelDirectory = modelDirectory,
         isInputSuppressed = {
             val suppressed = isInputSuppressed()
             if (previousSuppression != suppressed) {
@@ -528,7 +535,6 @@ private class AndroidVoskWakePhraseStream(
             suppressed
         },
         listener = listener,
-        homeWakeEndpointing = homeWakeEndpointing,
         inputGeneration = inputGeneration,
     )
 

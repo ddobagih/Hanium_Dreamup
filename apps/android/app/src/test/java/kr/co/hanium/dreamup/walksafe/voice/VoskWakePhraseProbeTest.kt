@@ -8,6 +8,65 @@ import org.junit.Test
 
 class VoskWakePhraseProbeTest {
     @Test
+    fun whisperWakeIsDeliveredOnceWithoutInventingTranscriptConfidence() {
+        val h = ProbeHarness()
+        h.probe.start()
+        h.listener.onReady(7L)
+        repeat(2) { h.listener.onWakeDetected(7L, h.inputGeneration) }
+        h.dispatcher.runPosted()
+        assertEquals(listOf(VoskWakePhraseProbeResult.available()), h.results)
+        assertNull(h.results.single().commandTranscript)
+        assertEquals(1, h.stream.closeCount)
+    }
+
+    @Test
+    fun whisperWakeRejectsUnreadyOldRunAndOldInput() {
+        val h = ProbeHarness()
+        h.probe.start()
+        h.listener.onWakeDetected(7L, h.inputGeneration)
+        h.dispatcher.runPosted()
+        assertTrue(h.results.isEmpty())
+        h.listener.onReady(7L)
+        h.listener.onWakeDetected(6L, h.inputGeneration)
+        h.listener.onWakeDetected(7L, h.inputGeneration - 1L)
+        h.dispatcher.runPosted()
+        assertTrue(h.results.isEmpty())
+        h.listener.onWakeDetected(7L, h.inputGeneration)
+        h.dispatcher.runPosted()
+        assertEquals(listOf(VoskWakePhraseProbeResult.available()), h.results)
+    }
+
+    @Test
+    fun whisperWakeQueuedBeforeCancelOrScreenChangeCannotBecomeSuccess() {
+        for (cancel in listOf(false, true)) {
+            val h = ProbeHarness()
+            h.probe.start()
+            h.listener.onReady(7L)
+            h.dispatcher.runPosted()
+            h.listener.onWakeDetected(7L, h.inputGeneration)
+            if (cancel) h.probe.cancel() else h.inputGeneration++
+            h.dispatcher.runPosted()
+            if (cancel) assertEquals(VoskWakePhraseProbeFailure.CANCELLED, h.results.single().failure)
+            else { assertTrue(h.results.isEmpty()); h.probe.close() }
+        }
+    }
+
+    @Test
+    fun whisperWakeCannotOverrideSuppressionOrListeningDeadline() {
+        for (expired in listOf(false, true)) {
+            val h = ProbeHarness(timeoutMs = 20_000L)
+            h.probe.start()
+            h.listener.onReady(7L)
+            h.dispatcher.runPosted()
+            h.listener.onWakeDetected(7L, h.inputGeneration)
+            if (expired) h.dispatcher.nowMs = 20_000L else h.suppressed = true
+            h.dispatcher.runPosted()
+            if (expired) assertEquals(VoskWakePhraseProbeFailure.TIMEOUT, h.results.single().failure)
+            else { assertTrue(h.results.isEmpty()); h.probe.close() }
+        }
+    }
+
+    @Test
     fun lateReadyCannotBeatAnUndispatchedPreparationDeadlineOrBackwardsClock() {
         for (readyAt in listOf(21_000L, 21_001L, 999L)) {
             val h = ProbeHarness(timeoutMs = 20_000L)

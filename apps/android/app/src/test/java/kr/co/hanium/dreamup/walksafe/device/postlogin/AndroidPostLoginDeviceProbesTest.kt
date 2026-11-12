@@ -376,6 +376,7 @@ class AndroidPostLoginDeviceProbesTest {
         wake.ready()
         wake.result(VoskWakePhraseProbeResult.available())
         assertEquals(1, wake.cancelled)
+        assertFalse(f.probes.wakeListening)
         assertTrue(f.haptics.isEmpty())
         assertEquals(PostLoginDeviceCheckSignal.PENDING, f.probes.signals.wakePhrase)
         assertTrue(f.continued.isEmpty())
@@ -385,11 +386,15 @@ class AndroidPostLoginDeviceProbesTest {
         val f = Fixture()
         f.probes.beginWakeFromUserAction(f.binding); f.ui.fire(0L)
         val wake = f.wakes.single()
+        assertTrue(f.probes.wakeActive)
+        assertFalse(f.probes.wakeListening)
         wake.ready()
+        assertTrue(f.probes.wakeListening)
         assertEquals(1, f.haptics.single().requested)
         wake.result(VoskWakePhraseProbeResult.available())
         assertEquals(1, f.haptics.single().closed)
         assertFalse(f.probes.wakeActive)
+        assertFalse(f.probes.wakeListening)
         assertEquals(PostLoginDeviceCheckSignal.READY, f.probes.signals.wakePhrase)
     }
 
