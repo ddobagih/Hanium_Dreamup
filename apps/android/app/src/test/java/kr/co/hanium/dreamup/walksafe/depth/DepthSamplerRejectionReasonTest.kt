@@ -46,7 +46,7 @@ class DepthSamplerRejectionReasonTest {
     }
 
     @Test
-    fun supportedObjectKeepsItsStatisticsAndReportsRemovedPixelsSeparately() {
+    fun supportedBelowRangeBandWithholdsBackgroundAndKeepsRejectionReasonsSeparate() {
         val width = 20
         val mm = IntArray(width * width) { index ->
             when (index % width) {
@@ -67,9 +67,10 @@ class DepthSamplerRejectionReasonTest {
             roi,
         )
 
-        assertEquals(1.5f, mixed.medianM!!, 0.001f)
+        assertEquals(1.5f, baseline.medianM!!, 0.001f)
+        assertTrue(mixed.foregroundAmbiguous)
+        assertNull(mixed.medianM)
         assertEquals(baseline.validSampleCount, mixed.validSampleCount)
-        assertEquals(baseline.medianM, mixed.medianM)
         assertTrue(mixed.rejectedSamples.invalidZero > 0)
         assertTrue(mixed.rejectedSamples.tooNear > 0)
         assertTrue(mixed.rejectedSamples.tooFar > 0)
@@ -80,3 +81,4 @@ class DepthSamplerRejectionReasonTest {
         )
     }
 }
+

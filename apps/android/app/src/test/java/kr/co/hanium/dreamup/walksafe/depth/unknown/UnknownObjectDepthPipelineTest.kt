@@ -156,6 +156,46 @@ class UnknownObjectDepthPipelineTest {
         assertEquals(DepthSource.ARCORE_RAW_DEPTH, process(pipeline(), t, capture(t, both)).objects.single().source)
     }
 
+    @Test fun reusedKnownRawCannotHideCurrentFullAfterItsOriginalLeaseExpires() {
+        val p = pipeline()
+        val originalRaw = token(0).cpuImageTimestampNs
+        process(p, token(0))
+        val outputs = (1..6).map { i ->
+            val t = token(i)
+            val s = snapshot(t, rawTimestamp = originalRaw).copy(
+                fullDepth = DepthImage16(width, height, IntArray(width * height) { 800 }),
+                fullDepthTimestampNs = t.cpuImageTimestampNs,
+            )
+            process(p, t, capture(t, s))
+        }
+        assertEquals("ARCORE_RAW_DEPTH", outputs.first().observations.single().depth.source)
+        val recovered = outputs.last()
+        assertEquals("ARCORE_FULL_DEPTH", recovered.observations.single().depth.source)
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, recovered.objects.single().source)
+        assertEquals(.8f, recovered.objects.single().riskDistanceM!!, .001f)
+        assertNull(recovered.objects.single().timeToCollisionMs)
+    }
+
+    @Test fun regionSpeechUsesTheSameConservativeRiskDistanceAsTheMetricOutput() {
+        val t = token(0)
+        val c = capture(t)
+        val binary = BinaryImageMask.fromPackedRoi(width, height, 5, 5, 20, 20, ByteArray(50) { -1 })
+        val geometry = MaskPolygonExtractor().extract(DetectionCandidate(UNNAMED_OBSTACLE_CLASS, .99f,
+            RectNorm(.125f, .15625f, .5f, .625f)))
+        val stats = DepthStats(400, 1f, 2.78f, 2.4f, 2.4f, 2.8f, .2f, .1f, 1f, 0f)
+        val sample = UnknownProximityRegions.Sample(0, binary, geometry, DepthSource.ARCORE_RAW_DEPTH,
+            stats, 2.9f, t.cpuImageTimestampNs, true)
+        val region = UnknownProximityRegions.Observation(sample, "near-region", 4, 9_250L, 10_000L)
+        val method = UnknownObjectDepthPipeline::class.java.getDeclaredMethod("proximityOutput",
+            FrozenUnknownDepthCapture::class.java, UnknownProximityRegions.Observation::class.java, Long::class.javaPrimitiveType)
+        method.isAccessible = true
+        val out = method.invoke(pipeline(), c, region, clock) as TrackedObjectDepth
+        assertEquals(2.4f, out.riskDistanceM!!, .001f)
+        assertNotNull(out.userFacing.message)
+        assertTrue(out.userFacing.messageLevel >= MessageLevel.WARNING)
+        assertNull(out.timeToCollisionMs)
+    }
+
     @Test fun fullProximityBetweenFreshRawMasksDoesNotEraseRawMotionSupport() {
         val p = pipeline()
         val outputs = (0..12).map { i ->
@@ -337,3 +377,4 @@ class UnknownObjectDepthPipelineTest {
         assertNull(next.approachSpeedMps)
     }
 }
+

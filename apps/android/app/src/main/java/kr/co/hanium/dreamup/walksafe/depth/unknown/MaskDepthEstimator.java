@@ -465,6 +465,10 @@ public final class MaskDepthEstimator {
     }
     private List<SupportedLayer> nearerLayers(int id,double[] sorted,int start,int end,int[] valid,int validCount,
                                       int interior,DepthFrame d,Grid g,double dominantDepth) {
+        // A few intermediate depths can single-link a real foreground to the background cluster.
+        // Isolate the part already separated from the dominant surface BEFORE taking its median.
+        // Keep all existing support, confidence and spread checks; a lone near spike is still noise.
+        while(end>start&&dominantDepth-sorted[end-1]<=p.componentAgreementM)end--;
         if(end-start<p.minSamples)return List.of();
         double median=quantileSorted(sorted,start,end,.5);
         if(dominantDepth-median<=p.componentAgreementM)return List.of();
@@ -478,13 +482,18 @@ public final class MaskDepthEstimator {
         // Isolated low-depth noise must not become a near obstacle merely because it is the minimum.
         HashSet<Integer> remaining=new HashSet<>();double low=sorted[start],high=sorted[end-1];
         for(int k=0;k<validCount;k++){int pixel=valid[k];if(d.z(pixel)>=low&&d.z(pixel)<=high)remaining.add(pixel);}
-        int[] queue=new int[count];int width=g.c.depthWidth;List<SupportedLayer> regions=new ArrayList<>();
+        int[] queue=new int[count];int width=g.c.depthWidth,height=g.c.depthHeight;List<SupportedLayer> regions=new ArrayList<>();
         while(!remaining.isEmpty()) {
             int head=0,tail=0;int seed=remaining.iterator().next();remaining.remove(seed);queue[tail++]=seed;
             while(head<tail) {
-                int pixel=queue[head++],x=pixel%width;
-                for(int adjacent:new int[]{pixel-width,pixel+width,x>0?pixel-1:-1,x+1<width?pixel+1:-1})
-                    if(remaining.remove(adjacent))queue[tail++]=adjacent;
+                int pixel=queue[head++],x=pixel%width,y=pixel/width;
+                // Diagonal neighbors belong to the same sampled surface just like axial ones.
+                // Bounds are checked in both axes, so the last column cannot wrap to the next row.
+                for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+                    if(dx==0&&dy==0)continue;
+                    int nx=x+dx,ny=y+dy;
+                    if(nx>=0&&nx<width&&ny>=0&&ny<height&&remaining.remove(ny*width+nx))queue[tail++]=ny*width+nx;
+                }
             }
             if(tail<p.minSamples)continue;
             int[] pixels=Arrays.copyOf(queue,tail);
@@ -563,3 +572,4 @@ public final class MaskDepthEstimator {
     private static boolean finite(double... values){for(double v:values)if(!Double.isFinite(v))return false;return true;}
     private static void fail(String message){throw new IllegalArgumentException(message);}
 }
+

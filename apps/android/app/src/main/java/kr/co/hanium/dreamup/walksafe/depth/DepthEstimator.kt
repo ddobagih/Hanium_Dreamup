@@ -93,16 +93,17 @@ class ObjectDepthEstimator(
             null
         }
         // Full smoothing cannot establish that ambiguous nearer Raw support was just noise.
-        if (rawStats?.foregroundAmbiguous == true) return buildPseudoTrendResult(input, reasonHardGate = 0f)
+        val preferFreshFull = !input.hasRiskAge(DepthSource.ARCORE_RAW_DEPTH, riskGuidanceNowElapsedRealtimeMs) &&
+            input.hasRiskAge(DepthSource.ARCORE_FULL_DEPTH, riskGuidanceNowElapsedRealtimeMs)
+        if (rawStats?.foregroundAmbiguous == true && !preferFreshFull) {
+            return buildPseudoTrendResult(input, reasonHardGate = 0f)
+        }
         val rawUsable = rawStats != null && rawStats.validSampleCount >= MIN_RAW_VALID_SAMPLES && rawStats.medianM != null &&
             hasUsableCandidateConfidence(DepthSource.ARCORE_RAW_DEPTH, rawStats, input)
         val rawSupported = rawStats?.takeIf { rawUsable && it.hasSpatialSupport() }
         // S12-29: an old Raw capture may still be displayed, but cannot hide a Full capture
         // whose original observation is within the existing guidance age budget.
-        val evaluateFreshFull = rawSupported != null &&
-            !input.hasRiskAge(DepthSource.ARCORE_RAW_DEPTH, riskGuidanceNowElapsedRealtimeMs) &&
-            input.hasRiskAge(DepthSource.ARCORE_FULL_DEPTH, riskGuidanceNowElapsedRealtimeMs)
-        if (rawSupported != null && !evaluateFreshFull) {
+        if (rawSupported != null && !preferFreshFull) {
             return buildMetricResult(DepthSource.ARCORE_RAW_DEPTH, rawSupported, input, interpretPose = true)
         }
         // S11-6-F1: a usable Raw source without spatial support is kept aside as proximity-only
@@ -127,6 +128,16 @@ class ObjectDepthEstimator(
         val fullUsable = fullStats != null && fullStats.validSampleCount >= MIN_FULL_VALID_SAMPLES && fullStats.medianM != null &&
             hasUsableCandidateConfidence(DepthSource.ARCORE_FULL_DEPTH, fullStats, input)
         if (fullUsable && checkNotNull(fullStats).hasSpatialSupport()) {
+            // Full smoothing cannot release a current, independently supported near Raw band.
+            // This keeps Raw's existing proximity-only cap; it does not promote sparse support
+            // to a full object distance, STOP, motion, or TTC.
+            if (rawLimited != null && !preferFreshFull) {
+                val rawRisk = chooseRiskDistance(input.geometry.className, rawLimited, input.groundDistanceM)
+                val fullRisk = chooseRiskDistance(input.geometry.className, fullStats, input.groundDistanceM)
+                if (rawRisk != null && fullRisk != null && rawRisk < fullRisk) {
+                    return spatiallyLimitedResult(DepthSource.ARCORE_RAW_DEPTH, rawLimited, input)
+                }
+            }
             return buildMetricResult(DepthSource.ARCORE_FULL_DEPTH, fullStats, input, interpretPose = true)
         }
         // Failed Full admission does not remove Raw's separate, longer display allowance.
@@ -667,3 +678,4 @@ class ObjectDepthEstimator(
         const val PSEUDO_TREND_MIN_SPAN_MS = 400L
     }
 }
+

@@ -197,6 +197,7 @@ class DepthSampler {
         var tooNear = 0
         var tooFar = 0
         var lowConfidence = 0
+        val tooNearCandidates = mutableListOf<DepthCandidate>()
         val samples = candidates.mapNotNull { candidate ->
             // Candidates lie inside the image, so a missing value here is a zero/invalid pixel.
             val depth = depthImage.depthMetersAt(candidate.x, candidate.y)
@@ -213,6 +214,7 @@ class DepthSampler {
             }
             if (depth < options.minDepthM) {
                 tooNear += 1
+                tooNearCandidates += candidate
                 return@mapNotNull null
             }
             if (depth > options.maxDepthM) {
@@ -223,6 +225,13 @@ class DepthSampler {
         }
         val rejected = DepthSampleRejections(invalidZero, tooNear, tooFar, lowConfidence)
 
+        // A coherent out-of-range foreground is not evidence for the farther background.
+        // Keep the metric range gate, but apply the same support rule used for in-range
+        // foregrounds. Isolated or low-confidence near noise still cannot veto a distance.
+        if (hasNearSupport(tooNearCandidates, options.minValidSamples)) {
+            return emptyStats(samples.size, candidates.size, foregroundAmbiguous = true)
+                .copy(rejectedSamples = rejected)
+        }
         return robustStats(samples, candidates.size, options, candidates, depthImage.width, depthImage.height)
             .copy(rejectedSamples = rejected)
     }
@@ -291,11 +300,7 @@ class DepthSampler {
         val originalRiskPercentile = percentile(sortedDepths, 0.20f) ?: med
         val nearSamples = samples.filter { it.depthM < med - band }
         if (originalRiskPercentile < med - band ||
-            nearSamples.size >= options.minValidSamples || nearSamples.indices.any { index ->
-                (index + 1 until nearSamples.size).any { otherIndex ->
-                    nearSamples[index].candidate.isAdjacentTo(nearSamples[otherIndex].candidate)
-                }
-            }
+            hasNearSupport(nearSamples.map { it.candidate }, options.minValidSamples)
         ) {
             return emptyStats(validSampleCount = samples.size, totalSampleCount = totalSampleCount,
                 foregroundAmbiguous = true)
@@ -335,6 +340,11 @@ class DepthSampler {
             ) },
         )
     }
+
+    private fun hasNearSupport(candidates: List<DepthCandidate>, minimumSamples: Int): Boolean =
+        candidates.size >= minimumSamples || candidates.indices.any { index ->
+            (index + 1 until candidates.size).any { other -> candidates[index].isAdjacentTo(candidates[other]) }
+        }
 
     /**
      * S11-6: how many long-axis thirds of the in-region candidates hold a kept sample, divided by
@@ -444,3 +454,4 @@ fun percentile(sortedValues: List<Float>, q: Float): Float? {
     val weight = index - lower
     return sortedValues[lower] * (1 - weight) + sortedValues[upper] * weight
 }
+
