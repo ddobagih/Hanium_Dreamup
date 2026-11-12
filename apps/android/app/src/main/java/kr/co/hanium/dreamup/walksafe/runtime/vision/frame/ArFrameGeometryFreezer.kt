@@ -166,7 +166,7 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
             items += item
         }
         detections.asSequence().filter { detection ->
-            current.none { it.className == detection.className && it.bboxNorm == detection.bboxNorm }
+            !hasRepresentedDetection(detection, current)
         }.sortedByDescending { it.detectionConfidence }.take(GuidanceRecognitionDisplay.MAX_BOXES - items.size)
             .forEach { detection ->
                 items += GuidanceRecognitionDisplay.item(detection.className, detection.detectionConfidence,
@@ -178,4 +178,5 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
 
     private companion object { const val MAX_OVERLAY_DETECTION_BOXES = 5 }
 }
+
 

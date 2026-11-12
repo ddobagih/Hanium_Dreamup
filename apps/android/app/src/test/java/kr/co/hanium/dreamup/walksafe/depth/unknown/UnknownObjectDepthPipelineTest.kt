@@ -6,8 +6,19 @@ import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
 import org.junit.Assert.*
 import org.junit.Test
+import kr.co.hanium.dreamup.walksafe.CameraUnknownObservation
 
 class UnknownObjectDepthPipelineTest {
+    @Test fun hiddenDuplicateCannotTransitivelyRemoveASeparateVisibleRegion() {
+        val depth = process(pipeline(), token(0)).observations.single().depth
+        fun observation(id: String, left: Int, distance: Float) = UnknownDepthObservation(0,
+            BinaryImageMask.fromPackedRoi(width, height, left, 5, 20, 20, ByteArray(50) { -1 }),
+            depth, id, null, proximityDistanceM = distance)
+        val candidates = listOf(observation("a", 2, 1f), observation("b", 4, 1.1f), observation("c", 6, 1.2f))
+        val selected = CameraUnknownObservation.selectForDisplay(candidates, emptyList(), emptyList())
+        assertEquals(listOf("a", "c"), selected.map { it.feedbackId })
+        assertEquals(1, CameraUnknownObservation.selectForDisplay(candidates, emptyList(), emptyList(), limit = 1).size)
+    }
     private val width = 40
     private val height = 32
     private var clock = 100_050L

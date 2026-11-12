@@ -140,6 +140,7 @@ internal class DebugOverlayContinuity(
             nextRedrawDelayMs = when {
                 rendered.isEmpty() -> null
                 rendered.any { it.interpolated } -> 0L
+                ageMs <= STALE_AFTER_MS -> minOf(maxSourceAgeMs - ageMs, STALE_AFTER_MS + 1L - ageMs)
                 else -> maxSourceAgeMs - ageMs
             },
         )
@@ -223,3 +224,4 @@ internal class DebugOverlayContinuity(
         val transitions: List<Transition>,
     )
 }
+

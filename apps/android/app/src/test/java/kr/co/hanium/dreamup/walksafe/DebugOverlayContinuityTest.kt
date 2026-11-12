@@ -7,6 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DebugOverlayContinuityTest {
+    @Test fun stationaryOverlaySchedulesItsStaleBoundaryBeforeExpiry() {
+        val continuity = DebugOverlayContinuity()
+        continuity.update(listOf(box(0f)), 1L, 1_000L, 1_000L)
+        assertEquals(801L, continuity.render(1_000L).nextRedrawDelayMs)
+        assertFalse(continuity.render(1_800L).boxes.single().stale)
+        assertEquals(1L, continuity.render(1_800L).nextRedrawDelayMs)
+        assertTrue(continuity.render(1_801L).boxes.single().stale)
+        assertEquals(399L, continuity.render(1_801L).nextRedrawDelayMs)
+        assertTrue(continuity.render(2_200L).boxes.isEmpty())
+    }
     @Test
     fun smallMovementInterpolatesOnDisplayTimeAndStopsAtObservedTarget() {
         val continuity = DebugOverlayContinuity()
@@ -92,7 +102,7 @@ class DebugOverlayContinuityTest {
         val continuity = DebugOverlayContinuity()
         continuity.update(listOf(box(0f)), 1L, 1_000L, 1_100L)
 
-        assertEquals(1_100L, continuity.render(1_100L).nextRedrawDelayMs)
+        assertEquals(701L, continuity.render(1_100L).nextRedrawDelayMs)
         assertEquals(1, continuity.render(2_199L).boxes.size)
         assertTrue(continuity.render(2_200L).boxes.isEmpty())
         assertNull(continuity.render(2_200L).nextRedrawDelayMs)
@@ -276,3 +286,4 @@ class DebugOverlayContinuityTest {
         className = "person",
     )
 }
+
