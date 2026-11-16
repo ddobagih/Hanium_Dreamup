@@ -342,6 +342,7 @@ class ObjectDepthRuntimePipeline(
                     requireIndependentDepthObservation = requireIndependentDepthObservation || rawDepthMotionOnly,
                     rawDepthMotionOnly = rawDepthMotionOnly,
                     depthCaptureTimes = captureTimes,
+                    capturedAtElapsedRealtimeMs = capturedAtElapsedRealtimeMs,
                     materialPoint = materialPoints[track.trackId],
                     motionContext = motionContext.copy(
                         cameraPoseEvidence = snapshot.cameraPoseEvidence,

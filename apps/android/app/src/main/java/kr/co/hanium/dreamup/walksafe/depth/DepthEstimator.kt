@@ -30,6 +30,8 @@ data class ObjectDepthInput(
     /** Age attribution is separate from the stricter depth IDs admitted to motion history. */
     val depthCaptureTimes: DepthCaptureTimes? = null,
     val materialPoint: VisualMaterialPoint? = null,
+    /** Current visual capture's elapsed receipt, independent of AR Frame and depth clocks. */
+    val capturedAtElapsedRealtimeMs: Long? = null,
 )
 
 /** Only current, valid rotation-corrected image geometry can support a screen-side phrase. */

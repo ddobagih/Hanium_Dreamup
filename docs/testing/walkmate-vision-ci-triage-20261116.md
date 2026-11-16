@@ -8,6 +8,7 @@
 | [기준 43859494017 baseline](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43859494017/job/133272252013) | `bdf531d3b392bfd314ee479376ed964cc90bfe37` | 13,066개 / 실패 231 / 건너뜀 20 | 20개 통과 |
 | [비교 수정본 43859494017 reviewed](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43859494017/job/133272252322) | `8d7dd70668ee51da39ac51004e909c8226a1f8b2` | 13,131개 / 실패 248 / 건너뜀 20 | 20개 통과 |
 | [2단계 첫 보정 43864434395](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43864434395) | `6e4e90ef4d04c9b9371490f04f4cd2c3817da46e` | 13,140개 / 실패 236 / 건너뜀 20 | 20개 통과 |
+| [2단계 두 번째 보정 43869188338](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43869188338) | `8380a0babebb749db041154a2f9aac31c8b063f8` | 13,147개 / 실패 231 / 건너뜀 20 | 20개 통과 |
 
 기준과 수정본은 같은 JDK 21·SDK 36·고정 모델·worker 1개·Gradle 1.5GiB·Kotlin 4GiB 설정으로 실행했다. 기준 실패 231개는 두 수정본에서 같은 테스트 ID·오류로 남는다. Debug·AndroidTest·unsigned Release APK 조립과 Release BuildConfig 격리는 완료됐지만 전체 CI는 실패다.
 
@@ -32,6 +33,18 @@
 
 직접 비교용 Java 검증은 [수정 전 43866640184](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43866640184)에서 기준 4개 통과·수정본 14개 중 2개 실패를 확인했다. [보정 후 43867761319](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43867761319), 정확한 head `b9e9fbbb9a99cc1b2d420fd85e9c808be8ce2166`에서 기준 4개·보정본 17개가 통과했다. 새 장면 4개와 기존 전경 10개, 추가 보존 대조 3개다. 실제 0.7m 전경 180픽셀·최소 30픽셀·얇은 대각선을 유지했다. 잘못된 보정 출처 문자열로 게이트에서 차단됐던 초기 탐색 실행은 깊이 판정 증거로 사용하지 않는다.
 
+## 두 번째 보정의 Android 통합 결과
+
+추가 회귀는 0개다. 실패 231개 전부 기준과 ID·오류가 일치하며 기준에만 있는 실패·변경된 오류도 없다. 첫 보정의 남은 5개가 모두 통과했다. 깊이/점자 관련 suite는 각각 7·3개, Java 전경 13개·비교 장면 4개, 비수치 정책 31개·실제 발화 4개·전달 13개, 업로드 취소 클래스 37개 모두 통과했다. 단독 취소 사례도 1개 통과했다. Debug·AndroidTest·unsigned Release 조립과 Release BuildConfig 격리도 끝났다. 전체 CI의 기존 실패·건너뜀은 그대로 남긴다.
+
+## 조건부 100·67 후속
+
+100번은 GNSS elapsed 시각을 AR Frame 시각에서 빼는 혼용이다. 현재 영상 캡처의 elapsed 영수증을 ObjectDepthInput까지 전달해 같은 시계로 신선도를 확인한다. 시계 원점 차이·미래·오래된 값·누락·낮은 품질·보통 속도 대조 5개를 준비했다. 과거 깊이 시각이나 평가 시각으로 현재 캡처 시각을 대체하지 않는다.
+
+67번은 비동기 점자 완료 게시가 독립 미학습 후보 없이 공유 게이트를 다시 계산한 경로다. 같은 walk·원래 기한 내 독립 배치를 한 번 읽고 게이트와 실제 전달에 같은 배치를 쓴다. 새 대조 3개는 유효 배치, 만료·미래 완료·다른 walk, 기기 조건 불허를 비교한다. 두 수정의 실제 컴파일·전체 회귀는 다음 CI에서 검증한다.
+
+61번은 분석 콜백 이전 대기 제외가 여전히 남는다. CameraX 1.6.1의 ImageInfo.timestamp를 시스템 elapsed 시각으로 일괄 치환하지 않는다. [Camera2의 SENSOR_TIMESTAMP 계약](https://developer.android.com/reference/kotlin/android/hardware/camera2/CaptureResult#SENSOR_TIMESTAMP())에서 REALTIME과 UNKNOWN은 다른 시계 조건이다. 기기 타임스탬프 출처·휴면 전후·의도적 큐 대기를 측정해 출처별 변환을 검증한 뒤 구현한다. 현재는 검토 완료·코드 미해결이다.
+
 ## 다음 확인
 
-전체 Android CI에서 두 번째 보정을 확인한다. 기존 실패 231개는 해결된 것으로 처리하지 않으며, 기기점검 handoff 재현도 계속 기록한다. 이번 비교를 끝낸 뒤 조건부 69개 중 시계 100번 → 통합 경고 게이트 67번 → CameraX 지연 61번을 순서대로 검토한다. 모델 11개는 가중치·설정 해시 확인과 실제 정확도 평가를 구분하고, CameraX·ARCore·발화·발열·지연은 실기기 확인이 남는다.
+다음 Android CI에서 100·67 수정과 기존 231개 실패의 관계를 다시 확인한다. 기존 실패 231개는 해결된 것으로 처리하지 않으며, 기기점검 handoff 재현도 계속 기록한다. 이번 비교를 끝낸 뒤 조건부 69개 중 시계 100번 → 통합 경고 게이트 67번 → CameraX 지연 61번을 순서대로 검토한다. 모델 11개는 가중치·설정 해시 확인과 실제 정확도 평가를 구분하고, CameraX·ARCore·발화·발열·지연은 실기기 확인이 남는다.
