@@ -59,7 +59,7 @@ public class MaskDepthSurfaceContinuityProbeTest {
     private static MaskDepthEstimator.Result sample(int size, int[] values, IntPredicate foreground, double focal) {
         var frame = new MaskDepthEstimator.FrameIdentity("topology-probe", "capture", 1_000_000_000L, "camera_image");
         var calibration = new MaskDepthEstimator.Calibration(frame, size, size, size, size,
-            new double[]{1.0 / size, 0, 0, 0, 1.0 / size, 0, 0, 0, 1}, "synthetic",
+            new double[]{1.0 / size, 0, 0, 0, 1.0 / size, 0, 0, 0, 1}, "synthetic_calibration",
             new MaskDepthEstimator.Intrinsics(size, size, focal, focal, size / 2.0, size / 2.0));
         byte[] confidence = new byte[values.length];
         java.util.Arrays.fill(confidence, (byte)255);
