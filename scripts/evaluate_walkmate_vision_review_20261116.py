@@ -265,7 +265,12 @@ def main():
         full_class_cases=cases, coco_cases=coco_cases)
     (args.output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2)+"\n")
     np.savez_compressed(args.output / "native_outputs.npz", **native)
-    print("VISION_MODEL_REVIEW_REPORT "+json.dumps(report, ensure_ascii=False, separators=(",", ":")), flush=True)
+    header = {key: value for key, value in report.items() if key not in ("full_class_cases", "coco_cases")}
+    print("VISION_MODEL_REVIEW_HEADER "+json.dumps(header, ensure_ascii=False, separators=(",", ":")), flush=True)
+    for result in cases:
+        print("VISION_MODEL_REVIEW_CASE "+json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
+    for result in coco_cases:
+        print("VISION_MODEL_REVIEW_COCO "+json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
 
 
 if __name__ == "__main__":
