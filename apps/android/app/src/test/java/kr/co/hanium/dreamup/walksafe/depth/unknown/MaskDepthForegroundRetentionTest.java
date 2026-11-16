@@ -108,6 +108,31 @@ public class MaskDepthForegroundRetentionTest {
         assertTrue(result.nearerLayers.isEmpty());
     }
 
+
+    @Test public void twoCrossingThinForegroundLinesKeepTheirMeasuredNearRegion() {
+        int[] depths=uniform(2200);
+        for(int i=1;i<=30;i++){depths[i*SIZE+i]=700;depths[i*SIZE+(SIZE-1-i)]=700;}
+        MaskDepthEstimator.Result result=sample(depths,confidence(255));
+        assertEquals(MaskDepthEstimator.Status.PARTIAL,result.status);
+        assertEquals(1,result.nearerLayers.size());
+        assertEquals(.7,result.nearerLayers.get(0).axialDepthM,.001);
+        assertEquals(60,result.nearerLayers.get(0).inlierPixels);
+    }
+
+    @Test public void threeThinDiagonalBranchesKeepTheirMeasuredNearRegion() {
+        int[] depths=uniform(2200);
+        for(int i=0;i<=14;i++){
+            depths[(16-i)*SIZE+(16-i)]=700;
+            depths[(16-i)*SIZE+(16+i)]=700;
+            depths[(16+i)*SIZE+(16+i)]=700;
+        }
+        MaskDepthEstimator.Result result=sample(depths,confidence(255));
+        assertEquals(MaskDepthEstimator.Status.PARTIAL,result.status);
+        assertEquals(1,result.nearerLayers.size());
+        assertEquals(.7,result.nearerLayers.get(0).axialDepthM,.001);
+        assertEquals(43,result.nearerLayers.get(0).inlierPixels);
+    }
+
     private static void assertNoisySurfaceRemainsMeasured(int amplitudeMm) {
         int[] depths = new int[SIZE * SIZE];
         for (int i = 0; i < depths.length; i++) depths[i] = 1000 + (i % 5 - 2) * amplitudeMm / 2;
