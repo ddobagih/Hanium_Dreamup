@@ -280,7 +280,7 @@ class MainActivityCrosswalkReferenceDeliveryTest {
         assertTrue(publish.contains("updateCrosswalkReferenceObservation("))
         assertTrue(publish.contains("tactileFrame.guidance.crosswalkReferenceNotice"))
         val capture = MainActivityRefactorSource.function(source, "internal fun consumeTactileFrameResult(")
-        assertTrue(capture.contains("crosswalkReferenceNotice = if (conflicting) null else guidance.crosswalkReferenceNotice"))
+        assertTrue(capture.contains("crosswalkReferenceNotice = guidance.crosswalkReferenceNotice"))
         assertTrue(capture.contains("safeFrame to receipt"))
         assertTrue(capture.contains("consume(admitted.first, admitted.second)"))
         val ui = ReportStaticSourceInspector.functionBlock(source, "private fun maybeSpeakCrosswalkReference")

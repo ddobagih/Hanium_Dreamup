@@ -84,16 +84,17 @@ class PointClosestApproachPipelineRegressionTest {
             sequence(frames = 5, pointChange = { i, id -> if (i == 4) VisualMaterialPointId() else id }),
             sequence(frames = 5, pointChange = { i, id -> if (i == 4) null else id }),
         )
-        episodes.forEach { outputs ->
+        episodes.forEachIndexed { index, outputs ->
             assertNotNull(outputs[3].single().pointClosestApproach)
             val retired = outputs.last().single()
             assertNull(retired.pointClosestApproach)
-            assertNearStop(retired)
+            // Changed/missing pose cannot support the independent numerical countdown.
+            // Losing only the material point still preserves the valid scalar pose history.
+            if (index < 4) assertMeasuredWarningWithoutApproachTime(retired) else assertNearStop(retired)
         }
         val missingPose = sequence(poseChange = { _, _ -> null }).last().single()
         assertNull(missingPose.pointClosestApproach)
-        assertTrue(requireNotNull(missingPose.approachTimeMs) in 1_999L..2_001L)
-        assertNearStop(missingPose)
+        assertMeasuredWarningWithoutApproachTime(missingPose)
         val foreignPoseClock = sequence(frames = 5,
             poseChange = { i, p -> if (i == 4) p.copy(timestampMs = p.timestampMs - 1L) else p })
         assertNotNull(foreignPoseClock[3].single().pointClosestApproach)
@@ -210,6 +211,16 @@ class PointClosestApproachPipelineRegressionTest {
                 cameraImageTimestampNs = key.cameraTimestampNs, cameraPoseEvidence = poseChange(i, pose))
             pipeline.processTrackedObservation(snapshot, observation, mapper, key.frameId, key.capturedAtElapsedRealtimeMs)
         }
+    }
+
+    private fun assertMeasuredWarningWithoutApproachTime(output: TrackedObjectDepth) {
+        assertEquals(DepthAvailability.MEASURED, output.depthAvailability)
+        assertEquals(2f, requireNotNull(output.riskDistanceM), .001f)
+        assertNull(output.approachTimeMs)
+        assertNull(output.timeToCollisionMs)
+        assertEquals(CollisionAssessment.UNKNOWN, output.collisionAssessment)
+        assertEquals(MessageLevel.WARNING, output.userFacing.messageLevel)
+        assertFalse(requireNotNull(output.userFacing.message).contains("멈추세요"))
     }
 
     private fun assertNearStop(output: TrackedObjectDepth) {

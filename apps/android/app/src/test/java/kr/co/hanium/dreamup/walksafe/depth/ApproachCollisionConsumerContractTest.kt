@@ -15,7 +15,8 @@ class ApproachCollisionConsumerContractTest {
             val at = 1_000L + i * 300L
             val frameNs = at * 1_000_000L
             val cpuNs = 10_000_000_000_000L + frameNs
-            val snapshot = snapshot(at, cpuNs, 6_700 - i * 900, pose = null)
+            val snapshot = snapshot(at, cpuNs, 6_700 - i * 900, pose = CameraPoseEvidence(42L, at, 0f, 0f, 0f, 0f, 0f, -1f,
+                CameraImageProjection(SIZE, SIZE, 70f, 70f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f)))
             result = pipeline.process(snapshot, frameNs, at, listOf(detection),
                 mapper = mapper, mapperFrameId = frameNs, capturedAtElapsedRealtimeMs = at + 50_000L).single()
         }

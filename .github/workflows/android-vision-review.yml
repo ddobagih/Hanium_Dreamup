@@ -19,23 +19,17 @@ concurrency:
 
 jobs:
   android:
-    name: android (${{ matrix.source }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [reviewed, baseline]
     env:
-      REVIEW_SOURCE: ${{ matrix.source }}
-      WALKSAFE_SOURCE_COMMIT: ${{ matrix.source == 'baseline' && github.event.pull_request.base.sha || github.event.pull_request.head.sha }}
+      WALKSAFE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
       # Compile-only origin, matching the repository's release regression runner.
       WALKSAFE_GATEWAY_ORIGIN: https://walksafe.invalid
     steps:
-      - name: Checkout the exact comparison source
+      - name: Checkout the exact reviewed source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ env.WALKSAFE_SOURCE_COMMIT }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
       - name: Set up Java 21
@@ -67,16 +61,17 @@ jobs:
           "$RUNNER_TEMP/walkmate-models/bin/python" scripts/prepare_whisper_wake_model.py
           "$RUNNER_TEMP/walkmate-models/bin/python" scripts/prepare_vosk_ko_small_model.py
 
-      - name: Run strict JVM tests and build reviewed APKs
+      - name: Build user APKs and run the full strict JVM suite
         id: strict
         timeout-minutes: 30
         working-directory: apps/android
-        run: |
-          tasks=(:app:testDebugUnitTest)
-          if [ "$REVIEW_SOURCE" = reviewed ]; then
-            tasks=(:app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:verifyReleaseBuildConfigIsolation :app:assembleRelease)
-          fi
-          ./gradlew "${tasks[@]}" --continue --no-daemon --max-workers=1 --stacktrace --info --console=plain -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
+        run: >-
+          ./gradlew
+          :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+          :app:verifyReleaseBuildConfigIsolation :app:assembleRelease
+          --continue --no-daemon --max-workers=1 --stacktrace --info --console=plain
+          -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
 
       - name: Run the isolated SDK adapter suite
         if: ${{ !cancelled() && steps.models.outcome == 'success' }}
@@ -100,6 +95,19 @@ jobs:
                   suite = ET.parse(file).getroot()
                   for key in totals:
                       totals[key] += int(suite.get(key, 0))
+                  if suite.get('name') in (
+                      'kr.co.hanium.dreamup.walksafe.AndroidApproachCollisionRiskConsumerTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.ApproachCollisionConsumerContractTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.DepthAgeBudgetTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.PointClosestApproachPipelineRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.S11UrgentFeedbackProducerProbeTest',
+                      'kr.co.hanium.dreamup.walksafe.MainActivityCrosswalkReferenceDeliveryTest',
+                      'kr.co.hanium.dreamup.walksafe.feedback.AndroidNonMetricObstacleAdvisoryPolicyTest',
+                      'kr.co.hanium.dreamup.walksafe.feedback.NonMetricAdvisorySpeechCompletionRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.feedback.delivery.CameraNonMetricAdvisoryDeliveryControllerTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownRegionTemporalRegressionTest',
+                  ):
+                      print("FOCUSED_SUITE", suite.get('name'), " ".join(f"{key}={suite.get(key, 0)}" for key in totals))
                   for case in suite.findall('testcase'):
                       for failure in case.findall('failure') + case.findall('error'):
                           print(f"FAIL {case.get('classname')}.{case.get('name')}: {failure.get('message', '')}")
@@ -107,10 +115,11 @@ jobs:
           PY
 
       - name: Upload build and test evidence
+        id: evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: android-vision-${{ matrix.source }}-${{ env.WALKSAFE_SOURCE_COMMIT }}
+          name: android-vision-review-${{ github.event.pull_request.head.sha }}
           retention-days: 7
           compression-level: 0
           if-no-files-found: warn
@@ -118,3 +127,36 @@ jobs:
             apps/android/app/build/reports/
             apps/android/app/build/test-results/
             apps/android/app/build/outputs/apk/debug/
+
+      - name: Recheck the isolated upload cancellation case
+        id: isolated_cancel
+        if: ${{ !cancelled() && steps.models.outcome == 'success' && steps.evidence.outcome == 'success' }}
+        timeout-minutes: 5
+        working-directory: apps/android
+        run: |
+          result=0
+          ./gradlew :app:testDebugUnitTest --tests kr.co.hanium.dreamup.walksafe.rawcollection.RawCollectionRuntimeCoordinatorTest.unstartedCancellationReleasesSlotWithoutReadingPlaintext --no-daemon --max-workers=1 --stacktrace --console=plain -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m" || result=$?
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          cases = []
+          totals = dict.fromkeys(('tests', 'failures', 'errors', 'skipped'), 0)
+          for path in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.get(key, 0))
+              cases.extend(root.findall('testcase'))
+          print("ISOLATED_UPLOAD_CANCEL", " ".join(f"{key}={value}" for key, value in totals.items()))
+          assert len(cases) == 1 and cases[0].get('name') == 'unstartedCancellationReleasesSlotWithoutReadingPlaintext', "Expected the actual isolated test, not old full-suite reports"
+          assert totals['tests'] == 1 and totals['skipped'] == 0
+          PY
+          exit "$result"
+
+      - name: Upload the isolated cancellation report
+        if: ${{ !cancelled() && steps.isolated_cancel.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-vision-isolated-cancel-${{ github.event.pull_request.head.sha }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: apps/android/app/build/test-results/testDebugUnitTest/

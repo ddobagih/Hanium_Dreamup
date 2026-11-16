@@ -125,6 +125,18 @@ class AndroidApproachCollisionRiskConsumerTest {
             requireNotNull(original.observedAtElapsedRealtimeMs)))
     }
 
+
+    @Test fun missingPoseKeepsMeasuredDistanceWithoutInventingAnApproachCountdown() {
+        val output = namedSequence(finalMillimeters = 4_000, stepMillimeters = 900, includePose = false)
+        assertEquals(DepthAvailability.MEASURED, output.depthAvailability)
+        assertEquals(DepthSource.ARCORE_RAW_DEPTH, output.source)
+        assertEquals(4f, requireNotNull(output.riskDistanceM), .001f)
+        assertNull(output.approachTimeMs)
+        assertNull(output.timeToCollisionMs)
+        assertEquals(CollisionAssessment.UNKNOWN, output.collisionAssessment)
+        assertEquals(MessageLevel.NONE, output.userFacing.messageLevel)
+    }
+
     private fun assertCarried(output: TrackedObjectDepth, candidate: FeedbackCandidate) {
         assertEquals(output.approachTimeMs, candidate.approachTimeMs)
         assertEquals(candidate.timeToCollisionMs, candidate.approachTimeMs)
@@ -138,7 +150,7 @@ class AndroidApproachCollisionRiskConsumerTest {
     }
 
     private fun namedSequence(finalMillimeters: Int, stepMillimeters: Int,
-        stepMs: Long = 300L, startMs: Long = 1_000L): TrackedObjectDepth {
+        stepMs: Long = 300L, startMs: Long = 1_000L, includePose: Boolean = true): TrackedObjectDepth {
         val pipeline = ObjectDepthRuntimePipeline(rawDepthMotionOnly = true)
         var output: TrackedObjectDepth? = null
         for (i in 0..3) {
@@ -146,7 +158,9 @@ class AndroidApproachCollisionRiskConsumerTest {
             val frameId = at * 1_000_000L
             val cameraNs = 10_000_000_000_000L + frameId
             output = pipeline.process(snapshot(at, cameraNs, finalMillimeters + (3 - i) * stepMillimeters,
-                pose = null), frameId, at, listOf(detection), mapper = mapper, mapperFrameId = frameId,
+                pose = if (includePose) CameraPoseEvidence(42L, at, 0f, 0f, 0f, 0f, 0f, -1f,
+                CameraImageProjection(SIZE, SIZE, 70f, 70f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f)) else null),
+                frameId, at, listOf(detection), mapper = mapper, mapperFrameId = frameId,
                 capturedAtElapsedRealtimeMs = at + 50_000L).single()
         }
         return requireNotNull(output)

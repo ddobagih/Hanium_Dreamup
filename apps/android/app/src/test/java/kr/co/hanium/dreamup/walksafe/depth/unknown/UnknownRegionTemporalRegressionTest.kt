@@ -250,13 +250,40 @@ class UnknownRegionTemporalRegressionTest {
         }
     }
 
-    @Test fun rawToFullSourceChangeCannotBorrowIndependentHistoryOrDeduplicateSupport() {
+    @Test fun independentRawToFullCaptureKeepsRegionConfirmationButNotDuplicateSupport() {
         val regions = UnknownProximityRegions()
-        (0L..750L step 250L).forEach { regions.update(listOf(sample(atMs = it)), it) }
-        val changed = regions.update(listOf(sample(atMs = 1000L, source = DepthSource.ARCORE_FULL_DEPTH)), 1000L)
-        assertEquals(1, changed.single().count)
+        var previous: UnknownProximityRegions.Observation? = null
+        (0L..750L step 250L).forEach { previous = regions.update(listOf(sample(atMs = it)), it).single() }
+        val changed = regions.update(listOf(sample(atMs = 1000L, source = DepthSource.ARCORE_FULL_DEPTH)), 1000L).single()
+        // This ID owns a repeated measured region, never object velocity or TTC.
+        assertEquals(requireNotNull(previous).regionId, changed.regionId)
+        assertEquals(5, changed.count)
+        assertEquals(1_000L, changed.lastMs)
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, changed.sample.source)
+        // Two source records in one capture still cannot manufacture independent pixels.
         assertEquals(2, UnknownProximityRegions().update(listOf(sample(),
             sample(1, source = DepthSource.ARCORE_FULL_DEPTH)), 0L).size)
+    }
+
+    @Test fun equalOrOlderCrossSourceDepthCannotIncrementRegionConfirmation() {
+        for (offsetNs in listOf(0L, -1L)) {
+            val regions = UnknownProximityRegions()
+            val raw = regions.update(listOf(sample(atMs = 500L)), 500L).single()
+            val full = sample(atMs = 750L, source = DepthSource.ARCORE_FULL_DEPTH)
+                .copy(depthTimestampNs = raw.sample.depthTimestampNs + offsetNs)
+            val changed = regions.update(listOf(full), 750L).single()
+            assertEquals(1, changed.count)
+            assertNotEquals(raw.regionId, changed.regionId)
+        }
+    }
+
+    @Test fun reusedCrossSourceDepthCannotProduceANewConfirmationOrBorrowTheRawLease() {
+        val regions = UnknownProximityRegions()
+        val raw = regions.update(listOf(sample(atMs = 500L)), 500L).single()
+        val reused = sample(atMs = 750L, fresh = false, source = DepthSource.ARCORE_FULL_DEPTH)
+            .copy(depthTimestampNs = raw.sample.depthTimestampNs)
+        assertTrue(regions.update(listOf(reused), 750L).isEmpty())
+        assertTrue(regions.retainedRegionIds.isEmpty())
     }
 
     @Test fun reusedGeometryMismatchAndLongDuplicateOnlySequenceCannotRefreshEvidenceLifetime() {

@@ -93,6 +93,8 @@ class DepthAgeBudgetTest {
                 rawDepthTimestampNs = depthTimestampNs,
                 rawConfidenceTimestampNs = depthTimestampNs,
                 cameraImageTimestampNs = target.cameraTimestampNs,
+                cameraPoseEvidence = CameraPoseEvidence(42L, target.frameId / 1_000_000L, 0f, 0f, 0f, 0f, 0f, -1f,
+                CameraImageProjection(100, 100, 70f, 70f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f)),
             )
             last = pipeline.processTrackedObservation(
                 snapshot, observation(source, target), mapper, target.frameId, target.capturedAtElapsedRealtimeMs,
