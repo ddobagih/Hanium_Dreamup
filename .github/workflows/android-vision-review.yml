@@ -69,13 +69,18 @@ jobs:
           ./gradlew
           :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
           :app:verifyReleaseBuildConfigIsolation :app:assembleRelease
-          --continue --no-daemon --max-workers=2 --stacktrace --info --console=plain
+          --continue --no-daemon --max-workers=1 --stacktrace --info --console=plain
+          -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
 
       - name: Run the isolated SDK adapter suite
         if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         timeout-minutes: 8
         working-directory: apps/android
-        run: ./gradlew :app:testDebugSdkAdapterUnitTest --no-daemon --max-workers=2 --stacktrace --info --console=plain
+        run: >-
+          ./gradlew :app:testDebugSdkAdapterUnitTest --no-daemon --max-workers=1 --stacktrace --info --console=plain
+          -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
 
       - name: Summarize the actual JUnit reports
         if: ${{ !cancelled() }}

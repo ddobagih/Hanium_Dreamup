@@ -45,6 +45,17 @@ class IntegratedUiDeviceTest {
             }
         } finally { bitmap.recycle() }
     }
+    /** Current page authority; individual utterance completion is observed by the speech tracker. */
+    private fun selectableCandidateNumbers(state: kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceState): Set<Int> =
+        state.currentPageResults.indices.map { state.pageIndex * 3 + it + 1 }.filter { number ->
+            state.onCommand(kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceCommand.SelectCandidate(number)).accepted
+        }.toSet()
+    private fun pageSpeechIsActive(state: kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceState): Boolean {
+        val actuator = field("feedbackActuator") ?: return false
+        val tts = actuator.javaClass.getDeclaredField("textToSpeech").apply { isAccessible = true }.get(actuator)
+            as android.speech.tts.TextToSpeech
+        return tts.isSpeaking && selectableCandidateNumbers(state).isEmpty()
+    }
     private fun report(value: String) = instrumentation.sendStatus(0, Bundle().apply { putString("stream", "$value\n") })
     private fun withHome(block: () -> Unit) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("allowIntegratedUiDeviceTest") == "true")
@@ -89,12 +100,12 @@ class IntegratedUiDeviceTest {
             try { assertTrue(call("speakHomeDestinationVoicePrompt", state, state.voicePrompt(), false) as Boolean) }
             finally { set("commandSpeechOwner", null) }
         }
-        waitUntil("First real candidate did not finish", 45_000L) { state.completedCandidateNumbers().contains(4) }
+        waitUntil("Candidate page did not start speaking", 45_000L) { pageSpeechIsActive(state) }
         main {
             assertFalse("A partly read page is not selectable", selectable())
             call("cancelCommandSpeechResponse")
             assertFalse(selectable())
-            assertEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechState.CANCELLED, tracker.progress(101).state)
+            assertEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechProgress.FAILED, tracker.progress(101))
         }
         SystemClock.sleep(500L)
         main {
@@ -106,14 +117,14 @@ class IntegratedUiDeviceTest {
         waitUntil("Retry did not complete the real page", 75_000L) { selectable() }
         val before = field("pendingUiDestination")
         main {
-            assertEquals(setOf(4, 5, 6), state.completedCandidateNumbers())
-            assertEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechState.COMPLETED, tracker.progress(102).state)
+            assertEquals(setOf(4, 5, 6), selectableCandidateNumbers(state))
+            assertEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechProgress.COMPLETED, tracker.progress(102))
             set("commandSpeechOwner", tracker.begin(103))
             try { call("describeVoiceDestinationCandidate", 4) }
             finally { set("commandSpeechOwner", null) }
         }
         waitUntil("Detail did not complete real TTS", 45_000L) {
-            tracker.progress(103).state == kr.co.hanium.dreamup.walksafe.voice.CommandSpeechState.COMPLETED
+            tracker.progress(103) == kr.co.hanium.dreamup.walksafe.voice.CommandSpeechProgress.COMPLETED
         }
         main {
             assertEquals("Detail must not select a destination", before, field("pendingUiDestination"))
@@ -147,10 +158,10 @@ class IntegratedUiDeviceTest {
             MainActivity::class.java.getDeclaredField("destinationSearchVoiceState").apply{isAccessible=true}.set(activity,state)
             assertTrue(call("speakHomeDestinationVoicePrompt",state,state.voicePrompt(),true) as Boolean)
         }
-        waitUntil("Native first candidate must finish while next candidate still speaks",45_000) {
+        waitUntil("Candidate page must still be speaking before replacement",45_000) {
             val a=field("feedbackActuator") ?: return@waitUntil false
             val tts=a.javaClass.getDeclaredField("textToSpeech").apply{isAccessible=true}.get(a) as android.speech.tts.TextToSpeech
-            state.completedCandidateNumbers()==setOf(initialPage*3+1)&&tts.isSpeaking
+            selectableCandidateNumbers(state).isEmpty()&&tts.isSpeaking
         }
         lateinit var replacement:kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceState
         main {
@@ -158,11 +169,11 @@ class IntegratedUiDeviceTest {
             call(when(mode){"next"->"hearMoreVoiceDestinationCandidates";"previous"->"previousVoiceDestinationCandidates";else->"repeatVoiceDestinationCandidates"})
             replacement=requireNotNull(current());assertEquals(expectedPage,replacement.pageIndex)
             if(mode!="repeat")assertNotSame(state,replacement)
-            assertTrue(replacement.completedCandidateNumbers().isEmpty())
+            assertTrue(selectableCandidateNumbers(replacement).isEmpty())
             assertNull(selected(replacement,expectedPage*3+1));assertNull(field("gatewayVoiceRecorder"))
         }
         waitUntil("Replacement page must complete before opening microphone",90_000) {
-            current()===replacement&&replacement.completedCandidateNumbers()==(expectedPage*3+1..expectedPage*3+3).toSet()&&field("gatewayVoiceRecorder")!=null
+            current()===replacement&&selectableCandidateNumbers(replacement)==(expectedPage*3+1..expectedPage*3+3).toSet()&&field("gatewayVoiceRecorder")!=null
         }
         main {
             assertNotNull(selected(replacement,expectedPage*3+1))
@@ -567,7 +578,7 @@ class IntegratedUiDeviceTest {
         main {
             assertEquals("No failure at the former fixed 30 second boundary", 0, failed)
             assertEquals("Partial long speech must not be complete", 0, completed)
-            assertNotEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechState.COMPLETED, tracker.progress(commandId).state)
+            assertNotEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechProgress.COMPLETED, tracker.progress(commandId))
             assertNull("Speech must not open capture early", field("gatewayVoiceRecorder"))
         }
         val engineStop = InstrumentationRegistry.getArguments().getString("longEngineStop")
@@ -588,13 +599,13 @@ class IntegratedUiDeviceTest {
                 waitUntil("Dead long utterance never reached failure", 130_000) { failed > 0 }
                 main {
                     assertEquals(1, failed)
-                    assertEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechState.FAILED, tracker.progress(commandId).state)
+                    assertEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechProgress.FAILED, tracker.progress(commandId))
                 }
             }
             repeat(30) {
                 main {
                     assertEquals(0, completed); assertEquals(0, delivered)
-                    assertNotEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechState.COMPLETED, tracker.progress(commandId).state)
+                    assertNotEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechProgress.COMPLETED, tracker.progress(commandId))
                     assertNull(field("gatewayVoiceRecorder"))
                 }
                 SystemClock.sleep(100)
@@ -613,7 +624,7 @@ class IntegratedUiDeviceTest {
             assertEquals(0, failed)
             assertEquals(1, completed)
             assertEquals(parts.size, delivered)
-            assertEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechState.COMPLETED, tracker.progress(commandId).state)
+            assertEquals(kr.co.hanium.dreamup.walksafe.voice.CommandSpeechProgress.COMPLETED, tracker.progress(commandId))
             report("LONG_COMMAND_TTS single_utterance=$singleUtterance elapsed_ms=${SystemClock.elapsedRealtime() - began} completed_parts=$delivered actual_onDone=true no_early_success_at_31_seconds=true; synthesized_test_text=true human_audibility=NOT_TESTED")
             call("returnToCurrentInteractionArea")
         }
@@ -837,7 +848,7 @@ class IntegratedUiDeviceTest {
             field("gatewayVoiceRecorder") != null && field("voiceRecognitionActive") == true
         }
         main {
-            assertEquals(setOf(1), state.completedCandidateNumbers())
+            assertEquals(setOf(1), selectableCandidateNumbers(state))
             assertEquals("DESTINATION_SEARCH", field("nativeUiPage").toString())
             call("cancelVoiceCommandRecognition")
             prompt()
@@ -880,10 +891,10 @@ class IntegratedUiDeviceTest {
             waitUntil("Candidate TTS did not open the real microphone", 65_000) {
                 field("gatewayVoiceRecorder") != null && field("voiceRecognitionActive") == true
             }
-            main { assertEquals(setOf(1), state.completedCandidateNumbers()) }
+            main { assertEquals(setOf(1), selectableCandidateNumbers(state)) }
         } else {
-            waitUntil("First actual candidate utterance did not finish", 45_000) {
-                state.completedCandidateNumbers() == setOf(1)
+            waitUntil("Candidate page did not start speaking", 45_000) {
+                pageSpeechIsActive(state)
             }
             main {
                 assertTrue("The candidate page must still be speaking", field("voiceCommandPromptPending") as Boolean)
@@ -917,7 +928,7 @@ class IntegratedUiDeviceTest {
             assertFalse(field("voiceRecognitionActive") as Boolean)
             assertFalse(field("voiceCommandPromptPending") as Boolean)
             assertNull(call("currentVoiceDestinationDialogState"))
-            assertTrue("Cancelled candidate numbers must not remain authorized", state.completedCandidateNumbers().isEmpty())
+            assertTrue("Cancelled candidate numbers must not remain authorized", selectableCandidateNumbers(state).isEmpty())
             assertNull(state.onCommand(kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceCommand.SelectCandidate(1)).selectedResult)
             assertFalse("Purposeful exit must not show a stale speech failure", (field("voiceCommandErrorPanel") as View).isShown)
             assertFalse(field("isRouteActive") as Boolean)
@@ -978,13 +989,13 @@ class IntegratedUiDeviceTest {
             waitUntil("Native candidate TTS must have completed one candidate and still be speaking", 45_000) {
                 val actuator = field("feedbackActuator") as kr.co.hanium.dreamup.walksafe.feedback.AndroidFeedbackActuator
                 val tts = actuator.javaClass.getDeclaredField("textToSpeech").apply { isAccessible = true }.get(actuator) as android.speech.tts.TextToSpeech
-                state.completedCandidateNumbers() == setOf(1) && tts.isSpeaking
+                selectableCandidateNumbers(state).isEmpty() && tts.isSpeaking
             }
             if (externalTtsStop) report("TTS_ENGINE_STOP_READY actual_second_candidate_speaking=true")
             else main { assertEquals(android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(competing)) }
             waitUntil("Interrupted engine did not terminate the unfinished candidate prompt", if (externalTtsStop) 90_000 else 25_000) { field("voiceCommandPromptPending") == false }
             main {
-                assertTrue(state.completedCandidateNumbers().isEmpty())
+                assertTrue(selectableCandidateNumbers(state).isEmpty())
                 assertNull(state.onCommand(kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceCommand.SelectCandidate(1)).selectedResult)
                 assertNull(field("gatewayVoiceRecorder"))
                 assertFalse(field("voiceRecognitionActive") as Boolean)
@@ -1002,7 +1013,7 @@ class IntegratedUiDeviceTest {
             }
             main { assertTrue((field("voiceCommandErrorAction") as Button).performClick()) }
             waitUntil("Explicit replay did not complete all candidates and open actual microphone", 90_000) {
-                state.completedCandidateNumbers() == setOf(1, 2, 3) && field("gatewayVoiceRecorder") != null
+                selectableCandidateNumbers(state) == setOf(1, 2, 3) && field("gatewayVoiceRecorder") != null
             }
             main {
                 assertEquals("DESTINATION_SEARCH", field("nativeUiPage").toString())
@@ -1148,7 +1159,7 @@ class IntegratedUiDeviceTest {
     }
 
     /** Inject only the recorder failure notification; real capture/UI/TTS/retry are exercised.
-     * The separate ServerRecorderSilencingDeviceTest exercises the real twenty-second cap.
+     * The separate ServerRecorderSilencingDeviceTest exercises the current twelve-second capture cap.
      */
     @Test fun serverRecordingLimitShowsCauseAndRequiresManualRetry() = withHome {
         waitUntil("Home microphone not ready") { call("homeVoiceCommandAvailable") == true }

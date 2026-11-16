@@ -54,7 +54,7 @@ class ReportStoragePressureDeviceTest {
                 maxObservedHeap = maxOf(maxObservedHeap, runtime.totalMemory() - runtime.freeMemory())
             }
             assertNull(restored.nextForDrain(walk, receipt))
-            assertEquals(3, requireNotNull(restored.quarantinedReports(actor, 1L)).size)
+            assertEquals(3, restored.quarantinedSummaries(actor, 1L).size)
             assertTrue(restored.onAccountDeleted())
             assertNull(restored.enqueue(actor, metadata, jpeg, ReportQueuePriority.EXPLICIT, walk, receipt, 1L))
             instrumentation.sendStatus(0, Bundle().apply { putString("stream", "REPORT_STORAGE payload_bytes=${profile.maxPayloadBytes} entries=3 native_keystore=true restored=true quarantined=true wiped=true purge_fenced=true elapsed_ms=${SystemClock.elapsedRealtime()-started} sampled_heap_bytes=$maxObservedHeap peak_heap=NOT_MEASURED\n") })

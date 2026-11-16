@@ -74,7 +74,7 @@ class ReportQueueMaintenanceDeviceTest {
             "replace" -> {
                 requireNotNull(f.queue().nextForDrain()).use { assertTrue(queue.recordUploadFailure(it, permanent = true)) }
                 assertNull(f.queue().nextForDrain())
-                assertEquals(1, requireNotNull(f.queue().quarantinedReports("maintenance-test", 1L)).size)
+                assertEquals(1, f.queue().quarantinedSummaries("maintenance-test", 1L).size)
             }
             "purge" -> {
                 assertTrue(f.queue().onAccountDeleted()); assertFalse(f.file(id).exists())

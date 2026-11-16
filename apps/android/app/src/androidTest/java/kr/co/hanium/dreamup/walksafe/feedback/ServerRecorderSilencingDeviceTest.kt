@@ -16,8 +16,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class ServerRecorderSilencingDeviceTest {
-    /** Real 20-second native cap. Ignores the ordinary endpoint callback ONLY in this test
-     * to keep quiet-room capture running until the MediaRecorder cap, then requires deletion.
+    /** Real recorder with the current 12-second capture limit. No endpoint callback is installed
+     * so quiet-room capture reaches the limit, then requires deletion.
      * No audio is retained or uploaded; no claim about slow human speech accuracy.
      */
     @Test fun nativeDurationCapDiscardsAudioInsteadOfReturningATruncatedCommand() {
@@ -33,15 +33,15 @@ class ServerRecorderSilencingDeviceTest {
         try {
             val started = SystemClock.elapsedRealtime()
             scenario.onActivity {
-                recorder = ForegroundAacRecorder(directory, onCaptureLimitExceeded = {
+                recorder = ForegroundAacRecorder(directory, onLimitReached = {
                     callbacks++
                     exceeded.countDown()
-                }) { /* Keep native capture alive to reach the real duration cap. */ }
+                })
                 assertTrue(recorder!!.start())
             }
             assertTrue("Native duration limit must discard audio", exceeded.await(25, TimeUnit.SECONDS))
             val elapsed = SystemClock.elapsedRealtime() - started
-            assertTrue("Expected the unchanged twenty-second bound", elapsed in 19_000L..25_000L)
+            assertTrue("Expected the current twelve-second bound", elapsed in 11_000L..17_000L)
             scenario.onActivity {
                 assertFalse(recorder!!.isRecording)
                 assertNull("No truncated audio may escape via a later stop", recorder!!.stop())
@@ -79,7 +79,10 @@ class ServerRecorderSilencingDeviceTest {
             Intent(context, RuntimeCalibrationTestHostActivity::class.java))
         try {
             scenario.onActivity {
-                recorder = ForegroundAacRecorder(directory, onInputSilenced = { silenced.countDown() }) { limits++ }
+                recorder = ForegroundAacRecorder(directory, onLimitReached = { limits++ }, onInputFailure = { failure ->
+                    assertEquals(kr.co.hanium.dreamup.walksafe.voice.VoiceInputFailure.SILENCED, failure)
+                    silenced.countDown()
+                })
                 assertTrue("Real AAC microphone start failed", recorder!!.start())
             }
             mode("ignore")

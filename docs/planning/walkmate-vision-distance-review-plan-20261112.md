@@ -177,6 +177,10 @@
 - Debug APK·Debug AndroidTest APK 컴파일·전체 strict JVM suite·Release BuildConfig 격리·unsigned Release APK를 검사한다. SDK 기본값을 쓰는 기존 allowlist 어댑터 검사는 별도 Gradle 호출로 유지한다.
 - Release의 `https://walksafe.invalid`는 기존 회귀 실행기와 같은 컴파일 전용 주소다. 실제 서버 연결·출시 승인·실기기 실행을 의미하지 않는다.
 - SDK와 Vosk/Whisper 모델 준비는 [CI 실행 43819194324](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43819194324)에서 성공했다. 전체 앱 조립·테스트의 최종 결과는 해당 실행과 수정 후 재실행에서 확인하며, 실행 시작만으로 완료 처리하지 않는다.
+- 같은 실행의 로그에서 `:app:assembleDebug` 완료를 확인했다(기준 `0892f31a`). CameraX/ARCore를 포함한 앱 본체의 Debug 컴파일·패키징은 통과했다. 전체 호출은 이후 진단을 위해 취소했으므로 전체 Gradle PASS로 기록하지 않는다.
+- 기기 테스트 소스 6개 파일에서 과거 API 참조로 컴파일 오류가 확인됐다. 녹음 콜백은 현재의 `onLimitReached`·`onInputFailure`로, 격리 신고 조회는 `quarantinedSummaries`로 맞췄다. 후보 선택 검사는 현재 페이지의 `onCommand` 권한을 사용하며, 개별 후보 완료 이력과 페이지 전체의 선택 권한을 혼동하지 않도록 조정했다. 음성 진행 상태는 현재 `CommandSpeechProgress` 계약을 사용한다.
+- 녹음 한도 검사는 현재 생산 코드의 12초 경계를 검증하도록 고쳤다. 한도 전 조용한 구간에서 검사 자체의 빈 콜백 때문에 폴링이 끝나지 않도록 endpoint 콜백을 설치하지 않는다. 실제 녹음·삭제 검사는 여전히 실기기 미실시다.
+- 긴 빌드의 원인은 Kotlin 컴파일의 `OutOfMemoryError: GC overhead limit exceeded`로 확인했다. CI에 한해 worker 1개, Gradle heap 1.5GiB·Kotlin daemon heap 4GiB를 지정하고 상세 로그를 남긴다. 수정 후 전체 Gradle/JUnit 결과와 기기 테스트 컴파일 결과는 재실행으로 확인한다.
 
 ## 후속 2단계: 기존 수정의 부작용 재검토
 
