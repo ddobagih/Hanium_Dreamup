@@ -181,6 +181,8 @@
 - 기기 테스트 소스 6개 파일에서 과거 API 참조로 컴파일 오류가 확인됐다. 녹음 콜백은 현재의 `onLimitReached`·`onInputFailure`로, 격리 신고 조회는 `quarantinedSummaries`로 맞췄다. 후보 선택 검사는 현재 페이지의 `onCommand` 권한을 사용하며, 개별 후보 완료 이력과 페이지 전체의 선택 권한을 혼동하지 않도록 조정했다. 음성 진행 상태는 현재 `CommandSpeechProgress` 계약을 사용한다.
 - 녹음 한도 검사는 현재 생산 코드의 12초 경계를 검증하도록 고쳤다. 한도 전 조용한 구간에서 검사 자체의 빈 콜백 때문에 폴링이 끝나지 않도록 endpoint 콜백을 설치하지 않는다. 실제 녹음·삭제 검사는 여전히 실기기 미실시다.
 - 긴 빌드의 원인은 Kotlin 컴파일의 `OutOfMemoryError: GC overhead limit exceeded`로 확인했다. CI에 한해 worker 1개, Gradle heap 1.5GiB·Kotlin daemon heap 4GiB를 지정하고 상세 로그를 남긴다. 수정 후 전체 Gradle/JUnit 결과와 기기 테스트 컴파일 결과는 재실행으로 확인한다.
+- 별도 로그에서 AndroidTest asset 병합 오류도 확인했다. `account-email.json`이 기본 asset 폴더와 기존 `contracts/test-vectors` source set에 같은 SHA-256으로 중복돼 있었다. 기본 폴더의 사본만 제거하고 공통 벡터와 기존 `assets.open("account-email.json")` 경로를 유지한다.
+- AndroidTest APK 컴파일과 휴대전화 실행은 별도다. `IntegratedUiDeviceTest`의 과거 private-field reflection fixture는 현재 컨트롤러 분리 이후 실제 실행 가능 여부를 검증하지 않았다. 이번 API 참조 수정이나 APK 조립 성공을 그 UI 테스트의 실기기 통과로 기록하지 않는다.
 
 ## 후속 2단계: 기존 수정의 부작용 재검토
 
