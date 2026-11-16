@@ -106,6 +106,11 @@ jobs:
                       'kr.co.hanium.dreamup.walksafe.feedback.NonMetricAdvisorySpeechCompletionRegressionTest',
                       'kr.co.hanium.dreamup.walksafe.feedback.delivery.CameraNonMetricAdvisoryDeliveryControllerTest',
                       'kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownRegionTemporalRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownIndependentRegionRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.unknown.MaskDepthForegroundRetentionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.unknown.MaskDepthSurfaceContinuityProbeTest',
+                      'kr.co.hanium.dreamup.walksafe.navigation.TactileCenterlineTangentConsumerRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.rawcollection.RawCollectionRuntimeCoordinatorTest',
                   ):
                       print("FOCUSED_SUITE", suite.get('name'), " ".join(f"{key}={suite.get(key, 0)}" for key in totals))
                   for case in suite.findall('testcase'):

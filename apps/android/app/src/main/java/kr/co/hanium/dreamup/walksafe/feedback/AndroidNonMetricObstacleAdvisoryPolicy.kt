@@ -109,7 +109,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         frameId: Long,
         nowMs: Long,
     ): NonMetricObstacleAdvisoryAction? {
-        val retentionMs = maxOf(config.perKeyIntervalMs, config.globalIntervalMs, config.maxContinuityGapMs) + config.actionTtlMs
+        val retentionMs = maxOf(config.perKeyIntervalMs, config.globalIntervalMs, config.maxContinuityGapMs)
         lastDeliveredByKey.entries.removeAll { nowMs >= it.value && nowMs - it.value > retentionMs }
         fun identityReusable(sighting: Sighting): Boolean {
             if (nowMs < sighting.lastSeenAtMs) return false

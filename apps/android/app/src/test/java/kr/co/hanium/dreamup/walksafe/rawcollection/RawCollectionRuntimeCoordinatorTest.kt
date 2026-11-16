@@ -414,13 +414,23 @@ class RawCollectionRuntimeCoordinatorTest {
 
     @Test
     fun unstartedCancellationReleasesSlotWithoutReadingPlaintext() {
-        val f = fixture()
+        val cancellations = ArrayDeque<Runnable>()
+        val f = fixture(cancellationExecutor = Executor { cancellations.addLast(it) })
         prepareUpload(f)
         val call = requireNotNull(f.coordinator.startNextUpload { f.context(WalkSessionState.ENDED) })
         call.cancel()
         assertThrows(CancellationException::class.java) { call.execute() }
         assertEquals(0, f.client.calls)
+        // Cancellation cleanup runs on its executor. Retry only after it releases ownership;
+        // the old assertion raced a daemon thread and passed only when that thread won.
+        assertNull(f.coordinator.startNextUpload { f.context(WalkSessionState.ENDED) })
+        assertFalse(f.coordinator.cancelAndAwaitUploadTermination(timeoutMs = 0L))
+        assertEquals(1, cancellations.size)
+        cancellations.removeFirst().run()
+        assertTrue(f.coordinator.cancelAndAwaitUploadTermination(timeoutMs = 0L))
         requireNotNull(f.coordinator.startNextUpload { f.context(WalkSessionState.ENDED) }).cancel()
+        cancellations.removeFirst().run()
+        assertEquals(0, f.client.calls)
     }
 
     @Test

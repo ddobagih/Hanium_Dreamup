@@ -76,6 +76,38 @@ public class MaskDepthForegroundRetentionTest {
         assertUnchangedBackground(sample(uniform(2200), confidence(255)));
     }
 
+
+    @Test public void cornerOnlyBranchingNearSupportCannotApproveTheFarWholeDistance() {
+        int[] depths=uniform(2200);
+        for(int y=8;y<20;y++)for(int x=8;x<20;x++)if((x+y)%2==0)depths[y*SIZE+x]=700;
+        MaskDepthEstimator.Result result=sample(depths,confidence(255));
+        assertEquals(MaskDepthEstimator.Status.UNKNOWN,result.status);
+        assertNull(result.axialDepthM);
+        assertTrue(result.nearerLayers.isEmpty());
+    }
+
+    @Test public void aMinimalForegroundPatchSurvivesPlanarBackgroundCertification() {
+        int[] depths=new int[SIZE*SIZE];
+        for(int i=0;i<depths.length;i++)depths[i]=(int)Math.round(2200.0/(1+.003*(i/SIZE)));
+        for(int y=3;y<9;y++)for(int x=3;x<8;x++)depths[y*SIZE+x]=700;
+        MaskDepthEstimator.Result result=sample(depths,confidence(255));
+        assertEquals(MaskDepthEstimator.Status.PARTIAL,result.status);
+        assertEquals(1,result.nearerLayers.size());
+        assertEquals(.7,result.nearerLayers.get(0).axialDepthM,.001);
+        assertEquals(30,result.nearerLayers.get(0).inlierPixels);
+    }
+
+
+    @Test public void aTinyAxialCoreCannotLaunderCornerOnlyNoiseIntoLocalSupport() {
+        int[] depths=uniform(2200);
+        for(int y=8;y<20;y++)for(int x=8;x<20;x++)if((x+y)%2==0)depths[y*SIZE+x]=700;
+        for(int y=8;y<12;y++)for(int x=8;x<11;x++)depths[y*SIZE+x]=700;
+        MaskDepthEstimator.Result result=sample(depths,confidence(255));
+        assertEquals(MaskDepthEstimator.Status.UNKNOWN,result.status);
+        assertNull(result.axialDepthM);
+        assertTrue(result.nearerLayers.isEmpty());
+    }
+
     private static void assertNoisySurfaceRemainsMeasured(int amplitudeMm) {
         int[] depths = new int[SIZE * SIZE];
         for (int i = 0; i < depths.length; i++) depths[i] = 1000 + (i % 5 - 2) * amplitudeMm / 2;

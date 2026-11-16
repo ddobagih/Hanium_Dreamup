@@ -89,12 +89,13 @@ class PointClosestApproachPipelineRegressionTest {
             val retired = outputs.last().single()
             assertNull(retired.pointClosestApproach)
             // Changed/missing pose cannot support the independent numerical countdown.
+            // High-confidence near distance remains a STOP independently of that countdown.
             // Losing only the material point still preserves the valid scalar pose history.
-            if (index < 4) assertMeasuredWarningWithoutApproachTime(retired) else assertNearStop(retired)
+            if (index < 4) assertMeasuredWithoutApproachTime(retired) else assertNearStop(retired)
         }
         val missingPose = sequence(poseChange = { _, _ -> null }).last().single()
         assertNull(missingPose.pointClosestApproach)
-        assertMeasuredWarningWithoutApproachTime(missingPose)
+        assertMeasuredWithoutApproachTime(missingPose)
         val foreignPoseClock = sequence(frames = 5,
             poseChange = { i, p -> if (i == 4) p.copy(timestampMs = p.timestampMs - 1L) else p })
         assertNotNull(foreignPoseClock[3].single().pointClosestApproach)
@@ -213,14 +214,15 @@ class PointClosestApproachPipelineRegressionTest {
         }
     }
 
-    private fun assertMeasuredWarningWithoutApproachTime(output: TrackedObjectDepth) {
+    private fun assertMeasuredWithoutApproachTime(output: TrackedObjectDepth) {
         assertEquals(DepthAvailability.MEASURED, output.depthAvailability)
         assertEquals(2f, requireNotNull(output.riskDistanceM), .001f)
         assertNull(output.approachTimeMs)
         assertNull(output.timeToCollisionMs)
         assertEquals(CollisionAssessment.UNKNOWN, output.collisionAssessment)
-        assertEquals(MessageLevel.WARNING, output.userFacing.messageLevel)
-        assertFalse(requireNotNull(output.userFacing.message).contains("멈추세요"))
+        // A trusted, high-confidence 2m obstacle independently triggers the configured
+        // near STOP. Losing pose retires the numeric countdown, not this distance rule.
+        assertNearStop(output)
     }
 
     private fun assertNearStop(output: TrackedObjectDepth) {
