@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: android-vision-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   android:
@@ -74,6 +74,25 @@ jobs:
         if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         working-directory: apps/android
         run: ./gradlew :app:testDebugSdkAdapterUnitTest --no-daemon --max-workers=2 --stacktrace --console=plain
+
+      - name: Summarize the actual JUnit reports
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for task in ('testDebugUnitTest', 'testDebugSdkAdapterUnitTest'):
+              files = sorted(Path('apps/android/app/build/test-results', task).glob('TEST-*.xml'))
+              totals = dict.fromkeys(('tests', 'failures', 'errors', 'skipped'), 0)
+              for file in files:
+                  suite = ET.parse(file).getroot()
+                  for key in totals:
+                      totals[key] += int(suite.get(key, 0))
+                  for case in suite.findall('testcase'):
+                      for failure in case.findall('failure') + case.findall('error'):
+                          print(f"FAIL {case.get('classname')}.{case.get('name')}: {failure.get('message', '')}")
+              print(f"{task}: suites={len(files)} " + ' '.join(f'{key}={value}' for key, value in totals.items()))
+          PY
 
       - name: Upload build and test evidence
         if: ${{ !cancelled() }}

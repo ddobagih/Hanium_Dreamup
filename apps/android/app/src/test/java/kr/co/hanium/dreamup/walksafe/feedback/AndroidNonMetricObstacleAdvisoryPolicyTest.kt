@@ -11,6 +11,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidNonMetricObstacleAdvisoryPolicyTest {
+
+    @Test fun blockedGateRevokesUnstartedDeliveryEvenWithARepeatedOrOlderFrame() {
+        val blocked = listOf(gate.copy(cameraPermissionGranted = false), gate.copy(cameraFallbackRunning = false),
+            gate.copy(detectorAvailable = false), gate.copy(imuFresh = false))
+        for (frameId in listOf(9L, 10L)) for (closedGate in blocked) {
+            val policy = immediatePolicy()
+            val action = requireNotNull(policy.evaluate(listOf(detection(centerX = .5f)), gate, 10L, 1_000L))
+            assertNull(policy.evaluate(emptyList(), closedGate, frameId, 1_001L))
+            assertFalse(policy.isDeliveryCurrent(action))
+            assertFalse(policy.claimDelivery(action))
+            val current = requireNotNull(policy.evaluate(listOf(detection(centerX = .5f)), gate, 11L, 1_002L))
+            assertFalse(policy.rejectDelivery(action))
+            assertTrue(policy.claimDelivery(current))
+        }
+    }
+
+    @Test fun blockedGateRevokesClaimedOwnershipEvenWithARepeatedOrOlderFrame() {
+        for (frameId in listOf(9L, 10L)) {
+            val policy = immediatePolicy()
+            val action = requireNotNull(policy.evaluate(listOf(detection(centerX = .5f)), gate, 10L, 1_000L))
+            assertTrue(policy.claimDelivery(action))
+            assertNull(policy.evaluate(emptyList(), gate.copy(imuFresh = false), frameId, 1_001L))
+            assertFalse(policy.isDeliveryCurrent(action))
+            assertFalse(policy.hasClaimedDelivery(action))
+            assertFalse(policy.confirmDelivery(action, 1_002L))
+        }
+    }
+
+    @Test fun blockedOlderFrameCannotRewindTheAcceptedFrameWatermark() {
+        val policy = immediatePolicy()
+        val candidate = detection(centerX = .5f)
+        requireNotNull(policy.evaluate(listOf(candidate), gate, 10L, 1_000L))
+        assertNull(policy.evaluate(emptyList(), gate.copy(imuFresh = false), 9L, 1_001L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 9L, 1_002L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 10L, 1_003L))
+        assertNotNull(policy.evaluate(listOf(candidate), gate, 11L, 1_004L))
+    }
+
     @Test fun directionBoundaryDoesNotRestartTheSameOverlappingObjectsConfirmation() {
         val policy = AndroidNonMetricObstacleAdvisoryPolicy()
         assertNull(policy.evaluate(listOf(detection(centerX = .37f)), gate, 1L, 1_000L))

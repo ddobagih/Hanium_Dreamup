@@ -114,7 +114,6 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
                 pendingDelivery = null
             }
         }
-        if (lastAcceptedFrameId?.let { frameId <= it } == true) return null
         if (!gate.allowed) {
             // Retire START permission immediately, but a brief IMU/detector gap must not
             // erase delivered-speech cooldowns or turn the same object into a new identity.
@@ -122,9 +121,12 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
             pendingDelivery = null
             sightings.entries.removeAll { nowMs - it.value.lastSeenAtMs !in 0L..config.maxContinuityGapMs }
             sightings.values.forEach { it.consecutiveFrames = 0; it.firstSeenAtMs = nowMs }
-            lastAcceptedFrameId = frameId
+            // Gate revocation is current authority, even when the image is repeated or old.
+            // Retiring output must not move the accepted-image watermark backwards.
+            lastAcceptedFrameId = maxOf(lastAcceptedFrameId ?: frameId, frameId)
             return null
         }
+        if (lastAcceptedFrameId?.let { frameId <= it } == true) return null
         lastAcceptedFrameId = frameId
         val rawObservations = detections.mapNotNull(::toObservation)
         val matches = rawObservations.map { current -> sightings.values.filter { old ->
