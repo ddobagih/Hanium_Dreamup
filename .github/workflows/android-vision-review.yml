@@ -19,17 +19,23 @@ concurrency:
 
 jobs:
   android:
+    name: android (${{ matrix.source }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [reviewed, baseline]
     env:
-      WALKSAFE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+      REVIEW_SOURCE: ${{ matrix.source }}
+      WALKSAFE_SOURCE_COMMIT: ${{ matrix.source == 'baseline' && github.event.pull_request.base.sha || github.event.pull_request.head.sha }}
       # Compile-only origin, matching the repository's release regression runner.
       WALKSAFE_GATEWAY_ORIGIN: https://walksafe.invalid
     steps:
-      - name: Checkout the exact reviewed source
+      - name: Checkout the exact comparison source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.WALKSAFE_SOURCE_COMMIT }}
           persist-credentials: false
 
       - name: Set up Java 21
@@ -61,17 +67,16 @@ jobs:
           "$RUNNER_TEMP/walkmate-models/bin/python" scripts/prepare_whisper_wake_model.py
           "$RUNNER_TEMP/walkmate-models/bin/python" scripts/prepare_vosk_ko_small_model.py
 
-      - name: Build user APKs and run the full strict JVM suite
+      - name: Run strict JVM tests and build reviewed APKs
         id: strict
         timeout-minutes: 30
         working-directory: apps/android
-        run: >-
-          ./gradlew
-          :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
-          :app:verifyReleaseBuildConfigIsolation :app:assembleRelease
-          --continue --no-daemon --max-workers=1 --stacktrace --info --console=plain
-          -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
-          -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
+        run: |
+          tasks=(:app:testDebugUnitTest)
+          if [ "$REVIEW_SOURCE" = reviewed ]; then
+            tasks=(:app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:verifyReleaseBuildConfigIsolation :app:assembleRelease)
+          fi
+          ./gradlew "${tasks[@]}" --continue --no-daemon --max-workers=1 --stacktrace --info --console=plain -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
 
       - name: Run the isolated SDK adapter suite
         if: ${{ !cancelled() && steps.models.outcome == 'success' }}
@@ -105,7 +110,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: android-vision-review-${{ github.event.pull_request.head.sha }}
+          name: android-vision-${{ matrix.source }}-${{ env.WALKSAFE_SOURCE_COMMIT }}
           retention-days: 7
           compression-level: 0
           if-no-files-found: warn
