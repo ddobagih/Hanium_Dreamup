@@ -2,6 +2,8 @@
 
 검토일: 2026-11-16. 아래 결과는 기능 개선 검증이며 실제 휴대전화·출시 승인 근거가 아니다.
 
+**최신 앱 검증은 `fc6677f9e925c28ef9b6e4f6014a063407e9f4e2`의 [43896604478](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43896604478)이다. strict JVM 13,157개 중 기준과 동일한 실패 231개·건너뜀 20개, 추가 실패 0개다. 전체 CI는 FAIL이다.**
+
 | 실행 | 정확한 소스 | strict JVM | SDK adapter |
 | --- | --- | --- | --- |
 | [최초 수정본 43825439224](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43825439224) | `0e5b4967637f8a140bf47dbc5303e23567ce53a9` | 13,131개 / 실패 249 / 건너뜀 20 | 20개 통과 |
@@ -10,6 +12,7 @@
 | [2단계 첫 보정 43864434395](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43864434395) | `6e4e90ef4d04c9b9371490f04f4cd2c3817da46e` | 13,140개 / 실패 236 / 건너뜀 20 | 20개 통과 |
 | [2단계 두 번째 보정 43869188338](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43869188338) | `8380a0babebb749db041154a2f9aac31c8b063f8` | 13,147개 / 실패 231 / 건너뜀 20 | 20개 통과 |
 | [100·67 보정 43874267728](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43874267728) | `2d1156929f05b51b326e8538e4b747caede4a6fb` | 13,155개 / 실패 231 / 건너뜀 20 | 20개 통과 |
+| [최종 전경 보완 43896604478](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43896604478) | `fc6677f9e925c28ef9b6e4f6014a063407e9f4e2` | 13,157개 / 실패 231 / 건너뜀 20 | 20개 통과 |
 
 기준과 수정본은 같은 JDK 21·SDK 36·고정 모델·worker 1개·Gradle 1.5GiB·Kotlin 4GiB 설정으로 실행했다. 기준 실패 231개는 두 수정본에서 같은 테스트 ID·오류로 남는다. Debug·AndroidTest·unsigned Release APK 조립과 Release BuildConfig 격리는 완료됐지만 전체 CI는 실패다.
 
@@ -57,4 +60,18 @@
 
 정상 형태를 더 대조해 얇은 X/Y 전경을 보류하는 부작용을 찾았다. [수정 전 43876743998](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43876743998)은 실제 Java 19개 중 새 2개 실패다. [보완 후 43877067524](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43877067524), 정확한 소스 `11c1755be85e8c96a8ce6e970081c66dbd4a5948`에서는 기준 장면 4개·수정본 19개가 통과했다. 충분한 축 방향 지지와 고립된 얇은 접합부를 보존하고, 축 방향 지지 없이 인접해 분기하는 격자는 계속 모호하게 처리한다. 최소 표본·신뢰도·거리 임계값은 유지했다.
 
-마지막 전경 보완의 Android 전체 결과는 다음 CI로 확인한다. 모델은 [11개 과제 실제 재평가](walkmate-vision-model-review-20261116.md)에 별도 기록했다.
+마지막 전경 보완의 Android 전체 결과는 아래 최종 통합 결과에 기록했다. 모델은 [11개 과제 실제 재평가](walkmate-vision-model-review-20261116.md)에 별도 기록했다.
+
+
+## 최종 통합 결과
+
+- Debug·AndroidTest·unsigned Release APK 조립과 Release BuildConfig 격리가 완료됐다. 실패 task는 strict JVM 검사뿐이다.
+- strict JVM: 1,458개 suite, 13,157개 중 실패 231·오류 0·건너뜀 20. 기준 실패와 ID·오류가 모두 같고 기준 누락·추가 실패가 없다.
+- 전경 15개·별도 깊이 장면 4개·미학습 독립 영역 7개·점자 접선 3개가 통과했다. X/Y 접합부 보완 이후 잡음·평면·최소 전경·대각선 대조도 유지된다.
+- 100번 5개·기존 시계 출처 13개·예측 15개, 67번 12개, 비수치 정책 31개·실제 음성 완료 4개·전달 컨트롤러 13개가 통과했다.
+- 별도 SDK adapter 20개와 중복 관찰용 단독 취소 1개도 통과했다. 이를 전체 strict 수에 더하지 않는다.
+- 남은 기존 실패는 assertion 204개, IllegalArgumentException 10개, NoSuchMethodException 10개, RuntimeException 2개, NoSuchElementException 3개, InvocationTargetException 1개, NullPointerException 1개다. 오류 종류는 증상 분류이며 제품/시험 원인 확정이 아니다.
+- 모델의 실제 추론 코드·설정·가중치·FastSAM 디코더 Git blob이 실행 브랜치와 PR에서 동일함을 대조했다.
+- 이후 결과 기록 커밋은 문서·CSV만 갱신한다. 검증한 앱·빌드·시험 코드·CI 구성·모델 자산을 바꾸지 않고 동일한 빌드를 중복 실행하지 않는다. 이 기록을 새 앱 버전의 시험 통과나 전체 CI PASS로 사용하지 않는다.
+
+남은 확인은 기존 231개 실패의 별도 원인 정리, 61번 카메라 시계/콜백 전 지연, 36번 거리 실측과 실제 단말의 조명·시점·발열·처리 지연·음성이다. 69개 조건부 개선이나 모델 11개 과제를 모두 해결했다고 표시하지 않는다.
