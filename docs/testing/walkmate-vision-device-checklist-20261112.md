@@ -48,6 +48,7 @@
 | 6 | 39 | 같은 차량 박스의 car/passenger_car/bus/truck 이름이 바뀜 | 같은 박스·호환 클래스의 객체를 두 개로 표시하지 않으며 옆 차량은 유지 | 미실시 |
 | 6 | 123 | 겹친 A·B·C 영역에서 B가 A의 중복으로 숨겨짐 | 숨긴 B를 근거로 별개 C까지 연쇄적으로 숨기지 않음 | 미실시 |
 | 6 | 124 | 새 카메라 결과 없이 박스가 잠시 표시됨 | 800ms를 넘으면 stale 표시 갱신, 1,200ms에 만료. 렌더링으로 관측 시각 연장 없음 | 미실시 |
+| 7 | 126 | 같은 객체의 STOP 안내가 아직 실행 전인 동안 현재 단계가 WARNING/CAUTION으로 낮아짐 | 오래된 예약의 만료를 기다리지 않고 현재 후보를 재평가. 완료한 안내의 간격은 유지하고, 지연된 이전 콜백이 새 예약을 취소하지 않음 | 미실시 |
 
 ## 거리 관찰 기록
 
@@ -68,5 +69,13 @@ cd apps/android
 ./gradlew :app:testDebugUnitTest --tests '*Depth*ReviewTest' --tests '*MaskDepthForegroundRetentionTest' --tests '*FastSamEmptyCandidateReviewTest' --tests '*MessageHistoryReviewTest' --tests '*RecognitionDisplayPolicyTest' --tests '*UnknownObjectDepthPipelineTest' --tests '*WalkSafeFeedbackPolicyTest' --tests '*AndroidNonMetricObstacleAdvisoryPolicyTest' --tests '*TactileFrameCaptureControllerTest' --tests '*CameraLumaMeasurementPolicyTest' --tests '*CapturedSpatialMetadataTest' --tests '*DebugOverlayContinuityTest'
 ./gradlew :app:assembleDebug
 ```
+
+2026-11-16 예약 갱신 후속 회귀는 다음 명령으로 실행할 수 있다.
+
+```bash
+./gradlew :app:testDebugUnitTest --tests '*WalkSafeFeedbackPendingRefreshTest' --tests '*WalkSafeFeedbackPolicyTest' --tests '*WalkSafeFeedbackFairnessTest' --tests '*WalkSafeFeedbackRiskWorseningTest' --tests '*WalkSafeFeedbackHistoryRetentionTest' --tests '*WalkSafeFeedbackOutputRejectionTest' --tests '*FeedbackPolicyClockRegressionTest' --tests '*FeedbackValidityRegressionTest' --tests '*FeedbackRejectionFrameSnapshotTest'
+```
+
+이번에는 위 9개 클래스의 독립 JVM 검사 131개가 통과했다. Gradle APK 빌드 시도는 실행 환경의 소켓 생성 제한으로 시작 전에 실패했으며, 실제 기기 발화는 미확인이다.
 
 기존 관련 회귀와 개별 실행·미실행 범위는 [단계별 계획](../planning/walkmate-vision-distance-review-plan-20261112.md)을 따른다. 최종 완료 여부는 사용자 실기기 결과로 판단한다.

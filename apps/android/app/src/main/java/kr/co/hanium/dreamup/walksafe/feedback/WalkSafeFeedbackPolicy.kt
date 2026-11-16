@@ -780,9 +780,16 @@ class WalkSafeFeedbackPolicy(
 
     private fun reconcilePendingDelivery(candidates: List<FeedbackCandidate>) {
         val pending = pendingDeliverySnapshots.entries.firstOrNull() ?: return
-        val sameTrackStillDeliverable = candidates.any { it.trackId == pending.key.trackId }
+        // An unstarted reservation belongs to its issued level. A lower current level must
+        // release it before queue selection, rather than waiting for the old capture to expire.
+        // Same-level frames retain their owner so continuous observations cannot starve START.
+        val sameTrackAndLevelStillDeliverable = candidates.any {
+            it.trackId == pending.key.trackId && it.level == pending.value.level
+        }
         val higherSeverityAvailable = candidates.any { it.level.ordinal > pending.value.level.ordinal }
-        if (!higherSeverityAvailable && (pending.value.state == DeliveryState.CLAIMED || sameTrackStillDeliverable)) return
+        if (!higherSeverityAvailable &&
+            (pending.value.state == DeliveryState.CLAIMED || sameTrackAndLevelStillDeliverable)
+        ) return
         pendingDeliverySnapshots.remove(pending.key)
         pending.value.owner.retire()
         discardRiskReplacement()
