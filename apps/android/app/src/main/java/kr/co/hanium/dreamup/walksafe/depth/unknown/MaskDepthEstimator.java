@@ -527,7 +527,7 @@ public final class MaskDepthEstimator {
         }
         return new NearerSelection(regions,ambiguous);
     }
-    /** Keep substantial axial support or an unbranched thin diagonal; reject corner-only grids. */
+    /** Keep substantial axial support and thin junctions; reject corner-only branching grids. */
     private boolean coherentNearTopology(int[] pixels,int width,int height,int minimumSamples) {
         BitSet membership=new BitSet(width*height);
         for(int pixel:pixels)membership.set(pixel);
@@ -552,15 +552,29 @@ public final class MaskDepthEstimator {
                 }
             }
         }
+        // An isolated thin junction is still coherent foreground. Adjacent branches with
+        // only corner contacts form the unsupported grid; a tiny axial core cannot launder it.
         for(int pixel:pixels){
-            int x=pixel%width,y=pixel/width,degree=0;
-            for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
-                if(dx==0&&dy==0)continue;
+            if(!cornerOnlyBranch(pixel,membership,width,height))continue;
+            int x=pixel%width,y=pixel/width;
+            for(int dy=-1;dy<=1;dy+=2)for(int dx=-1;dx<=1;dx+=2){
                 int nx=x+dx,ny=y+dy;
-                if(nx>=0&&nx<width&&ny>=0&&ny<height&&membership.get(ny*width+nx)&&++degree>2)return false;
+                if(nx>=0&&nx<width&&ny>=0&&ny<height&&membership.get(ny*width+nx)&&
+                    cornerOnlyBranch(ny*width+nx,membership,width,height))return false;
             }
         }
         return true;
+    }
+    private static boolean cornerOnlyBranch(int pixel,BitSet membership,int width,int height) {
+        int x=pixel%width,y=pixel/width;
+        if((y>0&&membership.get(pixel-width))||(y+1<height&&membership.get(pixel+width))||
+            (x>0&&membership.get(pixel-1))||(x+1<width&&membership.get(pixel+1)))return false;
+        int degree=0;
+        for(int dy=-1;dy<=1;dy+=2)for(int dx=-1;dx<=1;dx+=2){
+            int nx=x+dx,ny=y+dy;
+            if(nx>=0&&nx<width&&ny>=0&&ny<height&&membership.get(ny*width+nx)&&++degree>2)return true;
+        }
+        return false;
     }
 
     /** Exact-scene certificate, not a sensor accuracy allowance: at most one encoded mm of residual.

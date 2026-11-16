@@ -1,19 +1,18 @@
 # 객체 인식·거리 측정 후속 검토
 
-검토 기준: 2026-11-16, PR #4 제품 코드 `0e5b4967637f8a140bf47dbc5303e23567ce53a9`.
+검토 기준: 2026-11-16. 원본 검토는 보존하고, 100·67 후속 코드의 전체 검증 head는 `2d1156929f05b51b326e8538e4b747caede4a6fb`다.
 원본 127개 재분류는 보존한다. 아래는 수정 후 코드 조건의 정적 대조이며, 실기기·현장 성능 또는 69개 해결 완료를 뜻하지 않는다.
 
 ## 조건부 개선 69개
 
 | 후속 상태 | 개수 | 의미 |
 | --- | ---: | --- |
-| 코드 보완 확인 | 2 | 33·126. 실제 정책 회귀가 통과한 코드 범위 |
+| 코드 보완 확인 | 4 | 33·67·100·126. 실제 정책·전체 회귀에서 확인한 코드 범위 |
 | 부분 보완 | 3 | 10·28·55. 관련 수정은 있으나 원래 문제의 나머지 조건이 존재 |
-| 잔여 조건·추가 재현 | 64 | 조건이 남거나 최종 영향 재현이 필요. 모두 즉시 결함으로 확정하지 않음 |
+| 잔여 조건·추가 재현 | 62 | 조건이 남거나 최종 영향 재현이 필요. 모두 즉시 결함으로 확정하지 않음 |
 
 33번의 전역 안내 간격과 객체 소속 모호성 방어는 유지된다. 126번은 실행 전 예약 갱신이며 이미 시작한 발화의 무제한 선점을 추가하지 않는다.
-관련 독립 JVM 156개 통과와 Android 전체 Gradle 결과는 별개다. 이 표의 각 행마다 새 테스트를 실행한 것은 아니다.
-전체 CI에서 249개 실패가 확인됐다. 특히 비수치 안내의 완료·짧은 관측 누락 조합이 실패해, 아래 코드 보완 확인은 통합 회귀 재검증 전의 잠정 판정이다. 69개 해결 완료로 사용하지 않는다.
+이 표의 모든 행마다 새 검사를 실행한 것은 아니다. 전체 실패를 기준 브랜치와 비교하고 관련 회귀를 보정한 뒤, `2d115692`의 전체 strict JVM 13,155개에서 기준과 같은 실패 231개·건너뜀 20개만 남았다. 추가 실패는 0개이며 SDK adapter 20개는 통과했다. 별도 심화 검토에서 찾은 얇은 X/Y 전경 부작용 2개는 수정 전 실패·수정 후 실제 Java 19개 통과를 확인했고 마지막 Android 통합은 다음 CI로 확인한다. 69개 해결 완료·전체 CI PASS로 표시하지 않는다.
 
 | ID | 항목 | 후속 상태 | 수정 후 확인과 남은 범위 | 확인 코드 |
 | --- | --- | --- | --- | --- |
@@ -47,12 +46,12 @@
 | 55 | 한 프레임의 같은 위치에 서로 다른 차량 이름이 동시에 채택됨 | 부분 보완 | 같은 박스의 호환 차량 이름은 화면 표시에서 통합된다. 파서의 중복 채택까지 해결된 것은 아니다. | [RecognitionDisplayPolicy.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/frame/RecognitionDisplayPolicy.kt) |
 | 57 | 서로 거의 겹치지 않는 표면 마스크를 상자만 보고 하나 제거 | 잔여 조건·추가 재현 | 유효한 상위 마스크를 채택한 뒤의 bbox NMS는 유지된다. 서로 다른 마스크 소거 가능성은 남는다. | [FastSamDecoder.java](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/inference/unknown/segmentation/FastSamDecoder.java) |
 | 59 | AR 위치 추적이 일시 정지되면 새 영상이 있어도 기본 YOLO 제출을 중단 | 잔여 조건·추가 재현 | 비추적 RGB 복사는 가능해도 timestamp=null과 깊이 일치 admission 때문에 기본 제출은 거절된다. | [ArFrameRecognitionCapture.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/frame/ArFrameRecognitionCapture.kt) |
-| 61 | 카메라 분석 콜백 전의 대기 시간은 객체 신선도에서 빠짐 | 잔여 조건·추가 재현 | CameraX 분석 시작의 now를 캡처 경과시각으로 전달한다. 분석 콜백 이전 대기는 포함되지 않는다. | [PrimaryCameraFallbackDetectorWorker.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/primary/PrimaryCameraFallbackDetectorWorker.kt) |
+| 61 | 카메라 분석 콜백 전의 대기 시간은 객체 신선도에서 빠짐 | 잔여 조건·추가 재현 | 콜백 시작 시각 사용은 남는다. CameraX 1.6.1·Camera2의 REALTIME/UNKNOWN 시계 출처를 확인하고 실제 큐 지연·재시작/휴면 전후를 계측할 조건을 정리했다. 원시 시각을 elapsed로 일괄 치환하지 않았다. | [PrimaryCameraFallbackDetectorWorker.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/primary/PrimaryCameraFallbackDetectorWorker.kt) |
 | 62 | 분석기 종료가 한 번 2초를 넘으면 같은 카메라 제어기로 인식 재시작 불가 | 잔여 조건·추가 재현 | releaseBlocked 상태는 여전히 시작을 막는다. 작업 배출 확인 없는 강제 해제는 추가하지 않았다. | [CameraFallbackController.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/camera/CameraFallbackController.kt) |
 | 63 | 새 객체는 긴급 정지 예외의 100ms 시점에 필요한 접근 시간을 만들 수 없음 | 잔여 조건·추가 재현 | 100ms 예외에도 독립 접근 시간·Raw 신뢰도·2회 근거가 필요하다. 새 객체 즉시 STOP 경로가 아니다. | [WalkSafeFeedbackPolicy.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/feedback/WalkSafeFeedbackPolicy.kt) |
 | 64 | 다른 장애물이 훨씬 급해져도 같은 정지 단계의 기존 안내를 선점할 수 없음 | 잔여 조건·추가 재현 | 같은 단계 발화 선점의 대상 제한은 유지된다. 다른 급박한 객체에 대한 제한 선점은 별도 설계 대상이다. | [WalkSafeFeedbackPolicy.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/feedback/WalkSafeFeedbackPolicy.kt) |
 | 66 | 가깝게 겹친 서로 다른 YOLO·FastSAM 객체를 한 경고로 합칠 수 있음 | 잔여 조건·추가 재현 | 모델 간 중복 경고 병합은 같은 캡처의 1대1 근거를 전제로 한다. 다른 표면의 근접 겹침은 결합 재현이 필요하다. | [RiskFeedbackDeliveryController.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/feedback/delivery/RiskFeedbackDeliveryController.kt) |
-| 67 | 점자블록 비동기 처리 완료가 별도로 유효한 미학습 경고를 취소할 수 있음 | 잔여 조건·추가 재현 | 점자 비동기 게시와 독립 미학습 후보의 최종 게이트 조합은 별도 통합 재현이 필요하다. 121번 수정만으로 닫지 않는다. | [UnknownCaptureCoordinator.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/unknown/UnknownCaptureCoordinator.kt) |
+| 67 | 점자블록 비동기 처리 완료가 별도로 유효한 미학습 경고를 취소할 수 있음 | 코드 보완 확인 | 같은 walk·원래 기한의 독립 배치를 한 번 읽어 공유 게이트와 실제 전달에 함께 사용한다. 새 양성·만료/미래 완료/다른 walk·기기 불허 대조와 기존 수명 검사 총 12개가 전체 CI에서 통과했다. | [CompletedTactileCapturePublisher.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/capture/CompletedTactileCapturePublisher.kt) |
 | 68 | 제한 시간 안에 끝난 미학습 검출도 경고 평가를 한 번도 받지 못할 수 있음 | 잔여 조건·추가 재현 | 완료 결과는 저장 후 다음 소비 시점에 쓰인다. 캡처 원래 만료 시각은 늘리지 않았다. | [UnknownCaptureCoordinator.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/unknown/UnknownCaptureCoordinator.kt) |
 | 69 | 기본 추론을 건너뛸 AR 영상도 추론 일정 검사 전에 YUV 전체를 복사 | 잔여 조건·추가 재현 | AR 입력의 YUV 소유 복사는 기본 추론 일정 승인보다 앞선다. 실제 복사 비용은 미측정이다. | [ArFrameRecognitionCapture.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/frame/ArFrameRecognitionCapture.kt) |
 | 70 | 신고 이미지 수집에 동의하면 기본 객체 추론 전 동기 JPEG 인코딩을 수행 | 잔여 조건·추가 재현 | 신고 동의가 있으면 encodeReport가 기본 추론 전에 동기로 호출된다. | [PrimaryArDetectorWorker.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/primary/PrimaryArDetectorWorker.kt) |
@@ -74,7 +73,7 @@
 | 91 | 프레임 간격이 50ms를 아주 조금 넘으면 추적 시간 예산이 절반 | 잔여 조건·추가 재현 | 50ms를 넘는 간격은 명목 cadence 계산에서 제외되고 기본 예산으로 돌아갈 수 있다. | [AdaptiveVisualTrackingBudget.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/inference/tracking/AdaptiveVisualTrackingBudget.kt) |
 | 96 | 같은 물체가 급격히 가까워져도 깊이 소스 교체나 첫 접근 시간 때문에 조기 재경고 탈락 | 잔여 조건·추가 재현 | 같은 단계 악화는 이전 위험 근거와 깊이 source 일치를 요구한다. 126번은 실행 전 단계 변경이며 이 조건을 바꾸지 않는다. | [WalkSafeFeedbackPolicy.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/feedback/WalkSafeFeedbackPolicy.kt) |
 | 97 | 낮은 Raw 신뢰도에서 생성한 근거리 주의 메시지가 출력 기준을 통과하지 못함 | 잔여 조건·추가 재현 | 출력 confidence 하한 0.55는 유지된다. 약한 metric CAUTION의 생성·전달 경로 전체를 재현해야 한다. | [WalkSafeFeedbackPolicy.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/feedback/WalkSafeFeedbackPolicy.kt) |
-| 100 | 시계 기준이 다르면 새 GNSS 속도가 거리 예측 제한에 반영되지 않음 | 잔여 조건·추가 재현 | AR frame timestampMs와 GNSS elapsedRealtimeMs의 직접 차이 계산이 남는다. 같은 시계로 신선도를 판단하도록 후속 재현·수정이 필요하다. | [ShortDepthGapState.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/depth/ShortDepthGapState.kt) |
+| 100 | 시계 기준이 다르면 새 GNSS 속도가 거리 예측 제한에 반영되지 않음 | 코드 보완 확인 | 현재 영상 캡처의 elapsed 영수증을 입력까지 전달해 같은 시계에서 GNSS 신선도를 판단한다. 시계 원점·두 처리 경로·누락·미래·오래된 값·보통 속도 대조 5개, 기존 예측 15개·시계 출처 13개가 전체 CI에서 통과했다. 실기기 수치 정확도는 별도다. | [ShortDepthGapState.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/depth/ShortDepthGapState.kt) |
 | 101 | 깊이가 잠시 끊기는 동안 휴대폰이 0.01°만 돌아가도 예측을 잃음 | 잔여 조건·추가 재현 | 공간 속도 근거가 없는 축방향 예측은 거의 같은 카메라 축을 요구한다. 회전 문턱은 완화하지 않았다. | [ShortDepthGapState.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/depth/ShortDepthGapState.kt) |
 | 102 | 1m 표면을 향한 카메라가 수직에서 0.1° 기울자 위험 거리가 1.75mm로 바뀜 | 잔여 조건·추가 재현 | groundProjection은 수평 앞쪽 투영 거리다. 표면 직선거리와 다른 의미의 극단 장착각 적용 범위를 확인해야 한다. | [DepthGeometry.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/depth/DepthGeometry.kt) |
 | 107 | 멀어지거나 멈춘 뒤에도 이전 접근 시간을 계속 출력 | 잔여 조건·추가 재현 | 접근 추세 회귀의 이력·현재 3D 비접근 억제는 함께 남는다. 정지·멀어짐 후 회복 시간을 측정해야 한다. | [TrackerRiskPolicy.kt](../../apps/android/app/src/main/java/kr/co/hanium/dreamup/walksafe/depth/TrackerRiskPolicy.kt) |
@@ -89,28 +88,28 @@
 
 ## 모델·검증 과제 11개
 
-현재 기본 모델은 `walkmate_yolo26n_21cls_768_float32.tflite`다. 설정의 SHA-256과 실제 파일은 일치한다. 기존 `host_validation.json`의 해당 모델 기록도 확인했다. 바이트 일치는 정확도 검증이 아니다.
+[새 호스트 재평가](../testing/walkmate-vision-model-review-20261116.md)와 [상세 결과](../testing/walkmate-vision-model-review-20261116.json)를 추가했다. 정확한 실행 소스 `487f59b9`에서 활성 YOLO 170회·FastSAM 20회, 합계 190회 실제 추론을 수행했다. 과거 예측 재생이나 모델 파일 해시만으로 평가하지 않았다. 모델·임계값은 그대로다.
 
-이번에는 새 추론을 실행하지 않았다. 과거 결과는 과거 결과로 유지하며, 새 평가 결과 칸을 통과로 채우지 않는다. 현재 로컬 Python에는 TFLite 실행기와 Pillow가 없어 별도 평가 환경도 필요하다.
+| ID | 새 근거 | 판정·남은 범위 |
+| --- | --- | --- |
+| 05 | 지정 점자 표본 세 개 모두 목표 IoU 0.5 미달 | 표본 문제 재현. 추가 촬영·학습 평가 필요 |
+| 06 | 지정 킥보드 목표 최대 채택 IoU 0 | 위치 누락 재현 |
+| 07 | 지정 쓰레기통 사진의 채택 0개 | 표본 미탐 재현 |
+| 08 | 명시한 가로 9px 합성 흐림에서 16/21→12/21 | 원본의 다른 강도 16→6과 구분. 현장 흐림 미측정 |
+| 26 | 정답과 함께 90/180/270도 회전 시 1/21·0/21·1/21 | 방향 민감도 확인. 실제 전처리·역변환·카메라 확인 필요 |
+| 36 | 모델·호스트 검증과 물리적 거리 정확도 분리 | 실측 거리 과제 NOT_RUN |
+| 37 | 작은 보행자 6/31, 중간 15/20, 큰 11/12 일치 | 선택 표본의 크기별 누락 재현 |
+| 38 | 신호등 네 개의 위치 일치 raw 점수가 모두 0.30 미만 | 채택 0/4 재현. 일괄 임계값 완화 없음 |
+| 56 | 정답을 함께 가로 −4/+4px 옮기면 15/21·18/21 | 이동 민감도 확인 |
+| 105 | 실제 FastSAM 디코더와 YOLO의 위치 후보를 합쳐도 26/110 미달 | 클래스 무관 낙관적 위치 상한. 검출 정확도·분할 IoU 아님 |
+| 106 | 지정 트럭에 버스 약 0.8907·IoU 0.9386, 트럭 약 0.0048 | 지정 분류 혼동 재현 |
 
-| ID | 과제 | 현재 근거의 한계 | 다음 평가 |
-| --- | --- | --- | --- |
-| 05 | 점자블록 세 종류에서 위치 기준 미달 | host_validation.json에서 세 표본의 낮은 IoU를 확인했습니다. 해당 표본의 위치 오차는 유효하지만 모든 점자블록에서 실패한다는 결론으로 확대할 수 없습니다. | 표본별 주석·검출 위치를 재평가하고 모델 학습·전처리 개선 과제로 묶습니다. |
-| 06 | 킥보드 검출이 목표 킥보드와 겹치지 않음 | 기존 결과에 positive_10의 대상 IoU=0과 target_hit=false가 있습니다. 킥보드가 항상 검출 불가한 것이 아니라 지정 표본의 위치 일치 실패입니다. | 같은 표본과 추가 킥보드 장면에서 위치와 오탐을 함께 평가합니다. |
-| 07 | 쓰레기통 표본에서 검출 0개 | 기존 결과에서 positive_18의 accepted=0을 확인했습니다. 단일 표본의 미탐은 맞지만 쓰레기통 클래스 전체의 인식 불능을 입증하지는 않습니다. | 추가 쓰레기통 표본을 확보하고 미탐·오탐 균형을 평가합니다. |
-| 08 | 가로 방향 흐림에 목표 위치 일치가 급감 | 원본 모델 표를 재집계해 16→6과 일치함을 확인했습니다. 21장에 강한 합성 흐림을 준 결과이므로 실제 보행 전체의 인식률로 일반화할 수 없습니다. | 합성 흐림과 실제 촬영 흐림을 구분해 재평가합니다. 이 수치만으로 추론을 차단하지 않습니다. |
-| 26 | 세로 촬영 원본의 방향에 따라 객체 후보가 바뀜 | 센서 축의 ARGB를 제출하는 것은 확인했습니다. 회전 후 후보 수가 달라지는 현상만으로 좌표 변환 오류나 현장 경고 실패를 확정할 수는 없습니다. | 정방향 전처리와 역변환을 한 쌍으로 비교하고 마스크 위치·추론 지연까지 평가합니다. |
-| 36 | 모델 파일 일치와 실제 거리 오차를 구분할 검증이 필요 | 모델 바이트·호스트 일치와 실기기 거리 정확도가 다른 증거라는 지적은 맞습니다. 이는 개별 코드 결함이 아니라 남은 검증 작업입니다. | 사용자가 수행할 거리·촬영 조건별 실기기 확인 항목으로 이관합니다. |
-| 37 | 작은 보행자 인식 누락이 큰 보행자보다 많음 | 작은 보행자 미탐은 중요한 평가 주제입니다. 인용한 계측 소스는 평가 방법이며 원본의 6/31 등 수치는 이번 실행에서 다시 산출하지 않았습니다. | 소형·중형·대형 표본을 분리해 원시 결과와 함께 재평가합니다. |
-| 38 | 신호등 정답과 겹치는 후보 4개가 운영 점수 기준에서 모두 탈락 | 정답 자료와 원본의 점수 보고는 있으나 정답 JSON만으로 네 후보 점수를 재검증할 수 없습니다. 0.30을 0.016 수준으로 낮추는 해결책은 오탐 위험이 큽니다. | 신호등의 거리·크기별 원시 출력을 재평가합니다. 색상·횡단 가능 안내와도 구분합니다. |
-| 56 | 같은 영상을 가로 4픽셀만 옮겨도 목표 검출이 사라지거나 생김 | 작은 평행 이동에 따른 검출 변화는 모델 강건성 실험입니다. manifest는 입력·주석을 제공할 뿐 원본의 이동별 결과를 이번에 다시 산출한 것은 아닙니다. | 같은 입력·주석을 함께 이동하는 재현 실험과 실제 흔들림 장면을 구분해 평가합니다. |
-| 105 | YOLO와 FastSAM을 함께 대조해도 정답 110개 중 26개 위치가 기준 미달 | 두 모델을 합쳐도 미탐이 남는다는 원본 결과는 평가 과제입니다. 정답 JSON에는 예측 결과가 없으며 이름 있는 박스와 분류 없는 마스크의 평가 의미도 다릅니다. | 원시 예측·일대일 대응·클래스 기준을 보존해 재평가하고 실제 깊이·안내 결과와 별도로 기록합니다. |
-| 106 | 정답 트럭의 상자를 정확히 잡고도 버스로만 분류 | 해당 annotation이 truck인 것은 확인했습니다. 버스 예측 점수·IoU는 원본 보고이며 이번에 다시 추론하지 않았으므로 일반적인 트럭 분류 불능으로 확대하지 않습니다. | 차량 혼동 행렬과 해당 사진의 원시 출력을 재평가합니다. |
+부분 주석으로 전체 precision/mAP를 만들지 않는다. 배경 crop 3장의 채택은 0개지만 일반 오탐률을 대표하지 않는다. Android CPU/GPU·실제 조명·물리적 시점·거리·발열·발화·현장 경고는 미실시다. 전체 11개 모델 과제를 해결 완료로 기록하지 않는다.
 
 ## 다음 실행 순서
 
-1. 전체 Android CI의 Debug·AndroidTest 조립, strict JVM, Release, 별도 SDK 어댑터 결과를 먼저 확정한다.
-2. 코드 재현 우선 대상은 100번의 시계 혼용, 67번 최종 후보·게이트 결합, 61번 CameraX 콜백 이전 지연이다. 재현 후 관련 경로만 최소 수정한다.
+1. 얇은 X/Y 전경 보정의 마지막 전체 Android 결과를 확인한다. 기존 실패 231개·건너뜀 20개는 별도로 유지한다.
+2. 100번 시계 혼용과 67번 최종 게이트 보정은 전체 회귀로 확인했다. 61번은 실제 카메라 시계 출처·콜백 전 지연을 계측해 같은 시계 변환을 검증한다.
 3. 48·82번 통로 방향과 73·86번 표면 소속은 정상 장면·반대 사례를 함께 검사한다. 숫자 문턱을 일괄 완화하지 않는다.
 4. 모델 과제는 원시 예측·정답·변환을 보존해 비교하고, 거리 정확도·지연·발열·경고 결과는 사용자 실기기 확인으로 남긴다.
 

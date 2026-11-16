@@ -77,6 +77,21 @@ cd apps/android
 ./gradlew :app:testDebugUnitTest --tests '*WalkSafeFeedbackPendingRefreshTest' --tests '*WalkSafeFeedbackPolicyTest' --tests '*WalkSafeFeedbackFairnessTest' --tests '*WalkSafeFeedbackRiskWorseningTest' --tests '*WalkSafeFeedbackHistoryRetentionTest' --tests '*WalkSafeFeedbackOutputRejectionTest' --tests '*FeedbackPolicyClockRegressionTest' --tests '*FeedbackValidityRegressionTest' --tests '*FeedbackRejectionFrameSnapshotTest'
 ```
 
-이번에는 위 9개 클래스의 독립 JVM 검사 131개가 통과했다. Gradle APK 빌드 시도는 실행 환경의 소켓 생성 제한으로 시작 전에 실패했으며, 실제 기기 발화는 미확인이다.
+초기 후속 작업에서는 위 9개 클래스의 독립 JVM 검사 131개가 통과했다. 이후 정확한 head `8380a0babebb749db041154a2f9aac31c8b063f8`의 전체 Android CI에서 Debug·AndroidTest·unsigned Release 조립과 Release BuildConfig 격리를 완료했다. strict JVM 13,147개 중 기준과 동일한 기존 실패 231개·건너뜀 20개가 남고 추가 회귀는 0개였다. SDK adapter 20개는 통과했다. 최신 100·67 수정의 결과는 [CI 분류](walkmate-vision-ci-triage-20261116.md)에 별도로 기록하며 실제 기기 발화는 미확인이다.
 
 기존 관련 회귀와 개별 실행·미실행 범위는 [단계별 계획](../planning/walkmate-vision-distance-review-plan-20261112.md)을 따른다. 최종 완료 여부는 사용자 실기기 결과로 판단한다.
+
+## 2026-11-16 후속 확인
+
+| 범위 | 확인 조건 | 확인할 결과 | 사용자 결과 |
+| --- | --- | --- | --- |
+| 비수치 안내 | 안내가 실제 끝난 뒤 여러 빈 프레임·같은 객체 재등장·IMU 잠깐 손실 | 실제 DONE 기준 전달 간격을 지킴. 다른 위치의 새 객체는 별도 관측이며, 예전 시작 권한은 되살아나지 않음 | 미실시 |
+| 깊이 회귀 | 얇은 대각선 전경, 분산된 근접 잡음, 복잡한 모양의 평평한 점자 표면 | 실제 얇은 전경을 보존하고 격자 잡음을 한 장애물로 합치지 않음. 평면을 인공 근접층으로 분리하지 않음. 처리 지연도 기록 | 미실시 |
+| 100 | 자세가 없는 짧은 깊이 손실과 신선한 GNSS 속도, 오래되거나 미래인 속도 | 영상 캡처의 elapsed 시각으로 GNSS 신선도를 비교. 신선한 속도는 예측 오차에만 반영하며 수치 거리 경고·TTC로 승격하지 않음 | 미실시 |
+| 67 | 유효한 독립 미학습 경고가 있는 동안 점자 비동기 처리가 빈 결과로 완료 | 미학습 후보의 원래 기한을 유지해 최종 게이트/대기열에서 누락되지 않음. 이전 세션·만료 후보는 경고를 열지 못함 | 미실시 |
+| 61·진단 대기 | 카메라 시각 출처, 화면 재시작/휴면 전후, 의도적 분석 executor 대기 | 출처별 캡처→콜백 지연을 먼저 측정. UNKNOWN 시각을 elapsed 시각과 직접 빼지 않음. 현재 코드는 콜백 이전 대기 제외가 미해결 | 미실시 |
+| 26·모델 | 같은 대상을 센서 방향 0°/90°/180°/270°로 촬영하고 화면/마스크 위치를 함께 비교 | 실제 입력 방향·정방향 전처리·원래 깊이 좌표 역변환을 한 쌍으로 확인. 호스트 합성 회전을 실제 시점 변화로 간주하지 않음 | 미실시 |
+| 실측 거리 | 정지 상태에서 약 0.5/1/2/3m, 객체·조명·정면/가장자리 조건을 기록 | 인식 누락·실제 거리/출력·미출력·경고 누락/과잉을 같이 기록. 모델 해시 일치로 거리 오차를 대신하지 않음 | 미실시 |
+| 연속 사용 | 같은 환경에서 시작 직후와 5분/10분 뒤 | 발열 상태, 처리 지연, 거리 출력 빈도, 안내 누락/반복과 복구 시간을 비교 | 미실시 |
+
+새 자동 회귀는 100번의 두 시계 원점·두 처리 경로·유효/부적합 속도와 67번의 독립 후보·만료/미래 완료/다른 세션·기기 준비 조건을 대조한다. 실제 센서·카메라·음성 결과는 이 표에서 별도로 기록한다. [모델 11개 과제의 실제 호스트 재평가](walkmate-vision-model-review-20261116.md)는 실측 거리·실기기 통과를 뜻하지 않는다.

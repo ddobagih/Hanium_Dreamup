@@ -9,6 +9,7 @@
 | [비교 수정본 43859494017 reviewed](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43859494017/job/133272252322) | `8d7dd70668ee51da39ac51004e909c8226a1f8b2` | 13,131개 / 실패 248 / 건너뜀 20 | 20개 통과 |
 | [2단계 첫 보정 43864434395](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43864434395) | `6e4e90ef4d04c9b9371490f04f4cd2c3817da46e` | 13,140개 / 실패 236 / 건너뜀 20 | 20개 통과 |
 | [2단계 두 번째 보정 43869188338](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43869188338) | `8380a0babebb749db041154a2f9aac31c8b063f8` | 13,147개 / 실패 231 / 건너뜀 20 | 20개 통과 |
+| [100·67 보정 43874267728](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43874267728) | `2d1156929f05b51b326e8538e4b747caede4a6fb` | 13,155개 / 실패 231 / 건너뜀 20 | 20개 통과 |
 
 기준과 수정본은 같은 JDK 21·SDK 36·고정 모델·worker 1개·Gradle 1.5GiB·Kotlin 4GiB 설정으로 실행했다. 기준 실패 231개는 두 수정본에서 같은 테스트 ID·오류로 남는다. Debug·AndroidTest·unsigned Release APK 조립과 Release BuildConfig 격리는 완료됐지만 전체 CI는 실패다.
 
@@ -48,3 +49,12 @@
 ## 다음 확인
 
 다음 Android CI에서 100·67 수정과 기존 231개 실패의 관계를 다시 확인한다. 기존 실패 231개는 해결된 것으로 처리하지 않으며, 기기점검 handoff 재현도 계속 기록한다. 이번 비교를 끝낸 뒤 조건부 69개 중 시계 100번 → 통합 경고 게이트 67번 → CameraX 지연 61번을 순서대로 검토한다. 모델 11개는 가중치·설정 해시 확인과 실제 정확도 평가를 구분하고, CameraX·ARCore·발화·발열·지연은 실기기 확인이 남는다.
+
+
+## 100·67 실제 통합 결과와 마지막 전경 보완
+
+13,155개 중 실패 231개는 기준과 같은 ID·오류이며 추가 실패·변경된 오류는 0개다. 100번 새 회귀 5개·기존 예측 15개·기존 시계 출처 13개, 67번 게시 수명 12개가 통과했다. SDK adapter 20개·별도 업로드 취소 1개도 통과했다. 전체 CI는 기존 실패 때문에 FAIL이다.
+
+정상 형태를 더 대조해 얇은 X/Y 전경을 보류하는 부작용을 찾았다. [수정 전 43876743998](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43876743998)은 실제 Java 19개 중 새 2개 실패다. [보완 후 43877067524](https://github.com/ddobagih/Hanium_Dreamup/actions/runs/43877067524), 정확한 소스 `11c1755be85e8c96a8ce6e970081c66dbd4a5948`에서는 기준 장면 4개·수정본 19개가 통과했다. 충분한 축 방향 지지와 고립된 얇은 접합부를 보존하고, 축 방향 지지 없이 인접해 분기하는 격자는 계속 모호하게 처리한다. 최소 표본·신뢰도·거리 임계값은 유지했다.
+
+마지막 전경 보완의 Android 전체 결과는 다음 CI로 확인한다. 모델은 [11개 과제 실제 재평가](walkmate-vision-model-review-20261116.md)에 별도 기록했다.
