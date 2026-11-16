@@ -77,7 +77,8 @@ public class MaskDepthSurfaceContinuityProbeTest {
 
     private static void report(String scene, MaskDepthEstimator.Result result) {
         System.out.println("DEPTH_PROBE " + scene + " status=" + result.status +
-            " median=" + result.axialDepthM + " nearer=" + result.nearerLayers.size() +
+            " reason=" + result.reason + " median=" + result.axialDepthM + " nearer=" + result.nearerLayers.size() +
+            " components=" + result.components.stream().map(x -> x.reason + "/" + x.interiorPixels + "/" + x.validPixels).toList() +
             " regions=" + result.nearerLayers.stream().map(x -> x.axialDepthM + "/" + x.inlierPixels).toList());
     }
 }
