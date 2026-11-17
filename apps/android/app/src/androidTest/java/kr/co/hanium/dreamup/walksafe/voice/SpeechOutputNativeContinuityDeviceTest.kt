@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
+import kr.co.hanium.dreamup.walksafe.ForegroundAudioTestHost
 import kr.co.hanium.dreamup.walksafe.feedback.AndroidFeedbackActuator
 import kr.co.hanium.dreamup.walksafe.feedback.FeedbackAction
 import kr.co.hanium.dreamup.walksafe.feedback.NavigationSpeechDispatchResult
@@ -208,22 +209,24 @@ class SpeechOutputNativeContinuityDeviceTest {
     private fun withReadyController(test: (NativeFixture) -> Unit) {
         assumeTrue("Requires explicit allowSpeechOutputNativeContinuityTest=true because actual Korean speech is played",
             InstrumentationRegistry.getArguments().getString("allowSpeechOutputNativeContinuityTest") == "true")
-        val f = NativeFixture(InstrumentationRegistry.getInstrumentation())
-        report("scope=DEVICE_COMPONENT controller=PRODUCTION tts=ACTUAL_OFFLINE_KOREAN scheduler=ACTUAL_MAIN_HANDLER clock=ACTUAL_SYSTEMCLOCK context_and_risk=CONTROLLED main_on_create=false human_audibility=NOT_TESTED field_safety=NOT_TESTED")
-        try {
-            f.onMain { f.controller.ensureFeedbackActuator() }
-            assertTrue("Native offline Korean TTS initialization timed out", f.initialized.await(25_000L, TimeUnit.MILLISECONDS))
-            assertEquals("Opted-in missing native Korean TTS is a failure", "READY", f.readiness.get())
-            f.onMain {
-                assertNotNull(f.actuator.readySpeechEngineGenerationOrNull())
-                assertSame(f.actuator, f.controller.currentActuatorOrNull())
-            }
-            test(f)
-        } finally {
-            try { f.onMain { f.foreground = false; f.controller.closeActuator() } }
-            finally {
-                f.scheduler.close()
-                report("native_owned_events=${f.trace.summary()} actual_handler_readiness_posts=${f.scheduler.readinessPosts.get()}")
+        ForegroundAudioTestHost.open(InstrumentationRegistry.getInstrumentation()).use {
+            val f = NativeFixture(InstrumentationRegistry.getInstrumentation())
+            report("scope=DEVICE_COMPONENT controller=PRODUCTION tts=ACTUAL_OFFLINE_KOREAN scheduler=ACTUAL_MAIN_HANDLER clock=ACTUAL_SYSTEMCLOCK context_and_risk=CONTROLLED main_on_create=false human_audibility=NOT_TESTED field_safety=NOT_TESTED")
+            try {
+                f.onMain { f.controller.ensureFeedbackActuator() }
+                assertTrue("Native offline Korean TTS initialization timed out", f.initialized.await(25_000L, TimeUnit.MILLISECONDS))
+                assertEquals("Opted-in missing native Korean TTS is a failure", "READY", f.readiness.get())
+                f.onMain {
+                    assertNotNull(f.actuator.readySpeechEngineGenerationOrNull())
+                    assertSame(f.actuator, f.controller.currentActuatorOrNull())
+                }
+                test(f)
+            } finally {
+                try { f.onMain { f.foreground = false; f.controller.closeActuator() } }
+                finally {
+                    f.scheduler.close()
+                    report("native_owned_events=${f.trace.summary()} actual_handler_readiness_posts=${f.scheduler.readinessPosts.get()}")
+                }
             }
         }
     }

@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kr.co.hanium.dreamup.walksafe.ForegroundAudioTestHost
 import kr.co.hanium.dreamup.walksafe.depth.DepthConfidenceBreakdown
 import kr.co.hanium.dreamup.walksafe.depth.DepthSource
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
@@ -154,31 +155,33 @@ class UnknownObjectSpeechDeviceTest {
             InstrumentationRegistry.getArguments().getString("allowUnknownObjectSpeechTest") == "true",
         )
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val initialized = CountDownLatch(1)
-        val readiness = AtomicReference<String?>(null)
-        var actuator: AndroidFeedbackActuator? = null
-        report(instrumentation, "scope=COMPONENT source_depth=SIMULATED object_approach=SIMULATED main_activity_launched=false human_audibility=NOT_TESTED")
-        try {
-            instrumentation.runOnMainSync {
-                actuator = AndroidFeedbackActuator(
-                    context = instrumentation.targetContext,
-                    hapticAllowed = { false },
-                    onOfflineKoreanSpeechReady = {
-                        if (readiness.compareAndSet(null, "READY")) initialized.countDown()
-                    },
-                    onOfflineKoreanSpeechUnavailable = {
-                        if (readiness.compareAndSet(null, "UNAVAILABLE")) initialized.countDown()
-                    },
-                )
+        ForegroundAudioTestHost.open(instrumentation).use {
+            val initialized = CountDownLatch(1)
+            val readiness = AtomicReference<String?>(null)
+            var actuator: AndroidFeedbackActuator? = null
+            report(instrumentation, "scope=COMPONENT source_depth=SIMULATED object_approach=SIMULATED main_activity_launched=false human_audibility=NOT_TESTED")
+            try {
+                instrumentation.runOnMainSync {
+                    actuator = AndroidFeedbackActuator(
+                        context = instrumentation.targetContext,
+                        hapticAllowed = { false },
+                        onOfflineKoreanSpeechReady = {
+                            if (readiness.compareAndSet(null, "READY")) initialized.countDown()
+                        },
+                        onOfflineKoreanSpeechUnavailable = {
+                            if (readiness.compareAndSet(null, "UNAVAILABLE")) initialized.countDown()
+                        },
+                    )
+                }
+                val received = initialized.await(25_000L, TimeUnit.MILLISECONDS)
+                report(instrumentation, "readiness=${readiness.get()} callback_received=$received")
+                assertTrue("UNKNOWN_OBJECT_SPEECH_INIT_TIMEOUT", received)
+                // After opt-in, unavailable Korean speech is a failure rather than an assumption skip.
+                assertEquals("READY", readiness.get())
+                block(instrumentation, checkNotNull(actuator))
+            } finally {
+                instrumentation.runOnMainSync { actuator?.close() }
             }
-            val received = initialized.await(25_000L, TimeUnit.MILLISECONDS)
-            report(instrumentation, "readiness=${readiness.get()} callback_received=$received")
-            assertTrue("UNKNOWN_OBJECT_SPEECH_INIT_TIMEOUT", received)
-            // After opt-in, unavailable Korean speech is a failure rather than an assumption skip.
-            assertEquals("READY", readiness.get())
-            block(instrumentation, checkNotNull(actuator))
-        } finally {
-            instrumentation.runOnMainSync { actuator?.close() }
         }
     }
 
@@ -436,7 +439,8 @@ class UnknownObjectSpeechDeviceTest {
         ))
         assertEquals(MessageLevel.STOP, action.level)
         assertTrue(action.message.contains("물체"))
-        assertTrue(action.message.contains("사용자 쪽으로 다가오는"))
+        // The current product wording keeps STOP brief; measured motion remains risk evidence.
+        assertTrue(action.message, action.message.startsWith("멈추세요."))
         return Fixture(
             batch,
             action.copy(validUntilMs = minOf(action.validUntilMs, batch.validUntilElapsedRealtimeMs)),

@@ -113,6 +113,9 @@ class EmulatorCameraFallbackAndroidTest {
                 waiting.set(CountDownLatch(3))
                 val before = frameCount.get()
                 instrumentation.runOnMainSync {
+                    // stop() deliberately demotes the owned CameraX lifecycle to CREATED.
+                    // Reentry supplies the same RESUMED transition as the real Activity caller.
+                    controller.moveTo(Lifecycle.State.RESUMED)
                     controller.request(CameraFallbackStartReason.ARCORE_DEPTH_UNSUPPORTED,
                         ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE)
                     controller.start(epoch) { Surface.ROTATION_0 }
