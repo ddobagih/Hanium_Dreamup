@@ -18,6 +18,23 @@ PERMISSIONS = [
 ]
 
 
+def instrumentation_results(output):
+    """A sendStatus(0, telemetry) packet is not a completed JUnit test."""
+    packet = {}
+    cases = []
+    for line in output.splitlines():
+        if line.startswith("INSTRUMENTATION_STATUS: "):
+            key, separator, value = line.removeprefix("INSTRUMENTATION_STATUS: ").partition("=")
+            if separator:
+                packet[key] = value
+        elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
+            code = int(line.removeprefix("INSTRUMENTATION_STATUS_CODE: ").strip())
+            if packet.get("class") and packet.get("test") and code != 1:
+                cases.append({"class": packet["class"], "test": packet["test"], "status": code})
+            packet = {}
+    return cases
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apks", type=Path, required=True)
@@ -27,7 +44,7 @@ def main():
     results = []
     report = {
         "sourceCommit": os.environ.get("WALKSAFE_SOURCE_COMMIT"),
-        "environment": "Android API 35 google_apis x86_64 emulator",
+        "environment": "Android google_apis x86_64 emulator; actual API recorded in sdk",
         "physicalDistanceAccuracy": "NOT_TESTED",
         "physicalThermalPerformance": "NOT_TESTED",
         "liveBackendAuthentication": "NOT_TESTED",
@@ -47,14 +64,15 @@ def main():
         try:
             execution = adb(*command, check=False, timeout=420)
             output = execution.stdout + execution.stderr
-            codes = [int(x) for x in re.findall(r"^INSTRUMENTATION_STATUS_CODE: (-?\d+)\s*$", output, re.M)]
+            cases = instrumentation_results(output)
+            codes = [case["status"] for case in cases]
             passed = codes.count(0)
             skipped = codes.count(-3) + codes.count(-4)
             failed = codes.count(-1) + codes.count(-2)
             complete = bool(re.search(r"^INSTRUMENTATION_CODE: -1\s*$", output, re.M))
-            ok = execution.returncode == 0 and complete and passed == expected and failed == skipped == 0
+            ok = execution.returncode == 0 and complete and len(cases) == expected and passed == expected and failed == skipped == 0
             result = dict(stage=label, expected=expected, passed=passed, failed=failed, skipped=skipped,
-                          completed=complete, returncode=execution.returncode, success=ok)
+                          completed=complete, returncode=execution.returncode, success=ok, cases=cases)
         except subprocess.TimeoutExpired as error:
             output = str(error)
             result = dict(stage=label, expected=expected, success=False, timeout=True)
@@ -94,6 +112,8 @@ def main():
                    visionProductionModelTests=True)
         instrument("native-model-admission", PACKAGE + ".runtime.vision.remote.VisionNativeAdmissionAndroidTest", 3,
                    visionRemoteFaultTests=True)
+        instrument("native-point-tracking", PACKAGE + ".inference.tracking.UnknownMaterialPointNativeDeviceTest", 1)
+        instrument("arcore-capability-diagnostic", PACKAGE + ".ArCoreDepthCapabilityDeviceTest", 1)
         permission_class = PACKAGE + ".session.PermissionObservationDeviceTest"
         for label, fine, coarse, notifications in [
             ("permission-granted", True, True, True),
@@ -118,7 +138,7 @@ def main():
             if image.returncode == 0:
                 (args.output / "final-screen.png").write_bytes(image.stdout)
         finally:
-            report["success"] = len(results) == 9 and all(stage["success"] for stage in results)
+            report["success"] = len(results) == 11 and all(stage["success"] for stage in results)
             (args.output / "summary.json").write_text(json.dumps(report, indent=2))
     if not report["success"]:
         raise SystemExit("Emulator validation has failed or incomplete stages; see summary.json")

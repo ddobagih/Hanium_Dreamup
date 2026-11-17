@@ -1,0 +1,80 @@
+name: Android emulator replay
+
+on:
+  push:
+    branches: [codex/walkmate-emulator-replay-20261117]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: walkmate-emulator-replay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+    env:
+      # The APKs remain byte-for-byte those built from this source. Only the host runner changes.
+      WALKSAFE_SOURCE_COMMIT: 75fd228a94a489ffe4c882e99f4fcb0840742e75
+    steps:
+      - name: Checkout the replay runner
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the existing reviewed APK pair
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: walkmate-emulator-apks-75fd228a94a489ffe4c882e99f4fcb0840742e75
+          path: emulator-apks
+          run-id: 44002386892
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable hardware virtualization
+        run: |
+          test -c /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run reviewed APKs with an offline Korean test engine
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 2
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          script: |
+            mkdir -p emulator-evidence
+            curl --fail --location --retry 2 --max-time 120 --output "$RUNNER_TEMP/espeak-1.52.0-signed.apk" https://github.com/espeak-ng/espeak-ng/releases/download/1.52.0/espeak-1.52.0-signed.apk
+            sha256sum "$RUNNER_TEMP/espeak-1.52.0-signed.apk" > emulator-evidence/espeak-apk.sha256
+            adb install -r "$RUNNER_TEMP/espeak-1.52.0-signed.apk"
+            adb shell settings put secure tts_default_synth com.reecedunn.espeak
+            adb shell am start -W -n com.reecedunn.espeak/.DownloadVoiceData
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell dumpsys package com.reecedunn.espeak > emulator-evidence/espeak-package.txt
+            python3 scripts/run_walkmate_emulator_review.py --apks emulator-apks --output emulator-evidence
+
+      - name: Upload emulator replay evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: walkmate-emulator-replay-api${{ matrix.api }}-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          path: emulator-evidence/
