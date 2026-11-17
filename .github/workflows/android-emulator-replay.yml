@@ -29,6 +29,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          sparse-checkout: |
+            /scripts/run_walkmate_emulator_review.py
+          sparse-checkout-cone-mode: false
 
       - name: Download the existing reviewed APK pair
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -55,7 +58,12 @@ jobs:
           cores: 2
           ram-size: 3072M
           heap-size: 512M
-          disk-size: 6G
+          disk-size: 4G
+          emulator-boot-timeout: 300
+          pre-emulator-launch-script: |
+            df -h "$ANDROID_AVD_HOME"
+            "$ANDROID_HOME/emulator/emulator" -accel-check
+            python3 -c 'import os,shutil; free=shutil.disk_usage(os.environ["ANDROID_AVD_HOME"]).free; print("AVD_FREE_BYTES",free); assert free > 5*1024**3, "4GiB AVD requires at least 5GiB free host space"'
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
           script: |
