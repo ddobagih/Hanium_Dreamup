@@ -1,0 +1,1243 @@
+{
+  "date": "2026-11-17",
+  "timeZone": "Asia/Seoul",
+  "repo": "ddobagih/Hanium_Dreamup",
+  "pr": 4,
+  "goal": "실기기 없이 에뮬레이터에서 객체 인식·거리 처리와 경고 소프트웨어 경로를 검증한다.",
+  "requirements": [
+    "실제 Android SDK·모델·TTS 콜백을 관측한다.",
+    "측정 없는 수치 거리와 물리 정확도·발열을 통과로 표시하지 않는다.",
+    "실패·건너뜀·진단 관측을 구분하고 기존 실패 목록을 보존한다.",
+    "일반 동작·취소·재진입을 함께 검사한다."
+  ],
+  "build": {
+    "run": 44002386892,
+    "head": "75fd228a94a489ffe4c882e99f4fcb0840742e75",
+    "debug": true,
+    "androidTest": true,
+    "unsignedRelease": true,
+    "releaseIsolation": true,
+    "strictTests": 13157,
+    "strictFailures": 231,
+    "strictSkipped": 20,
+    "newIds": 0
+  },
+  "jvm": {
+    "run": 44005999333,
+    "job": 133781398387,
+    "head": "5891031bdea4c5ad20334cace92e8456ed3c06b6",
+    "tests": 13157,
+    "failures": 31,
+    "errors": 0,
+    "skipped": 20,
+    "newFailureIds": 0,
+    "priorFailuresResolved": 200,
+    "sdkAdapterPassed": 20,
+    "remaining": [
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.CalibratedFallbackClockBoundaryRegressionTest.freshFallbackAtTheClockBoundaryStartsAndCompletesThenStaysHealthyForTwoMinutes",
+        "error": "java.lang.AssertionError: The stationary boundary run must not leave an unfinished native ACTION expected null, but was:<Spoken(message=바라보고 있는 방향 기준 약 1시 방향, 다음 안내 지점까지 경로를 따라 약 300미터입니다. 다음 안내 지점에서 경로 기준으로 3시 방향으로 꺾으세요., id=nav-123650-24)>"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityAccessibilityStaticTest.longControlPanelIsScrollableWithoutReplacingCameraPreview",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityDestinationSearchFailureWordingStaticTest.searchFailureBranchUsesTheSearchMessageSet",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityDestinationSearchProgressStaticTest.failureAndLocationWaitStillUseTheirOwnMessage",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityDestinationSearchUnfinishedStateStaticTest.onlyTheSuccessfulResponseRecordsAZeroResultAndANewSearchClearsIt",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityDetectorStallRegressionTest.cameraAndArcoreEntrypointsCloseSourceBeforeOwnedNativeDetection",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityDeviceCheckFeatureIsolationStaticTest.restoredTerminalCameraStatusMatchesTheEffectiveObstacleFeature",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityDeviceCheckFeatureIsolationStaticTest.deferredCameraMeasurementsStayRestrictedAndBecomeExplicitlyRetryable",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityDeviceCheckFeatureIsolationStaticTest.restoredLazyDetectorFailureImmediatelyDowngradesOnlyCameraFeatures",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityDeviceCheckRecoveryContractStaticTest.restoredFullOrLimitedResultAdvancesOnboardingWithoutRemeasurement",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityFirstRunRegistrationStaticTest.firstRunReadinessIsTheEarliestGateAndDetectorLoadingFailsClosed",
+        "error": "java.lang.AssertionError: missing or out-of-order token: loadAttempted = true"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityForegroundLocationWarmupStaticTest.preRouteCompassRefreshIsSilentAndBoundToTheForegroundLocationGeneration",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityFp016StaticTest.activeAndPausedScreensUseTheSingleScrollableProductSurfaceInEveryBuild",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityPostLoginDeviceCheckStaticTest.inconclusiveFeatureMeasurementsBecomeLimitsInsteadOfBlockingTheApp",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityPostLoginDeviceCheckStaticTest.statusIsAccessibleAndFailureOffersSettingsRecovery",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityPostLoginDeviceCheckStaticTest.terminalCancellationOwnsTimeoutTtsCameraAndMetricPreflightCleanup",
+        "error": "java.lang.AssertionError: armOverallTimeout(binding) -> probes.prepareVoiceModelAndDetector()"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityPostLoginDeviceCheckStaticTest.jitTransitionCreatesTheFreshRuntimeProbeBeforePublishingTheStageChange",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityPostLoginDeviceCheckStaticTest.everyAsyncMutationAndResourceStartRequiresTheLiveGatewayBinding",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityPostLoginDeviceCheckStaticTest.deviceCheckRequiresObservedWakePhraseAndExcludesHapticMeasurement",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityRunningDetectorVerificationFailureStaticTest.aFailedVerificationDisablesTheInstanceAndStopsARunningWalk",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivitySignupUiStaticTest.selectedVisualPatternsKeepTheExistingTwoStepFlowAccessible",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityStoredMetricDepthRefreshStaticTest.supportOnlyCheckAndLifecycleKeepAutomaticRetryPending",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityStoredMetricDepthRefreshStaticTest.conclusiveSupportResultChangesOnlyMetricFeatureAndPublishesAfterSave",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityTypicalDirectionFlowIntegrationTest.sameMainGraphWalksToArrivalAndEndsGuidanceWithoutAcknowledgingOldCallbacks",
+        "error": "java.lang.AssertionError: Qualified original GPS samples must initiate automatic arrival"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityVoiceDataRecoveryStaticTest.successfulRecheckRemovesOnlyVoiceGuidanceAndPersistsTheRecoveredResult",
+        "error": "java.lang.AssertionError: Missing or out-of-order marker: savedResults.save(next, binding"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityVoiceDataRecoveryStaticTest.ttsFailureShowsOneInstallActionAndSuccessfulProbeExplainsRecheck",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityVoiceFirstEntryStaticTest.homePanelKeepsAccessibleCardsAndReceivesAvailabilityFromMain",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainActivityW20ReviewFixStaticTest.aRuntimeDetectorLoadFailureCanBeRecheckedAndIsExplained",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.MainSettingsKoreanSpeechRecoveryStaticTest.mainKeepsMeasuredUnavailableFactsAndExistingPauseReturnRecoveryWithoutAutomaticRetry",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.RuntimeMetricMainActivityStaticTest.deviceCheckReportsUnknownWithoutInstallingOrStartingAFrameSession",
+        "error": "java.lang.AssertionError"
+      },
+      {
+        "test": "kr.co.hanium.dreamup.walksafe.UprightCameraInputBoundaryStaticTest.invalidDebugBasisReturnsBeforeEvidenceAndWorkerWhileKeepingImageAndBusyCleanup",
+        "error": "java.lang.AssertionError: Missing or out-of-order Main contract: if (!busy.compareAndSet(false, true)) return"
+      }
+    ]
+  },
+  "nativeApk": {
+    "head": "0b20f534608c9f4b5d795cc416c12afab32b7536",
+    "run": 44009525899,
+    "artifact": 14296413133,
+    "sha256": {
+      "debug/app-debug.apk": "5f1036e7feef91d11935cfee244f4ebec6052802caffd7df63d14e51da623b5c",
+      "androidTest/debug/app-debug-androidTest.apk": "f8170d3011e5c443c78f07b47b32023cc91ae5d870e23231ae30c519eacb2f76"
+    }
+  },
+  "firstEmulatorResults": {
+    "run": 44009525899,
+    "api35": {
+      "summary": {
+        "sourceCommit": "0b20f534608c9f4b5d795cc416c12afab32b7536",
+        "environment": "Android google_apis x86_64 emulator; actual API recorded in sdk",
+        "physicalDistanceAccuracy": "NOT_TESTED",
+        "physicalThermalPerformance": "NOT_TESTED",
+        "liveBackendAuthentication": "NOT_TESTED",
+        "stages": [
+          {
+            "stage": "camera-layout",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.CameraPreviewLayoutDeviceTest",
+                "test": "cameraAndBothPixelOverlaysHaveIdenticalFittedBoundsAcrossRotationResizeAndReconnect",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 6.322
+          },
+          {
+            "stage": "camera-open-close-reopen",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.camera.EmulatorCameraFallbackAndroidTest",
+                "test": "nativeEntryAndCameraXCaptureReleaseAndReopen",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 20.913
+          },
+          {
+            "stage": "native-model-pair",
+            "expected": 2,
+            "passed": 2,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionProductionModelsAndroidTest",
+                "test": "realPrimaryAndFastSamKeepTheirInstancesAndRunInTwoOwnersOfOnePrivateChild",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionProductionModelsAndroidTest",
+                "test": "realCpuPairTransfersBothWaysWithoutOpeningOrWarmingReplacementModels",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 42.008
+          },
+          {
+            "stage": "native-model-admission",
+            "expected": 3,
+            "passed": 3,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                "test": "openedModelAcknowledgementMustPrecedeHandlePublication",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                "test": "cancellationDuringIntentWriteRevokesTheLatePermitWithoutWaitingForIo",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                "test": "loadIntentAcknowledgementMustPrecedeAnyNativeOpenDispatch",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 7.614
+          },
+          {
+            "stage": "native-point-tracking",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointNativeDeviceTest",
+                "test": "nativeReservedOriginalCapturesPreservePointUntilFrameGap",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 1.488
+          },
+          {
+            "stage": "arcore-capability-diagnostic",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.ArCoreDepthCapabilityDeviceTest",
+                "test": "reportLiveDepthCapability",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 1.477
+          },
+          {
+            "stage": "permission-granted",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 1.024
+          },
+          {
+            "stage": "permission-coarse-only",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 0.946
+          },
+          {
+            "stage": "permission-no-location",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 0.975
+          },
+          {
+            "stage": "native-speech-continuity",
+            "expected": 3,
+            "passed": 3,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                "test": "actualNavigationDoneAutomaticallyReleasesOneWaitingStatusThroughTheRealMainHandler",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                "test": "onlyTheLatestDeferredStatusReachesActualNativeSpeechAfterTheCommandDone",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                "test": "actualStopRiskCancelsTheCommandAndItsWaitingStatusResumesAutomaticallyAfterRiskDone",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 49.437
+          },
+          {
+            "stage": "unknown-object-speech",
+            "expected": 3,
+            "passed": 3,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                "test": "delayedMainLoopPastSourceStartDeadlineFailsWithoutCompletion",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                "test": "sourceExpiredBeforeDispatchIsSuppressedWithoutSpeechTerminal",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                "test": "sourceDeadlineLimitsStartWhileActualKoreanSpeechCanFinishLater",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 26.19
+          }
+        ],
+        "fingerprint": "google/sdk_gphone64_x86_64/emu64xa:15/AE3A.240806.043/12960925:userdebug/dev-keys",
+        "hardware": "ranchu",
+        "sdk": "35",
+        "apkSha256": {
+          "debug/app-debug.apk": "5f1036e7feef91d11935cfee244f4ebec6052802caffd7df63d14e51da623b5c",
+          "androidTest/debug/app-debug-androidTest.apk": "f8170d3011e5c443c78f07b47b32023cc91ae5d870e23231ae30c519eacb2f76"
+        },
+        "success": true
+      },
+      "arcoreSessionEstablished": false,
+      "reason": "FatalException: camera characteristics unavailable for camera 0"
+    },
+    "api36": {
+      "summary": {
+        "sourceCommit": "0b20f534608c9f4b5d795cc416c12afab32b7536",
+        "environment": "Android google_apis x86_64 emulator; actual API recorded in sdk",
+        "physicalDistanceAccuracy": "NOT_TESTED",
+        "physicalThermalPerformance": "NOT_TESTED",
+        "liveBackendAuthentication": "NOT_TESTED",
+        "stages": [
+          {
+            "stage": "camera-layout",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.CameraPreviewLayoutDeviceTest",
+                "test": "cameraAndBothPixelOverlaysHaveIdenticalFittedBoundsAcrossRotationResizeAndReconnect",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 8.949
+          },
+          {
+            "stage": "camera-open-close-reopen",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.camera.EmulatorCameraFallbackAndroidTest",
+                "test": "nativeEntryAndCameraXCaptureReleaseAndReopen",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 14.54
+          },
+          {
+            "stage": "native-model-pair",
+            "expected": 2,
+            "passed": 1,
+            "failed": 1,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": false,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionProductionModelsAndroidTest",
+                "test": "realPrimaryAndFastSamKeepTheirInstancesAndRunInTwoOwnersOfOnePrivateChild",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionProductionModelsAndroidTest",
+                "test": "realCpuPairTransfersBothWaysWithoutOpeningOrWarmingReplacementModels",
+                "status": -2
+              }
+            ],
+            "elapsedSeconds": 54.434
+          },
+          {
+            "stage": "native-model-admission",
+            "expected": 3,
+            "passed": 3,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                "test": "openedModelAcknowledgementMustPrecedeHandlePublication",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                "test": "cancellationDuringIntentWriteRevokesTheLatePermitWithoutWaitingForIo",
+                "status": 0
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                "test": "loadIntentAcknowledgementMustPrecedeAnyNativeOpenDispatch",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 3.971
+          },
+          {
+            "stage": "native-point-tracking",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointNativeDeviceTest",
+                "test": "nativeReservedOriginalCapturesPreservePointUntilFrameGap",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 1.14
+          },
+          {
+            "stage": "arcore-capability-diagnostic",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.ArCoreDepthCapabilityDeviceTest",
+                "test": "reportLiveDepthCapability",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 1.265
+          },
+          {
+            "stage": "permission-granted",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 0.816
+          },
+          {
+            "stage": "permission-coarse-only",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 0.813
+          },
+          {
+            "stage": "permission-no-location",
+            "expected": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": true,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                "status": 0
+              }
+            ],
+            "elapsedSeconds": 0.848
+          },
+          {
+            "stage": "native-speech-continuity",
+            "expected": 3,
+            "passed": 0,
+            "failed": 3,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": false,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                "test": "actualNavigationDoneAutomaticallyReleasesOneWaitingStatusThroughTheRealMainHandler",
+                "status": -2
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                "test": "onlyTheLatestDeferredStatusReachesActualNativeSpeechAfterTheCommandDone",
+                "status": -2
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                "test": "actualStopRiskCancelsTheCommandAndItsWaitingStatusResumesAutomaticallyAfterRiskDone",
+                "status": -2
+              }
+            ],
+            "elapsedSeconds": 38.139
+          },
+          {
+            "stage": "unknown-object-speech",
+            "expected": 3,
+            "passed": 0,
+            "failed": 3,
+            "skipped": 0,
+            "completed": true,
+            "returncode": 0,
+            "success": false,
+            "cases": [
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                "test": "delayedMainLoopPastSourceStartDeadlineFailsWithoutCompletion",
+                "status": -2
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                "test": "sourceExpiredBeforeDispatchIsSuppressedWithoutSpeechTerminal",
+                "status": -2
+              },
+              {
+                "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                "test": "sourceDeadlineLimitsStartWhileActualKoreanSpeechCanFinishLater",
+                "status": -2
+              }
+            ],
+            "elapsedSeconds": 37.961
+          }
+        ],
+        "fingerprint": "google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys",
+        "hardware": "ranchu",
+        "sdk": "36",
+        "apkSha256": {
+          "debug/app-debug.apk": "5f1036e7feef91d11935cfee244f4ebec6052802caffd7df63d14e51da623b5c",
+          "androidTest/debug/app-debug-androidTest.apk": "f8170d3011e5c443c78f07b47b32023cc91ae5d870e23231ae30c519eacb2f76"
+        },
+        "success": false
+      },
+      "arcoreSessionEstablished": false,
+      "reason": "System UI ANR blocked 6 speech tests; native transfer invoke1 failed; ARCore camera ID0 mismatch."
+    }
+  },
+  "limits": {
+    "physicalDistanceAccuracy": "NOT_TESTED",
+    "physicalThermalPerformance": "NOT_TESTED",
+    "liveBackendLogin": "NOT_TESTED",
+    "wholeWalkingEndToEnd": "NOT_TESTED",
+    "modelPrecisionMAP": "NOT_REEVALUATED"
+  },
+  "stabilityReplay": {
+    "run": 44013483458,
+    "head": "38d1a087dea11c6d48aec2eb5604e5a7518059ff",
+    "apkSource": "0b20f534608c9f4b5d795cc416c12afab32b7536",
+    "emulatorBuild": 15004761,
+    "emulatorVersion": "36.4.10.0 (build_id 15004761)",
+    "results": {
+      "35": {
+        "job": 133805751582,
+        "artifact": 14297099779,
+        "summary": {
+          "sourceCommit": "0b20f534608c9f4b5d795cc416c12afab32b7536",
+          "runnerCommit": "38d1a087dea11c6d48aec2eb5604e5a7518059ff",
+          "environment": "Android google_apis x86_64 emulator; actual API recorded in sdk",
+          "physicalDistanceAccuracy": "NOT_TESTED",
+          "physicalThermalPerformance": "NOT_TESTED",
+          "liveBackendAuthentication": "NOT_TESTED",
+          "stages": [
+            {
+              "stage": "camera-layout",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.CameraPreviewLayoutDeviceTest",
+                  "test": "cameraAndBothPixelOverlaysHaveIdenticalFittedBoundsAcrossRotationResizeAndReconnect",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 7.589
+            },
+            {
+              "stage": "camera-open-close-reopen",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.camera.EmulatorCameraFallbackAndroidTest",
+                  "test": "nativeEntryAndCameraXCaptureReleaseAndReopen",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 32.716
+            },
+            {
+              "stage": "native-model-pair",
+              "expected": 2,
+              "passed": 1,
+              "failed": 1,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": false,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionProductionModelsAndroidTest",
+                  "test": "realPrimaryAndFastSamKeepTheirInstancesAndRunInTwoOwnersOfOnePrivateChild",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionProductionModelsAndroidTest",
+                  "test": "realCpuPairTransfersBothWaysWithoutOpeningOrWarmingReplacementModels",
+                  "status": -2
+                }
+              ],
+              "elapsedSeconds": 65.543
+            },
+            {
+              "stage": "native-model-admission",
+              "expected": 3,
+              "passed": 3,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                  "test": "openedModelAcknowledgementMustPrecedeHandlePublication",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                  "test": "cancellationDuringIntentWriteRevokesTheLatePermitWithoutWaitingForIo",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                  "test": "loadIntentAcknowledgementMustPrecedeAnyNativeOpenDispatch",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 4.452
+            },
+            {
+              "stage": "native-point-tracking",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointNativeDeviceTest",
+                  "test": "nativeReservedOriginalCapturesPreservePointUntilFrameGap",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 1.648
+            },
+            {
+              "stage": "arcore-capability-diagnostic",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": false,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.ArCoreDepthCapabilityDeviceTest",
+                  "test": "reportLiveDepthCapability",
+                  "status": 0
+                }
+              ],
+              "arcore": {
+                "availability": "SUPPORTED_INSTALLED",
+                "declaredDepthFeature": "false",
+                "automaticDepthSupported": "null",
+                "rawDepthOnlySupported": "null",
+                "sessionError": "FatalException"
+              },
+              "diagnosticFailure": "ARCore session or depth capability was not actually established",
+              "elapsedSeconds": 2.121
+            },
+            {
+              "stage": "permission-granted",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                  "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 1.177
+            },
+            {
+              "stage": "permission-coarse-only",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                  "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 1.39
+            },
+            {
+              "stage": "permission-no-location",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                  "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 1.232
+            },
+            {
+              "stage": "native-speech-continuity",
+              "expected": 3,
+              "passed": 3,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                  "test": "actualNavigationDoneAutomaticallyReleasesOneWaitingStatusThroughTheRealMainHandler",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                  "test": "onlyTheLatestDeferredStatusReachesActualNativeSpeechAfterTheCommandDone",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                  "test": "actualStopRiskCancelsTheCommandAndItsWaitingStatusResumesAutomaticallyAfterRiskDone",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 48.368
+            },
+            {
+              "stage": "unknown-object-speech",
+              "expected": 3,
+              "passed": 3,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                  "test": "delayedMainLoopPastSourceStartDeadlineFailsWithoutCompletion",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                  "test": "sourceExpiredBeforeDispatchIsSuppressedWithoutSpeechTerminal",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                  "test": "sourceDeadlineLimitsStartWhileActualKoreanSpeechCanFinishLater",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 23.631
+            }
+          ],
+          "fingerprint": "google/sdk_gphone64_x86_64/emu64xa:15/AE3A.240806.043/12960925:userdebug/dev-keys",
+          "hardware": "ranchu",
+          "sdk": "35",
+          "apkSha256": {
+            "debug/app-debug.apk": "5f1036e7feef91d11935cfee244f4ebec6052802caffd7df63d14e51da623b5c",
+            "androidTest/debug/app-debug-androidTest.apk": "f8170d3011e5c443c78f07b47b32023cc91ae5d870e23231ae30c519eacb2f76"
+          },
+          "success": false
+        },
+        "cameraOpens": 2,
+        "cameraCloses": 2,
+        "copiedFrames": 8,
+        "nativeTransferFailure": "Target auxiliary result: VisionRuntimeException vision_invoke_failed; root cause not proven",
+        "arcoreFailure": "FatalException: camera characteristics unavailable for camera ID 0",
+        "speechEnvironmentBlock": null
+      },
+      "36": {
+        "job": 133805750883,
+        "artifact": 14297888424,
+        "summary": {
+          "sourceCommit": "0b20f534608c9f4b5d795cc416c12afab32b7536",
+          "runnerCommit": "38d1a087dea11c6d48aec2eb5604e5a7518059ff",
+          "environment": "Android google_apis x86_64 emulator; actual API recorded in sdk",
+          "physicalDistanceAccuracy": "NOT_TESTED",
+          "physicalThermalPerformance": "NOT_TESTED",
+          "liveBackendAuthentication": "NOT_TESTED",
+          "stages": [
+            {
+              "stage": "camera-layout",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.CameraPreviewLayoutDeviceTest",
+                  "test": "cameraAndBothPixelOverlaysHaveIdenticalFittedBoundsAcrossRotationResizeAndReconnect",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 10.341
+            },
+            {
+              "stage": "camera-open-close-reopen",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.camera.EmulatorCameraFallbackAndroidTest",
+                  "test": "nativeEntryAndCameraXCaptureReleaseAndReopen",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 41.377
+            },
+            {
+              "stage": "native-model-pair",
+              "expected": 2,
+              "passed": 1,
+              "failed": 1,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": false,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionProductionModelsAndroidTest",
+                  "test": "realPrimaryAndFastSamKeepTheirInstancesAndRunInTwoOwnersOfOnePrivateChild",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionProductionModelsAndroidTest",
+                  "test": "realCpuPairTransfersBothWaysWithoutOpeningOrWarmingReplacementModels",
+                  "status": -2
+                }
+              ],
+              "elapsedSeconds": 61.454
+            },
+            {
+              "stage": "native-model-admission",
+              "expected": 3,
+              "passed": 3,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                  "test": "openedModelAcknowledgementMustPrecedeHandlePublication",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                  "test": "cancellationDuringIntentWriteRevokesTheLatePermitWithoutWaitingForIo",
+                  "status": 0
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeAdmissionAndroidTest",
+                  "test": "loadIntentAcknowledgementMustPrecedeAnyNativeOpenDispatch",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 4.128
+            },
+            {
+              "stage": "native-point-tracking",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointNativeDeviceTest",
+                  "test": "nativeReservedOriginalCapturesPreservePointUntilFrameGap",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 1.688
+            },
+            {
+              "stage": "arcore-capability-diagnostic",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": false,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.ArCoreDepthCapabilityDeviceTest",
+                  "test": "reportLiveDepthCapability",
+                  "status": 0
+                }
+              ],
+              "arcore": {
+                "availability": "SUPPORTED_INSTALLED",
+                "declaredDepthFeature": "false",
+                "automaticDepthSupported": "null",
+                "rawDepthOnlySupported": "null",
+                "sessionError": "FatalException"
+              },
+              "diagnosticFailure": "ARCore session or depth capability was not actually established",
+              "elapsedSeconds": 2.226
+            },
+            {
+              "stage": "permission-granted",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                  "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 2.625
+            },
+            {
+              "stage": "permission-coarse-only",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                  "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 1.51
+            },
+            {
+              "stage": "permission-no-location",
+              "expected": 1,
+              "passed": 1,
+              "failed": 0,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": true,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.session.PermissionObservationDeviceTest",
+                  "test": "actualOsPermissionsMatchExplanationWithoutInventedRequestResult",
+                  "status": 0
+                }
+              ],
+              "elapsedSeconds": 2.598
+            },
+            {
+              "stage": "native-speech-continuity",
+              "expected": 3,
+              "passed": 0,
+              "failed": 3,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": false,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                  "test": "actualNavigationDoneAutomaticallyReleasesOneWaitingStatusThroughTheRealMainHandler",
+                  "status": -2
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                  "test": "onlyTheLatestDeferredStatusReachesActualNativeSpeechAfterTheCommandDone",
+                  "status": -2
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.voice.SpeechOutputNativeContinuityDeviceTest",
+                  "test": "actualStopRiskCancelsTheCommandAndItsWaitingStatusResumesAutomaticallyAfterRiskDone",
+                  "status": -2
+                }
+              ],
+              "elapsedSeconds": 38.492
+            },
+            {
+              "stage": "unknown-object-speech",
+              "expected": 3,
+              "passed": 0,
+              "failed": 3,
+              "skipped": 0,
+              "completed": true,
+              "returncode": 0,
+              "success": false,
+              "cases": [
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                  "test": "delayedMainLoopPastSourceStartDeadlineFailsWithoutCompletion",
+                  "status": -2
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                  "test": "sourceExpiredBeforeDispatchIsSuppressedWithoutSpeechTerminal",
+                  "status": -2
+                },
+                {
+                  "class": "kr.co.hanium.dreamup.walksafe.feedback.UnknownObjectSpeechDeviceTest",
+                  "test": "sourceDeadlineLimitsStartWhileActualKoreanSpeechCanFinishLater",
+                  "status": -2
+                }
+              ],
+              "elapsedSeconds": 39.643
+            }
+          ],
+          "fingerprint": "google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys",
+          "hardware": "ranchu",
+          "sdk": "36",
+          "apkSha256": {
+            "debug/app-debug.apk": "5f1036e7feef91d11935cfee244f4ebec6052802caffd7df63d14e51da623b5c",
+            "androidTest/debug/app-debug-androidTest.apk": "f8170d3011e5c443c78f07b47b32023cc91ae5d870e23231ae30c519eacb2f76"
+          },
+          "success": false
+        },
+        "cameraOpens": 2,
+        "cameraCloses": 2,
+        "copiedFrames": 7,
+        "nativeTransferFailure": "Target auxiliary result: VisionRuntimeException vision_invoke_failed; root cause not proven",
+        "arcoreFailure": "FatalException: camera characteristics unavailable for camera ID 0",
+        "speechEnvironmentBlock": "System UI ANR dialog observed in final-screen.png; foreground host failed in 6 cases"
+      }
+    }
+  },
+  "conditional69": {
+    "codeConfirmed": 4,
+    "partial": 3,
+    "residual": 62
+  },
+  "model11": "PARTIAL: prior host YOLO/FastSAM evaluation retained; no new mAP/weights/threshold changes"
+}
