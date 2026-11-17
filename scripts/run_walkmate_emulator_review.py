@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Install the reviewed APKs and retain actual instrumentation outcomes on a disposable AVD."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+
+PACKAGE = "kr.co.hanium.dreamup.walksafe"
+RUNNER = PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"
+PERMISSIONS = [
+    "CAMERA", "RECORD_AUDIO", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION",
+    "ACTIVITY_RECOGNITION", "POST_NOTIFICATIONS",
+]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apks", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    results = []
+    report = {
+        "sourceCommit": os.environ.get("WALKSAFE_SOURCE_COMMIT"),
+        "environment": "Android API 35 google_apis x86_64 emulator",
+        "physicalDistanceAccuracy": "NOT_TESTED",
+        "physicalThermalPerformance": "NOT_TESTED",
+        "liveBackendAuthentication": "NOT_TESTED",
+        "stages": results,
+    }
+
+    def adb(*command, check=True, timeout=60, binary=False):
+        return subprocess.run(["adb", *command], check=check, capture_output=True,
+                              text=not binary, timeout=timeout)
+
+    def instrument(label, klass, expected, **arguments):
+        command = ["shell", "am", "instrument", "-w", "-r", "-e", "class", klass]
+        for key, value in arguments.items():
+            command.extend(["-e", key, str(value).lower() if isinstance(value, bool) else str(value)])
+        command.append(RUNNER)
+        started = time.monotonic()
+        try:
+            execution = adb(*command, check=False, timeout=420)
+            output = execution.stdout + execution.stderr
+            codes = [int(x) for x in re.findall(r"^INSTRUMENTATION_STATUS_CODE: (-?\d+)\s*$", output, re.M)]
+            passed = codes.count(0)
+            skipped = codes.count(-3) + codes.count(-4)
+            failed = codes.count(-1) + codes.count(-2)
+            complete = bool(re.search(r"^INSTRUMENTATION_CODE: -1\s*$", output, re.M))
+            ok = execution.returncode == 0 and complete and passed == expected and failed == skipped == 0
+            result = dict(stage=label, expected=expected, passed=passed, failed=failed, skipped=skipped,
+                          completed=complete, returncode=execution.returncode, success=ok)
+        except subprocess.TimeoutExpired as error:
+            output = str(error)
+            result = dict(stage=label, expected=expected, success=False, timeout=True)
+        result["elapsedSeconds"] = round(time.monotonic() - started, 3)
+        (args.output / f"{label}.txt").write_text(output)
+        results.append(result)
+        print(json.dumps(result), flush=True)
+        print(output[-12000:], flush=True)
+        (args.output / "summary.json").write_text(json.dumps(report, indent=2))
+
+    try:
+        adb("wait-for-device")
+        fingerprint = adb("shell", "getprop", "ro.build.fingerprint").stdout.strip()
+        report["fingerprint"] = fingerprint
+        report["hardware"] = adb("shell", "getprop", "ro.hardware").stdout.strip()
+        report["sdk"] = adb("shell", "getprop", "ro.build.version.sdk").stdout.strip()
+        if report["hardware"] not in {"ranchu", "goldfish"}:
+            raise RuntimeError("This runner is restricted to a disposable Android emulator")
+        apks = sorted(args.apks.rglob("*.apk"))
+        tests = [path for path in apks if "androidTest" in str(path)]
+        apps = [path for path in apks if path not in tests]
+        if len(apps) != 1 or len(tests) != 1:
+            raise RuntimeError(f"Expected one app APK and one instrumentation APK: {apks}")
+        report["apkSha256"] = {str(path.relative_to(args.apks)): hashlib.sha256(path.read_bytes()).hexdigest()
+                               for path in apps + tests}
+        for path in apps + tests:
+            print(adb("install", "-r", "-t", str(path), timeout=180).stdout, flush=True)
+        for permission in PERMISSIONS:
+            adb("shell", "pm", "grant", PACKAGE, "android.permission." + permission)
+        adb("logcat", "-c")
+        instrument("camera-layout", PACKAGE + ".CameraPreviewLayoutDeviceTest", 1)
+        instrument("camera-open-close-reopen", PACKAGE + ".runtime.camera.EmulatorCameraFallbackAndroidTest", 1)
+        image = adb("exec-out", "run-as", PACKAGE, "cat", "cache/emulator-main-entry.png", check=False, binary=True)
+        if image.returncode == 0 and image.stdout.startswith(b"\x89PNG"):
+            (args.output / "main-entry.png").write_bytes(image.stdout)
+        instrument("native-model-pair", PACKAGE + ".runtime.vision.remote.VisionProductionModelsAndroidTest", 2,
+                   visionProductionModelTests=True)
+        instrument("native-model-admission", PACKAGE + ".runtime.vision.remote.VisionNativeAdmissionAndroidTest", 3,
+                   visionRemoteFaultTests=True)
+        permission_class = PACKAGE + ".session.PermissionObservationDeviceTest"
+        for label, fine, coarse, notifications in [
+            ("permission-granted", True, True, True),
+            ("permission-coarse-only", False, True, False),
+            ("permission-no-location", False, False, False),
+        ]:
+            for permission, granted in [("ACCESS_FINE_LOCATION", fine), ("ACCESS_COARSE_LOCATION", coarse),
+                                        ("POST_NOTIFICATIONS", notifications)]:
+                adb("shell", "pm", "grant" if granted else "revoke", PACKAGE, "android.permission." + permission)
+            instrument(label, permission_class, 1, allowPermissionObservation=True,
+                       expectedFine=fine, expectedCoarse=coarse, expectedNotifications=notifications)
+        # Absence of a Korean offline voice is a recorded failure after explicit opt-in.
+        instrument("native-speech-continuity", PACKAGE + ".voice.SpeechOutputNativeContinuityDeviceTest", 3,
+                   allowSpeechOutputNativeContinuityTest=True)
+        instrument("unknown-object-speech", PACKAGE + ".feedback.UnknownObjectSpeechDeviceTest", 3,
+                   allowUnknownObjectSpeechTest=True)
+    finally:
+        try:
+            (args.output / "logcat.txt").write_text(adb("logcat", "-d", "-v", "threadtime", check=False).stdout)
+            (args.output / "packages.txt").write_text(adb("shell", "pm", "list", "packages", check=False).stdout)
+            image = adb("exec-out", "screencap", "-p", check=False, binary=True)
+            if image.returncode == 0:
+                (args.output / "final-screen.png").write_bytes(image.stdout)
+        finally:
+            report["success"] = len(results) == 9 and all(stage["success"] for stage in results)
+            (args.output / "summary.json").write_text(json.dumps(report, indent=2))
+    if not report["success"]:
+        raise SystemExit("Emulator validation has failed or incomplete stages; see summary.json")
+
+
+if __name__ == "__main__":
+    main()
