@@ -384,6 +384,7 @@ class MainActivityUnknownLumaFeedingBehaviorTest {
         val main = MainActivity()
         val app = object : android.content.ContextWrapper(null) {
             override fun getApplicationContext(): android.content.Context = this
+            override fun getBaseContext(): android.content.Context? = null
         }
         val service = FastSamRuntimeService(app, 9L,
             FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU, 1, true, 60_000_000_000L, 800L, false),
