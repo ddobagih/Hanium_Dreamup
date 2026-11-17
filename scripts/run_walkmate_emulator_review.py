@@ -44,6 +44,7 @@ def main():
     results = []
     report = {
         "sourceCommit": os.environ.get("WALKSAFE_SOURCE_COMMIT"),
+        "runnerCommit": os.environ.get("GITHUB_SHA"),
         "environment": "Android google_apis x86_64 emulator; actual API recorded in sdk",
         "physicalDistanceAccuracy": "NOT_TESTED",
         "physicalThermalPerformance": "NOT_TESTED",
@@ -73,6 +74,16 @@ def main():
             ok = execution.returncode == 0 and complete and len(cases) == expected and passed == expected and failed == skipped == 0
             result = dict(stage=label, expected=expected, passed=passed, failed=failed, skipped=skipped,
                           completed=complete, returncode=execution.returncode, success=ok, cases=cases)
+            if label == "arcore-capability-diagnostic":
+                match = re.search(r"walksafe_arcore_depth_capability=([^\r\n]+)", output)
+                observation = dict(part.strip().split("=", 1) for part in match[1].split(",")) if match else {}
+                result["arcore"] = observation
+                session_created = observation.get("sessionError") == "none"
+                capability_observed = all(observation.get(key) in {"true", "false"} for key in
+                                          ("automaticDepthSupported", "rawDepthOnlySupported"))
+                result["success"] = ok and session_created and capability_observed
+                if not result["success"]:
+                    result["diagnosticFailure"] = "ARCore session or depth capability was not actually established"
         except subprocess.TimeoutExpired as error:
             output = str(error)
             result = dict(stage=label, expected=expected, success=False, timeout=True)
