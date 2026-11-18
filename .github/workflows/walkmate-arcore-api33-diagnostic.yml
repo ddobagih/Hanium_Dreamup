@@ -1,0 +1,125 @@
+name: WalkMate API 33 ARCore comparison
+on:
+  push:
+    branches: [codex/walkmate-arcore-api33-20261118]
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+jobs:
+  arcore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      WALKSAFE_SOURCE_COMMIT: 6ef93977f2cf5e0c29af0c2964b17b61527ed525
+    steps:
+      - name: Record the diagnostic run URL
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=pending -f context=walkmate/arcore-api33 -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
+      - name: Reuse the reference emulator APKs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 44258747954
+          name: walkmate-emulator-apks-6ef93977f2cf5e0c29af0c2964b17b61527ed525
+          path: emulator-apks
+      - name: Enable hardware virtualization
+        run: |
+          test -c /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Free unused Android native toolchains
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          root = pathlib.Path(os.environ['ANDROID_HOME'])
+          sdk = root / 'cmdline-tools/latest/bin/sdkmanager'
+          ndk = root / 'ndk'
+          packages = ['ndk;' + p.name for p in ndk.iterdir() if p.is_dir() and (p / 'source.properties').is_file()] if ndk.is_dir() else []
+          print('Unused emulator-job NDK packages:', packages)
+          if packages:
+              subprocess.run([str(sdk), '--uninstall', *packages], check=True)
+          PY
+
+      - name: Run actual Android emulator checks
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-build: 15004761 # Official Emulator 36.4.10; see 2026-11-17 evidence
+          cores: 4
+          ram-size: 4096M
+          heap-size: 512M
+          disk-size: 6G
+          emulator-boot-timeout: 300
+          pre-emulator-launch-script: |
+            python3 -c 'import os,pathlib; p=pathlib.Path(os.environ["ANDROID_AVD_HOME"])/"test.avd/config.ini"; v={"hw.lcd.width":"720","hw.lcd.height":"1280","hw.lcd.density":"320"}; ls=[l for l in p.read_text().splitlines() if l.partition("=")[0].strip() not in v]; p.write_text("\n".join(ls+[k+"="+x for k,x in v.items()])+"\n")'
+            df -h "$ANDROID_AVD_HOME"
+            "$ANDROID_HOME/emulator/emulator" -accel-check
+            python3 -c 'import os,shutil; free=shutil.disk_usage(os.environ["ANDROID_AVD_HOME"]).free; print("AVD_FREE_BYTES",free); assert free > 8*1024**3, "Factory userdata requires at least 8GiB free host space"'
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene -camera-front emulated
+          script: |
+            set -eu
+            mkdir -p emulator-evidence
+            adb shell getprop ro.build.fingerprint | tee emulator-evidence/fingerprint.txt
+            adb shell getprop ro.product.cpu.abi | tee emulator-evidence/abi.txt
+            curl --fail --location --retry 2 --max-time 120 --output "$RUNNER_TEMP/arcore-1.57.0-emulator.apk" https://github.com/google-ar/arcore-android-sdk/releases/download/1.57.0/Google_Play_Services_for_AR_1.57.0_x86_for_emulator.apk
+            python3 -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"arcore-1.57.0-emulator.apk"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="92741f6f873c232a07173b50adeee6b1c2f5a048bc071c80cf741b0cde0f73c4"'
+            adb install -r "$RUNNER_TEMP/arcore-1.57.0-emulator.apk"
+            python3 - <<'PY'
+            import hashlib, pathlib, subprocess
+            files = sorted(pathlib.Path('emulator-apks').rglob('*.apk'), key=lambda p: 'androidTest' in str(p))
+            assert len(files) == 2, files
+            with open('emulator-evidence/apks.sha256', 'w') as evidence:
+                for f in files:
+                    evidence.write(hashlib.sha256(f.read_bytes()).hexdigest() + '  ' + str(f) + '\n')
+                    subprocess.run(['adb', 'install', '-r', '-t', str(f)], check=True)
+            PY
+            app=kr.co.hanium.dreamup.walksafe
+            adb shell pm grant "$app" android.permission.CAMERA
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell dumpsys media.camera > emulator-evidence/camera-service.txt
+            for package in "$app" com.google.ar.core; do
+              adb shell dumpsys package "$package" | sed -n '/primaryCpuAbi=/p; /versionName=/p'
+            done
+            adb logcat -c
+            adb shell am instrument -w -r -e class "$app.ArCoreDepthCapabilityDeviceTest" \
+              "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee emulator-evidence/arcore.txt
+            adb logcat -d -v threadtime > emulator-evidence/logcat.txt
+            grep -iE 'unknown device 0|Failed to create cameras|failed to create.*session|AR_ERROR_FATAL' emulator-evidence/logcat.txt | tail -20 || true
+            grep -E 'Camera ID:|Device.*state:' emulator-evidence/camera-service.txt | head -30 || true
+            python3 - <<'PY'
+            import pathlib, re
+            output = pathlib.Path('emulator-evidence/arcore.txt').read_text()
+            result = re.search(r'walksafe_arcore_depth_capability=(.+)', output)
+            assert result, 'Missing independent ARCore diagnostic result'
+            fields = dict(part.strip().split('=', 1) for part in result[1].split(','))
+            assert fields.get('sessionError') == 'none', fields
+            assert fields['automaticDepthSupported'] in ('true', 'false'), fields
+            assert fields['rawDepthOnlySupported'] in ('true', 'false'), fields
+            PY
+
+      - name: Upload API 33 comparison
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: walkmate-arcore-api33
+          path: emulator-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Record the result on the diagnostic commit
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$OUTCOME" -f context=walkmate/arcore-api33 -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
