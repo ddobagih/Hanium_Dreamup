@@ -190,6 +190,7 @@ class WalkSafeFeedbackPolicy(
     private data class RiskEvidence(
         val source: DepthSource,
         val timestampMs: Long,
+        val observedAtElapsedRealtimeMs: Long,
         val validUntilMs: Long,
         val approachTimeMs: Long?,
         val distanceM: Float,
@@ -295,7 +296,7 @@ class WalkSafeFeedbackPolicy(
             it.key.evaluatedAtMs != nowMs }?.let { (_, snapshot) ->
             stableEligible.firstOrNull { candidate ->
                 candidate.trackId == snapshot.owner.trackId && candidate.level == snapshot.level &&
-                    isStable(candidate) && isRiskWorsening(candidate, snapshot.riskEvidence)
+                    isStable(candidate) && isRiskWorsening(candidate, snapshot.riskEvidence, nowMs)
             }
         }
         if (pending != null && replacementCandidate == null) return null
@@ -310,7 +311,7 @@ class WalkSafeFeedbackPolicy(
             val lastTrackAt = lastTrackEmitAt[candidate.trackId]
             val trackRateLimited = lastTrackAt != null && nowMs - lastTrackAt < config.perTrackIntervalMs
             val sameLevelWorsening = candidate === replacementCandidate ||
-                (trackRateLimited && isSameLevelRiskWorsening(candidate))
+                (trackRateLimited && isSameLevelRiskWorsening(candidate, nowMs))
             if (lastGlobalAt != null && nowMs - lastGlobalAt < config.globalIntervalMs &&
                 (sameLevelWorsening || !isUrgentEscalation(candidate.level, lastGlobalDeliveredLevel))
             ) return@firstOrNull false
@@ -396,28 +397,37 @@ class WalkSafeFeedbackPolicy(
             candidate.validUntilMs == Long.MAX_VALUE
         ) return null
         val distance = candidate.riskDistanceM?.takeIf { it.isFinite() && it > 0f } ?: return null
-        return RiskEvidence(candidate.source, candidate.timestampMs, observationDeadlineMs(candidate),
+        return RiskEvidence(candidate.source, candidate.timestampMs,
+            requireNotNull(candidate.observedAtElapsedRealtimeMs), observationDeadlineMs(candidate),
             candidate.approachTimeMs?.takeIf { it >= 0L }, distance)
     }
 
-    private fun isSameLevelRiskWorsening(candidate: FeedbackCandidate): Boolean {
+    private fun isSameLevelRiskWorsening(candidate: FeedbackCandidate, nowMs: Long): Boolean {
         if ((candidate.level != MessageLevel.WARNING && candidate.level != MessageLevel.STOP) ||
             completedTrackHistory[candidate.trackId]?.level != candidate.level || !isStable(candidate)
         ) return false
-        return isRiskWorsening(candidate, completedTrackHistory[candidate.trackId]?.riskEvidence)
+        return isRiskWorsening(candidate, completedTrackHistory[candidate.trackId]?.riskEvidence, nowMs)
     }
 
-    private fun isRiskWorsening(candidate: FeedbackCandidate, previous: RiskEvidence?): Boolean {
+    private fun isRiskWorsening(candidate: FeedbackCandidate, previous: RiskEvidence?, nowMs: Long): Boolean {
         if ((candidate.level != MessageLevel.WARNING && candidate.level != MessageLevel.STOP) ||
             previous == null
         ) return false
         val current = riskEvidence(candidate) ?: return false
-        // The previous lease was checked when that alert started. Only the current observation
-        // must still be live; camera timestamps are compared only within the same source.
-        if (current.source != previous.source || current.timestampMs <= previous.timestampMs ||
-            current.validUntilMs <= previous.validUntilMs
-        ) return false
+        val sameSource = current.source == previous.source
+        if (current.validUntilMs <= previous.validUntilMs ||
+            (sameSource && current.timestampMs <= previous.timestampMs)) return false
+
+        // A fresh Raw emergency can establish a new urgency band on its own. Across sources
+        // compare only mapped capture times and the urgency already announced.
         val previousApproachTime = previous.approachTimeMs
+        if ((!sameSource || previousApproachTime == null) &&
+            current.observedAtElapsedRealtimeMs > previous.observedAtElapsedRealtimeMs &&
+            (previousApproachTime == null || previousApproachTime > EMERGENCY_STOP_TTC_MS) &&
+            isEmergencyStop(candidate, nowMs)
+        ) return true
+        if (!sameSource) return false
+
         val currentApproachTime = current.approachTimeMs
         // A band crossing alone admits boundary jitter. Require at least a halving as well;
         // this is a replay guard, not a change to the existing warning/STOP thresholds.
@@ -529,7 +539,7 @@ class WalkSafeFeedbackPolicy(
                 val last = lastTrackEmitAt[candidate.trackId]
                 last != null && nowMs - last < config.perTrackIntervalMs &&
                     !isUrgentEscalation(candidate.level, completedTrackHistory[candidate.trackId]?.level) &&
-                    !isSameLevelRiskWorsening(candidate)
+                    !isSameLevelRiskWorsening(candidate, nowMs)
             }
             .thenByDescending { it.candidate.level.ordinal }
             .thenBy { it.candidate.approachTimeMs?.takeIf { value -> value >= 0L } ?: Long.MAX_VALUE }

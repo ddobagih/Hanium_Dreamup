@@ -42,6 +42,12 @@ private data class DepthCandidate(
     }
 }
 
+private data class DepthPixelBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width get() = right - left + 1
+    val height get() = bottom - top + 1
+    val area get() = width.toLong() * height
+}
+
 data class DepthImage16(
     val width: Int,
     val height: Int,
@@ -187,7 +193,8 @@ class DepthSampler {
         val polygon = erodePolygonTowardCentroid(polygonDepthNorm, options.polygonErosionRatio)
             .takeIf { it.size >= 3 }
             ?: polygonDepthNorm
-        val candidates = candidatePixels(depthImage.width, depthImage.height, polygon, options.maxSamples)
+        val bounds = pixelBounds(depthImage.width, depthImage.height, polygon)
+        val candidates = candidatePixels(depthImage.width, depthImage.height, polygon, bounds, options.maxSamples)
             .filter { candidate ->
                 // Centroid contraction can leave a concave mask; never sample outside the source.
                 pointInPolygon(Point2(candidate.x / max(1f, (depthImage.width - 1).toFloat()),
@@ -232,12 +239,14 @@ class DepthSampler {
             return emptyStats(samples.size, candidates.size, foregroundAmbiguous = true)
                 .copy(rejectedSamples = rejected)
         }
-        return robustStats(samples, candidates.size, options, candidates, depthImage.width, depthImage.height)
-            .copy(rejectedSamples = rejected)
+        return robustStats(samples, options, candidates, depthImage.width, depthImage.height) { nearThresholdM ->
+            options.maxSamples > 0 && bounds.area > options.maxSamples &&
+                hasThinForeground(depthImage, confidenceImage, polygon, polygonDepthNorm, bounds,
+                    nearThresholdM, options.minConfidence)
+        }.copy(rejectedSamples = rejected)
     }
 
-    private fun candidatePixels(width: Int, height: Int, polygonNorm: List<Point2>, maxSamples: Int): List<DepthCandidate> {
-        val sampleLimit = if (maxSamples > 0) maxSamples.toLong() else width.toLong() * height.toLong()
+    private fun pixelBounds(width: Int, height: Int, polygonNorm: List<Point2>): DepthPixelBounds {
         val minX = polygonNorm.minOf { it.x }.coerceIn(0f, 1f)
         val maxX = polygonNorm.maxOf { it.x }.coerceIn(0f, 1f)
         val minY = polygonNorm.minOf { it.y }.coerceIn(0f, 1f)
@@ -246,9 +255,16 @@ class DepthSampler {
         val right = floor(maxX * (width - 1)).toInt().coerceIn(0, width - 1)
         val top = floor(minY * (height - 1)).toInt().coerceIn(0, height - 1)
         val bottom = floor(maxY * (height - 1)).toInt().coerceIn(0, height - 1)
-        val boxWidth = right.toLong() - left.toLong() + 1L
-        val boxHeight = bottom.toLong() - top.toLong() + 1L
-        val sampleCount = min(sampleLimit, boxWidth * boxHeight)
+        return DepthPixelBounds(left, top, right, bottom)
+    }
+
+    private fun candidatePixels(
+        width: Int, height: Int, polygonNorm: List<Point2>, bounds: DepthPixelBounds, maxSamples: Int,
+    ): List<DepthCandidate> {
+        val sampleLimit = if (maxSamples > 0) maxSamples.toLong() else bounds.area
+        val boxWidth = bounds.width.toLong()
+        val boxHeight = bounds.height.toLong()
+        val sampleCount = min(sampleLimit, bounds.area)
         if (sampleCount == 0L) return emptyList()
 
         val minimumRows = sampleCount / boxWidth + (if (sampleCount % boxWidth != 0L) 1L else 0L)
@@ -265,9 +281,9 @@ class DepthSampler {
         // Polygon rejection does not refill the budget or relax later quality gates.
         for (row in 0L until rowCount) {
             val columnCount = baseColumns + (if (row < remainder) 1L else 0L)
-            val y = top + (((2L * row + 1L) * boxHeight - 1L) / (2L * rowCount)).toInt()
+            val y = bounds.top + (((2L * row + 1L) * boxHeight - 1L) / (2L * rowCount)).toInt()
             val rowPixels = IntArray(columnCount.toInt()) { column ->
-                left + (((2L * column + 1L) * boxWidth - 1L) / (2L * columnCount)).toInt()
+                bounds.left + (((2L * column + 1L) * boxWidth - 1L) / (2L * columnCount)).toInt()
             }
             for (column in rowPixels.indices) {
                 val x = rowPixels[column]
@@ -287,8 +303,11 @@ class DepthSampler {
         return points
     }
 
-    private fun robustStats(samples: List<DepthSample>, totalSampleCount: Int, options: DepthSampleOptions,
-                            candidates: List<DepthCandidate>, width: Int, height: Int): DepthStats {
+    private fun robustStats(
+        samples: List<DepthSample>, options: DepthSampleOptions, candidates: List<DepthCandidate>,
+        width: Int, height: Int, hasUnsampledForeground: (Float) -> Boolean,
+    ): DepthStats {
+        val totalSampleCount = candidates.size
         val sortedDepths = samples.map { it.depthM }.sorted()
         val med = percentile(sortedDepths, 0.5f) ?: return emptyStats(samples.size, totalSampleCount)
         val deviations = sortedDepths.map { abs(it - med) }.sorted()
@@ -311,6 +330,9 @@ class DepthSampler {
         val kept = samples.filter { abs(it.depthM - med) <= band }
         if (kept.size < options.minValidSamples) {
             return emptyStats(validSampleCount = kept.size, totalSampleCount = totalSampleCount)
+        }
+        if (hasUnsampledForeground(max(options.minDepthM, med - band))) {
+            return emptyStats(samples.size, totalSampleCount, foregroundAmbiguous = true)
         }
         val keptSorted = kept.map { it.depthM }.sorted()
         val p10 = percentile(keptSorted, 0.10f)
@@ -345,6 +367,45 @@ class DepthSampler {
         candidates.size >= minimumSamples || candidates.indices.any { index ->
             (index + 1 until candidates.size).any { other -> candidates[index].isAdjacentTo(candidates[other]) }
         }
+
+    // A capped center grid can miss a whole thin surface. Cross it with two rows and two
+    // columns, looking for a run of three native pixels. The probes can only withhold
+    // the estimate; their values never enter any metric statistic or motion evidence.
+    private fun hasThinForeground(
+        depth: DepthImage16, confidence: ConfidenceImage8?, polygon: List<Point2>, originalPolygon: List<Point2>,
+        bounds: DepthPixelBounds, nearThresholdM: Float, minConfidence: Float?,
+    ): Boolean {
+        val xScale = max(1, depth.width - 1).toFloat()
+        val yScale = max(1, depth.height - 1).toFloat()
+        val nearThresholdMm = nearThresholdM * 1000f
+        fun isNear(x: Int, y: Int): Boolean {
+            if (x !in bounds.left..bounds.right || y !in bounds.top..bounds.bottom) return false
+            val mm = depth.millimeters[y * depth.width + x]
+            if (mm <= 0 || mm >= nearThresholdMm) return false
+            if (minConfidence != null && confidence != null && (confidence.confidenceAt(x, y) ?: 0f) < minConfidence) {
+                return false
+            }
+            val point = Point2(x / xScale, y / yScale)
+            return pointInPolygon(point, polygon) && pointInPolygon(point, originalPolygon)
+        }
+        fun hasRun(x: Int, y: Int): Boolean =
+            isNear(x, y) && ((isNear(x - 1, y) && isNear(x + 1, y)) ||
+                (isNear(x, y - 1) && isNear(x, y + 1)))
+
+        val xStep = (bounds.width - 1) / MAX_FOREGROUND_PROBE_POSITIONS_PER_LINE + 1
+        val yStep = (bounds.height - 1) / MAX_FOREGROUND_PROBE_POSITIONS_PER_LINE + 1
+        for (third in 1..2) {
+            val y = bounds.top + (third * (bounds.height - 1L) / 3L).toInt()
+            for (x in bounds.left..bounds.right step xStep) {
+                if (hasRun(x, y)) return true
+            }
+            val x = bounds.left + (third * (bounds.width - 1L) / 3L).toInt()
+            for (row in bounds.top..bounds.bottom step yStep) {
+                if (hasRun(x, row)) return true
+            }
+        }
+        return false
+    }
 
     /**
      * S11-6: how many long-axis thirds of the in-region candidates hold a kept sample, divided by
@@ -396,6 +457,7 @@ class DepthSampler {
 
     private companion object {
         const val LONG_AXIS_COVERAGE_BINS = 3
+        const val MAX_FOREGROUND_PROBE_POSITIONS_PER_LINE = 160
         const val CONTACT_RADIUS_PX = 2
         const val MIN_CONTACT_SAMPLES = 5
         const val MIN_CONTACT_VALID_RATIO = 0.6f

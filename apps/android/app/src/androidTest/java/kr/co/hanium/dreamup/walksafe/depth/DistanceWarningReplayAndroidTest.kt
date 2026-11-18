@@ -52,6 +52,28 @@ class DistanceWarningReplayAndroidTest {
     }
 
     @Test
+    fun thinNearSurfaceBetweenGridPointsWithholdsTheBackgroundDistance() {
+        val imageWidth = 160
+        val imageHeight = 120
+        val box = RectNorm(.05f, .05f, .9f, .9f)
+        val far = DepthImage16(imageWidth, imageHeight, IntArray(imageWidth * imageHeight) { 2_000 })
+        for (vertical in listOf(true, false)) {
+            val thinForeground = DepthImage16(imageWidth, imageHeight, IntArray(imageWidth * imageHeight) { index ->
+                val onStrip = if (vertical) index % imageWidth in 80..81 else index / imageWidth in 60..61
+                if (onStrip) 700 else 2_000
+            })
+            val frame = Replay().frame(1_000L, raw = thinForeground, full = far, box = box)
+            assertFalse(frame.output.source.metric)
+            assertNull(frame.item.distanceM)
+            assertTrue(frame.item.label(frame.now).contains("거리 미확인"))
+            assertNull(frame.output.userFacing.stepsAhead)
+        }
+        val clear = Replay().frame(1_000L, raw = far, full = far, box = box)
+        assertEquals(DepthSource.ARCORE_RAW_DEPTH, clear.output.source)
+        assertEquals(2f, requireNotNull(clear.item.distanceM), 0.001f)
+    }
+
+    @Test
     fun missingDepthWithFreshVisualApproachHidesMetersAndRecoversOnANewCapture() {
         val replay = Replay()
         fun box(width: Float) = RectNorm(.5f - width / 2f, .35f, width, width)
@@ -101,7 +123,9 @@ class DistanceWarningReplayAndroidTest {
             ))
             val rawClock = key.cameraTimestampNs.takeIf { raw != null }
             val snapshot = DepthFrameSnapshot(
-                key.frameId, raw, raw?.let { ConfidenceImage8(SIDE, SIDE, ByteArray(SIDE * SIDE) { -1 }) }, full,
+                key.frameId, raw,
+                raw?.let { ConfidenceImage8(it.width, it.height, ByteArray(it.width * it.height) { -1 }) },
+                full,
                 rawDepthTimestampNs = rawClock,
                 fullDepthTimestampNs = key.cameraTimestampNs.takeIf { full != null },
                 cameraImageTimestampNs = key.cameraTimestampNs,
