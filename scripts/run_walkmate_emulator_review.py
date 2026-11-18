@@ -114,6 +114,14 @@ def main():
         for permission in PERMISSIONS:
             adb("shell", "pm", "grant", PACKAGE, "android.permission." + permission)
         adb("logcat", "-c")
+        instrument("distance-warning-replay", PACKAGE + ".depth.DistanceWarningReplayAndroidTest", 3)
+        # Absence of a Korean offline voice is a recorded failure after explicit opt-in.
+        instrument("native-speech-continuity", PACKAGE + ".voice.SpeechOutputNativeContinuityDeviceTest", 3,
+                   allowSpeechOutputNativeContinuityTest=True)
+        instrument("unknown-object-speech", PACKAGE + ".feedback.UnknownObjectSpeechDeviceTest", 3,
+                   allowUnknownObjectSpeechTest=True)
+        (args.output / "lastanr-after-speech.txt").write_text(
+            adb("shell", "dumpsys", "activity", "lastanr", check=False).stdout)
         instrument("camera-layout", PACKAGE + ".CameraPreviewLayoutDeviceTest", 1)
         instrument("camera-open-close-reopen", PACKAGE + ".runtime.camera.EmulatorCameraFallbackAndroidTest", 1)
         image = adb("exec-out", "run-as", PACKAGE, "cat", "cache/emulator-main-entry.png", check=False, binary=True)
@@ -124,6 +132,8 @@ def main():
         instrument("native-model-admission", PACKAGE + ".runtime.vision.remote.VisionNativeAdmissionAndroidTest", 3,
                    visionRemoteFaultTests=True)
         instrument("native-point-tracking", PACKAGE + ".inference.tracking.UnknownMaterialPointNativeDeviceTest", 1)
+        (args.output / "arcore-camera-service.txt").write_text(
+            adb("shell", "dumpsys", "media.camera", check=False).stdout)
         instrument("arcore-capability-diagnostic", PACKAGE + ".ArCoreDepthCapabilityDeviceTest", 1)
         permission_class = PACKAGE + ".session.PermissionObservationDeviceTest"
         for label, fine, coarse, notifications in [
@@ -136,11 +146,7 @@ def main():
                 adb("shell", "pm", "grant" if granted else "revoke", PACKAGE, "android.permission." + permission)
             instrument(label, permission_class, 1, allowPermissionObservation=True,
                        expectedFine=fine, expectedCoarse=coarse, expectedNotifications=notifications)
-        # Absence of a Korean offline voice is a recorded failure after explicit opt-in.
-        instrument("native-speech-continuity", PACKAGE + ".voice.SpeechOutputNativeContinuityDeviceTest", 3,
-                   allowSpeechOutputNativeContinuityTest=True)
-        instrument("unknown-object-speech", PACKAGE + ".feedback.UnknownObjectSpeechDeviceTest", 3,
-                   allowUnknownObjectSpeechTest=True)
+
     finally:
         try:
             (args.output / "logcat.txt").write_text(adb("logcat", "-d", "-v", "threadtime", check=False).stdout)
@@ -149,7 +155,7 @@ def main():
             if image.returncode == 0:
                 (args.output / "final-screen.png").write_bytes(image.stdout)
         finally:
-            report["success"] = len(results) == 11 and all(stage["success"] for stage in results)
+            report["success"] = len(results) == 12 and all(stage["success"] for stage in results)
             (args.output / "summary.json").write_text(json.dumps(report, indent=2))
     if not report["success"]:
         raise SystemExit("Emulator validation has failed or incomplete stages; see summary.json")
