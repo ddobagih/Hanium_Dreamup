@@ -349,7 +349,9 @@ class MainActivityColdFirstDirectionFlowIntegrationTest {
             assertFalse(archive.purgeFailed)
         }
 
-        fun requestAndInstall(approach: Boolean) {
+        fun requestAndInstall(approach: Boolean) = requestAndInstall(approach, destinationOnly = false)
+
+        fun requestAndInstall(approach: Boolean, destinationOnly: Boolean) {
             prepareArchive()
             run.selectDestination(destination)
             base.set("pendingUiDestination", DestinationSearchResult("cold", "destination", destination, null, null, null, null))
@@ -390,8 +392,13 @@ class MainActivityColdFirstDirectionFlowIntegrationTest {
                 val east = if (approach) 22.0 / (111_195.0 * kotlin.math.cos(Math.toRadians(37.5))) else 0.0
                 val first = RoutePoint(37.5, 127.0 + east)
                 val end = RoutePoint(37.5027, 127.0 + east)
+                val endGuide = if (destinationOnly) {
+                    WalkingRouteGuidePoint(0, end, "도착", 300, 0, turnType = 201)
+                } else {
+                    WalkingRouteGuidePoint(0, end, "안내", 300, 300, turnType = 13)
+                }
                 val route = WalkingRoute("TEST", WalkingRouteSummary(300, 240), listOf(first, end),
-                    listOf(WalkingRouteGuidePoint(0, end, "안내", 300, 300, turnType = 13)))
+                    listOf(endGuide))
                 var executed = 0
                 val call = CancellableNetworkCall(executeBlock = { executed++; route })
                 assertTrue(scope.navigationAllowed)
