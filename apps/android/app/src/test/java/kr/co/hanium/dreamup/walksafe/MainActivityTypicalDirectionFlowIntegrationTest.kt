@@ -43,7 +43,7 @@ class MainActivityTypicalDirectionFlowIntegrationTest {
 
     @Test fun sameMainGraphWalksToArrivalAndEndsGuidanceWithoutAcknowledgingOldCallbacks() {
         for (sample in listOf(Sample(8.0, 0.0, 12.0), Sample(10.0, 0.0, 15.0), Sample(15.0, 15.0, 8.0))) {
-            val f = Fixture(sample)
+            val f = Fixture(sample, destinationOnly = true)
             val first = f.startAndCompleteIntro()
             f.startThenComplete(first)
             val originalRetry = f.executedRetries.first()
@@ -112,7 +112,7 @@ class MainActivityTypicalDirectionFlowIntegrationTest {
     private data class ArrivalSpeech(val message: String, val current: () -> Boolean,
         val done: () -> Unit, val failed: () -> Unit)
 
-    private class Fixture(val sample: Sample) {
+    private class Fixture(val sample: Sample, destinationOnly: Boolean = false) {
         private val cold = Class.forName("kr.co.hanium.dreamup.walksafe.MainActivityColdFirstDirectionFlowIntegrationTest\$ColdFixture")
             .getDeclaredConstructor().apply { isAccessible = true }.newInstance()
         val base: MainActivityContinuousLocationStartBehaviorTest.Fixture = read(cold, "base")
@@ -181,7 +181,7 @@ class MainActivityTypicalDirectionFlowIntegrationTest {
             })
             invoke(cold, "acquire", sample.gpsAccuracyM)
             assertEquals(PositionQuality.LOW, read<PositioningSnapshot>(cold, "acquired").quality)
-            invoke(cold, "requestAndInstall", false)
+            invoke(cold, "requestAndInstall", false, destinationOnly)
             invoke(cold, "installIntro")
             assertFalse(scope.developmentBypass)
             val runtime = MainActivityControllerTestFixture.controller(base.main, "officialEnvironmentRuntimeController")
