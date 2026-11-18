@@ -55,7 +55,7 @@ class MainActivityTypicalDirectionFlowIntegrationTest {
                 f.publishGps(index * 6.0, 6_000L + index * 5_000L)
                 f.requests.lastOrNull()?.takeIf { it !== latestAction }?.let {
                     latestAction = it
-                    f.startThenComplete(it)
+                    f.startThenComplete(it, allowDestinationApproach = true)
                 }
             }
             // The exact installed destination is observed twice, with the original 3 s dwell retained.
@@ -237,8 +237,13 @@ class MainActivityTypicalDirectionFlowIntegrationTest {
             assertEquals(sample.rvReportedErrorDegrees, actual.headingAccuracyDegrees ?: Double.NaN, 0.0)
         }
 
-        fun startThenComplete(request: Request) {
-            assertSingleClock(request)
+        fun startThenComplete(request: Request, allowDestinationApproach: Boolean = false) {
+            if (allowDestinationApproach && request.message.startsWith("경로 종점 부근입니다.")) {
+                assertTrue(request.message, request.message.contains("실제로 확인해 주세요"))
+                assertFalse(request.message, request.message.contains("도착했습니다"))
+            } else {
+                assertSingleClock(request)
+            }
             val previous = completedCue()
             val started = events.count { it.first == "route_guidance_started" }
             put(speech, "validating", true)
