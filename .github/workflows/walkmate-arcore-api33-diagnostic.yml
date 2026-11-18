@@ -45,6 +45,50 @@ jobs:
               subprocess.run([str(sdk), '--uninstall', *packages], check=True)
           PY
 
+      - name: Prepare the Android diagnostic command
+        run: |
+          cat > "$RUNNER_TEMP/walkmate-arcore-api33.sh" <<'WALKMATE_DIAGNOSTIC'
+          set -euo pipefail
+          mkdir -p emulator-evidence
+          adb shell getprop ro.build.fingerprint | tee emulator-evidence/fingerprint.txt
+          adb shell getprop ro.product.cpu.abi | tee emulator-evidence/abi.txt
+          curl --fail --location --retry 2 --max-time 120 --output "$RUNNER_TEMP/arcore-1.57.0-emulator.apk" https://github.com/google-ar/arcore-android-sdk/releases/download/1.57.0/Google_Play_Services_for_AR_1.57.0_x86_for_emulator.apk
+          python3 -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"arcore-1.57.0-emulator.apk"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="92741f6f873c232a07173b50adeee6b1c2f5a048bc071c80cf741b0cde0f73c4"'
+          adb install -r "$RUNNER_TEMP/arcore-1.57.0-emulator.apk"
+          python3 - <<'PY'
+          import hashlib, pathlib, subprocess
+          files = sorted(pathlib.Path('emulator-apks').rglob('*.apk'), key=lambda p: 'androidTest' in str(p))
+          assert len(files) == 2, files
+          with open('emulator-evidence/apks.sha256', 'w') as evidence:
+              for f in files:
+                  evidence.write(hashlib.sha256(f.read_bytes()).hexdigest() + '  ' + str(f) + '\n')
+                  subprocess.run(['adb', 'install', '-r', '-t', str(f)], check=True)
+          PY
+          app=kr.co.hanium.dreamup.walksafe
+          adb shell pm grant "$app" android.permission.CAMERA
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell dumpsys media.camera > emulator-evidence/camera-service.txt
+          for package in "$app" com.google.ar.core; do
+            adb shell dumpsys package "$package" | sed -n '/primaryCpuAbi=/p; /versionName=/p'
+          done
+          adb logcat -c
+          adb shell am instrument -w -r -e class "$app.ArCoreDepthCapabilityDeviceTest" \
+            "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee emulator-evidence/arcore.txt
+          adb logcat -d -v threadtime > emulator-evidence/logcat.txt
+          grep -iE 'unknown device 0|Failed to create cameras|failed to create.*session|AR_ERROR_FATAL' emulator-evidence/logcat.txt | tail -20 || true
+          grep -E 'Camera ID:|Device.*state:' emulator-evidence/camera-service.txt | head -30 || true
+          python3 - <<'PY'
+          import pathlib, re
+          output = pathlib.Path('emulator-evidence/arcore.txt').read_text()
+          result = re.search(r'walksafe_arcore_depth_capability=(.+)', output)
+          assert result, 'Missing independent ARCore diagnostic result'
+          fields = dict(part.strip().split('=', 1) for part in result[1].split(','))
+          assert fields.get('sessionError') == 'none', fields
+          assert fields['automaticDepthSupported'] in ('true', 'false'), fields
+          assert fields['rawDepthOnlySupported'] in ('true', 'false'), fields
+          PY
+          WALKMATE_DIAGNOSTIC
       - name: Run actual Android emulator checks
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
@@ -65,47 +109,7 @@ jobs:
             python3 -c 'import os,shutil; free=shutil.disk_usage(os.environ["ANDROID_AVD_HOME"]).free; print("AVD_FREE_BYTES",free); assert free > 8*1024**3, "Factory userdata requires at least 8GiB free host space"'
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene -camera-front emulated
-          script: |
-            set -eu
-            mkdir -p emulator-evidence
-            adb shell getprop ro.build.fingerprint | tee emulator-evidence/fingerprint.txt
-            adb shell getprop ro.product.cpu.abi | tee emulator-evidence/abi.txt
-            curl --fail --location --retry 2 --max-time 120 --output "$RUNNER_TEMP/arcore-1.57.0-emulator.apk" https://github.com/google-ar/arcore-android-sdk/releases/download/1.57.0/Google_Play_Services_for_AR_1.57.0_x86_for_emulator.apk
-            python3 -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"arcore-1.57.0-emulator.apk"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="92741f6f873c232a07173b50adeee6b1c2f5a048bc071c80cf741b0cde0f73c4"'
-            adb install -r "$RUNNER_TEMP/arcore-1.57.0-emulator.apk"
-            python3 - <<'PY'
-            import hashlib, pathlib, subprocess
-            files = sorted(pathlib.Path('emulator-apks').rglob('*.apk'), key=lambda p: 'androidTest' in str(p))
-            assert len(files) == 2, files
-            with open('emulator-evidence/apks.sha256', 'w') as evidence:
-                for f in files:
-                    evidence.write(hashlib.sha256(f.read_bytes()).hexdigest() + '  ' + str(f) + '\n')
-                    subprocess.run(['adb', 'install', '-r', '-t', str(f)], check=True)
-            PY
-            app=kr.co.hanium.dreamup.walksafe
-            adb shell pm grant "$app" android.permission.CAMERA
-            adb shell input keyevent KEYCODE_WAKEUP
-            adb shell wm dismiss-keyguard
-            adb shell dumpsys media.camera > emulator-evidence/camera-service.txt
-            for package in "$app" com.google.ar.core; do
-              adb shell dumpsys package "$package" | sed -n '/primaryCpuAbi=/p; /versionName=/p'
-            done
-            adb logcat -c
-            adb shell am instrument -w -r -e class "$app.ArCoreDepthCapabilityDeviceTest" \
-              "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee emulator-evidence/arcore.txt
-            adb logcat -d -v threadtime > emulator-evidence/logcat.txt
-            grep -iE 'unknown device 0|Failed to create cameras|failed to create.*session|AR_ERROR_FATAL' emulator-evidence/logcat.txt | tail -20 || true
-            grep -E 'Camera ID:|Device.*state:' emulator-evidence/camera-service.txt | head -30 || true
-            python3 - <<'PY'
-            import pathlib, re
-            output = pathlib.Path('emulator-evidence/arcore.txt').read_text()
-            result = re.search(r'walksafe_arcore_depth_capability=(.+)', output)
-            assert result, 'Missing independent ARCore diagnostic result'
-            fields = dict(part.strip().split('=', 1) for part in result[1].split(','))
-            assert fields.get('sessionError') == 'none', fields
-            assert fields['automaticDepthSupported'] in ('true', 'false'), fields
-            assert fields['rawDepthOnlySupported'] in ('true', 'false'), fields
-            PY
+          script: bash "$RUNNER_TEMP/walkmate-arcore-api33.sh"
 
       - name: Upload API 33 comparison
         if: ${{ !cancelled() }}
