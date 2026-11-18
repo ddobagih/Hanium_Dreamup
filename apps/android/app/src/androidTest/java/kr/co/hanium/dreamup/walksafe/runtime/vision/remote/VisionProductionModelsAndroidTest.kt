@@ -118,8 +118,8 @@ class VisionProductionModelsAndroidTest {
                 assertEquals(FastSamRuntimeService.Admission.ACCEPTED,
                     attachedAuxiliary.submitArgb(image.width, image.height, image.pixels, token, "target-$index"))
                 val result = results.poll(20, TimeUnit.SECONDS)
-                assertNotNull("Target auxiliary result, error=${errors.peek()}", result)
-                assertEquals("target-$index", result!!.attachment)
+                    ?: throw AssertionError("No FastSAM result after transfer ${index + 1}", errors.peek())
+                assertEquals("target-$index", result.attachment)
                 assertEquals(auxiliaryId, result.runtime.modelInstanceId)
                 assertEquals(childPid!!.toLong(), result.runtime.modelOwnerProcessId)
                 attachedAuxiliary.consumerIdleFuture().get(5, TimeUnit.SECONDS)
@@ -198,7 +198,7 @@ class VisionProductionModelsAndroidTest {
                         FastSamExecutionRequest(VisionPurpose.REFERENCE,
                             SystemClock.elapsedRealtimeNanos() + TimeUnit.SECONDS.toNanos(10), true)))
                 val result = results.poll(20L, TimeUnit.SECONDS)
-                assertNotNull("Real FastSAM result, error=${errors.peek()}", result)
+                    ?: throw AssertionError("No FastSAM result for the real CPU pair", errors.peek())
                 assertEquals(fixture.id, result!!.attachment)
                 assertEquals(ready.modelInstanceId, result.runtime.modelInstanceId)
                 assertEquals(ready.modelOwnerProcessId, result.runtime.modelOwnerProcessId)

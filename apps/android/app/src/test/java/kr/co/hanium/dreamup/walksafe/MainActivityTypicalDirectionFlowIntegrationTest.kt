@@ -71,7 +71,11 @@ class MainActivityTypicalDirectionFlowIntegrationTest {
                 f.publishGps(endpoint, 268_000L, accuracyM = 8.0)
                 if (!f.arrivalStarted) f.publishGps(endpoint, 271_000L, accuracyM = 8.0)
             }
-            assertTrue("Qualified original GPS samples must initiate automatic arrival", f.arrivalStarted)
+            if (!f.arrivalStarted) {
+                fail("Qualified original GPS samples must initiate automatic arrival. sample=$sample " +
+                    "filtered=${f.fix} raw=${f.raw} decision=${f.navigator.pendingUserDecision()} " +
+                    "lastStatus=${f.interactions.takeLast(5)}")
+            }
             assertEquals(WalkSessionState.PAUSED, f.base.lifecycle.snapshot().state)
             assertNull(f.navigator.pendingUserDecision())
             assertFalse(f.run.active)
