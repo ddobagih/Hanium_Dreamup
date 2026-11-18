@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 
 
 PACKAGE = "kr.co.hanium.dreamup.walksafe"
@@ -55,6 +56,47 @@ def main():
     def adb(*command, check=True, timeout=60, binary=False):
         return subprocess.run(["adb", *command], check=check, capture_output=True,
                               text=not binary, timeout=timeout)
+
+    def recover_boot_system_ui():
+        path = "/data/local/tmp/walkmate-system-ui.xml"
+        evidence = {"detected": False, "action": "none"}
+        try:
+            dumped = adb("shell", "uiautomator", "dump", path, check=False, timeout=25)
+            if dumped.returncode != 0:
+                evidence["observation"] = "uiautomator_dump_failed"
+                return evidence
+            raw = adb("shell", "cat", path, check=False).stdout
+            (args.output / "boot-windows.xml").write_text(raw)
+            nodes = list(ET.fromstring(raw).iter("node"))
+            title = next((node for node in nodes if node.get("text") == "System UI isn't responding"), None)
+            if title is None:
+                return evidence
+            evidence["detected"] = True
+            close = next((node for node in nodes if node.get("text") == "Close app"
+                          and node.get("package") == title.get("package")), None)
+            if close is None:
+                evidence["observation"] = "close_button_missing"
+                return evidence
+            bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", close.get("bounds", ""))
+            if bounds is None:
+                evidence["observation"] = "close_button_bounds_missing"
+                return evidence
+            x0, y0, x1, y1 = map(int, bounds.groups())
+            if not (x1 > x0 and y1 > y0):
+                evidence["observation"] = "close_button_bounds_invalid"
+                return evidence
+            before = adb("exec-out", "screencap", "-p", check=False, binary=True)
+            if before.returncode == 0:
+                (args.output / "boot-system-ui-anr.png").write_bytes(before.stdout)
+            adb("shell", "input", "tap", str((x0 + x1) // 2), str((y0 + y1) // 2))
+            evidence["action"] = "selected_close_app_once"
+            time.sleep(4)
+            after = adb("exec-out", "screencap", "-p", check=False, binary=True)
+            if after.returncode == 0:
+                (args.output / "boot-system-ui-after.png").write_bytes(after.stdout)
+        except (ET.ParseError, subprocess.SubprocessError) as error:
+            evidence["observation"] = type(error).__name__
+        return evidence
 
     def instrument(label, klass, expected, **arguments):
         command = ["shell", "am", "instrument", "-w", "-r", "-e", "class", klass]
@@ -118,6 +160,8 @@ def main():
             print(adb("install", "-r", "-t", str(path), timeout=180).stdout, flush=True)
         for permission in PERMISSIONS:
             adb("shell", "pm", "grant", PACKAGE, "android.permission." + permission)
+        report["bootSystemUi"] = recover_boot_system_ui()
+        print("BOOT_SYSTEM_UI " + json.dumps(report["bootSystemUi"]), flush=True)
         adb("logcat", "-c")
         # Absence of a Korean offline voice is a recorded failure after explicit opt-in.
         instrument("native-speech-continuity", PACKAGE + ".voice.SpeechOutputNativeContinuityDeviceTest", 3,

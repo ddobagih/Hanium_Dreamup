@@ -1,4 +1,4 @@
-name: WalkMate distance review replay
+name: WalkMate Android 16 focus recovery
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [35, 36]
+        api: [36]
     env:
       WALKSAFE_SOURCE_COMMIT: 0b20f534608c9f4b5d795cc416c12afab32b7536
     steps:
@@ -96,11 +96,7 @@ jobs:
             adb shell dumpsys package com.reecedunn.espeak > emulator-evidence/espeak-package.txt
             adb shell dumpsys media.camera > emulator-evidence/camera-before-instrumentation.txt
             adb shell dumpsys activity lastanr > emulator-evidence/lastanr-before.txt
-            status=0
-            python3 scripts/run_walkmate_emulator_review_probe.py --apks emulator-apks --output emulator-evidence || status=$?
-            adb shell dumpsys activity lastanr > emulator-evidence/lastanr-after.txt
-            adb shell dumpsys media.camera > emulator-evidence/camera-after-instrumentation.txt
-            exit "$status"
+            python3 scripts/run_walkmate_emulator_review_probe.py --apks emulator-apks --output emulator-evidence
 
       - name: Upload actual emulator evidence
         if: ${{ !cancelled() }}
