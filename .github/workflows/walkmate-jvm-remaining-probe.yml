@@ -106,8 +106,19 @@ jobs:
         timeout-minutes: 35
         working-directory: apps/android
         run: >-
-          ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:testDebugSdkAdapterUnitTest
+          ./gradlew :app:assembleDebug :app:testDebugUnitTest
           --dependency-verification strict --continue --no-daemon --max-workers=1 --stacktrace --console=plain
+          --init-script ../../scripts/walkmate-ci-central-endpoint.gradle
+          -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
+
+      - name: Run the isolated SDK adapter tests
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
+        timeout-minutes: 8
+        working-directory: apps/android
+        run: >-
+          ./gradlew :app:testDebugSdkAdapterUnitTest
+          --dependency-verification strict --no-daemon --max-workers=1 --stacktrace --console=plain
           --init-script ../../scripts/walkmate-ci-central-endpoint.gradle
           -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
           -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
