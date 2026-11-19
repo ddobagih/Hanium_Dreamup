@@ -142,6 +142,31 @@ class DistanceWarningReplayAndroidTest {
         assertTrue(recovered.item.label(recovered.now).contains("1.30m"))
     }
 
+    @Test
+    fun exportDisplayedRangesForKnownSyntheticPlanes() {
+        val expectedMm = listOf(1_000, 2_000, 4_000)
+        for (mm in expectedMm) {
+            val scenes = listOf(
+                "clean" to depth { mm },
+                "noise" to depth { x -> mm + (x % 5 - 2) * 15 },
+                "far_outliers" to depth { x -> if (x % 6 == 0) mm + 750 else mm },
+                "bias_4" to depth { mm * 104 / 100 },
+                "bias_8" to depth { mm * 108 / 100 },
+                "missing" to null,
+            )
+            for ((scene, raw) in scenes) {
+                val frame = Replay().frame(1_000L, raw = raw)
+                val issued = frame.item.distanceM
+                android.util.Log.i("WalkMateRange", "WM_RANGE ${mm} ${scene} ${issued ?: "NA"} ${frame.output.source.name}")
+                if (scene == "missing") {
+                    assertNull(issued)
+                } else if (scene == "clean") {
+                    assertEquals(mm / 1000f, requireNotNull(issued), .001f)
+                }
+            }
+        }
+    }
+
     private class Replay {
         val feedback = WalkSafeFeedbackPolicy()
         private val pipeline = ObjectDepthRuntimePipeline(rawDepthMotionOnly = true)
