@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import androidx.camera.core.Preview
 import androidx.lifecycle.Lifecycle
@@ -138,7 +139,29 @@ class EmulatorCameraFallbackAndroidTest {
             } finally {
                 worker.shutdown()
                 worker.awaitTermination(5, TimeUnit.SECONDS)
-                instrumentation.runOnMainSync { activity.finish() }
+                // finish() only requests destruction. This fixture is also invoked from a
+                // native-worker test in the same process, so await the actual lifecycle.
+                val destroyed = CountDownLatch(1)
+                val deadline = SystemClock.elapsedRealtime() + 15_000L
+                val checkDestroyed = object : Runnable {
+                    override fun run() {
+                        if (activity.isDestroyed) destroyed.countDown()
+                        else if (SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 25L)
+                    }
+                }
+                instrumentation.runOnMainSync {
+                    activity.finish()
+                    handler.post(checkDestroyed)
+                }
+                try {
+                    assertTrue("Actual entry Activity did not complete destruction", destroyed.await(15, TimeUnit.SECONDS))
+                    instrumentation.waitForIdleSync()
+                    instrumentation.sendStatus(0, android.os.Bundle().apply {
+                        putString("stream", "EMULATOR_CAMERA_ENTRY_DESTROYED actual=true\n")
+                    })
+                } finally {
+                    handler.removeCallbacks(checkDestroyed)
+                }
             }
         }
     }

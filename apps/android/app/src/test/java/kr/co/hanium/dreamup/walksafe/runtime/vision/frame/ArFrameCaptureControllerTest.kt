@@ -5,8 +5,11 @@ import android.media.FramePipelineTestImage
 import android.media.Image
 import com.google.ar.core.*
 import com.google.ar.core.exceptions.CameraNotAvailableException
+import com.google.ar.core.exceptions.FatalException
+import com.google.ar.core.exceptions.NotYetAvailableException
 import java.nio.ByteBuffer
 import kr.co.hanium.dreamup.walksafe.depth.ArCoreFrameProvider
+import kr.co.hanium.dreamup.walksafe.depth.DepthAcquisitionFailureReason
 import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
 import kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment
@@ -127,6 +130,63 @@ class ArFrameCaptureControllerTest {
             assertEquals(if (cameraUnavailable) "CAMERA_NOT_AVAILABLE" else "RUNTIME_EXCEPTION", f.failureKind)
             assertEquals(0, f.frame.cameraAcquisitions)
             assertEquals(0, f.clockReads)
+        }
+    }
+
+    @Test fun fatalConfidenceAcquisitionAfterRawImageClosesBothOwnedImagesAndReportsFailure() {
+        val f = Fixture()
+        val error = FatalException("confidence acquisition")
+        f.frame.beforeConfidence = { throw error }
+        f.draw { fail("A failed depth capture must not publish a runtime frame") }
+        assertSame(error, f.failure)
+        assertEquals("FRAME_PROCESSING_EXCEPTION", f.failureKind)
+        assertEquals(1, f.frame.rgb.closes)
+        assertEquals(1, f.frame.raw.closeCalls)
+        assertEquals(0, f.frame.confidence.closeCalls)
+        assertFalse(f.trace.contains("runtime"))
+    }
+
+    @Test fun lateCaptureFailureFromRetiredLeaseDoesNotNotifyTheReplacementOwner() {
+        val f = Fixture()
+        f.frame.beforeConfidence = {
+            f.sourceCurrent = false
+            throw FatalException("retired confidence acquisition")
+        }
+        f.draw { fail("Retired frame must not publish") }
+        assertNull(f.failure)
+        assertEquals(1, f.frame.rgb.closes)
+        assertEquals(1, f.frame.raw.closeCalls)
+    }
+
+    @Test fun ordinaryDepthNotYetAvailableStillDeliversTheOwnedRgbFrameWithoutFatalLoss() {
+        val f = Fixture()
+        f.frame.rawFailure = NotYetAvailableException()
+        f.frame.fullFailure = NotYetAvailableException()
+        f.draw { scope ->
+            assertNotNull(scope.recognition?.input)
+            assertNull(scope.snapshot.rawDepth)
+            assertNull(scope.snapshot.fullDepth)
+            assertEquals(DepthAcquisitionFailureReason.NOT_YET_AVAILABLE, scope.acquisitionFailure)
+        }
+        assertNull(f.failure)
+        assertEquals(1, f.frame.rgb.closes)
+        assertTrue(f.trace.contains("runtime"))
+    }
+
+    @Test fun fatalErrorInPreflightOrRuntimeConsumerRoutesThroughOwnedFailureHandler() {
+        for (preflight in listOf(true, false)) {
+            val f = Fixture(); f.preflight = preflight
+            val error = FatalException("frame expired")
+            if (preflight) f.frame.fullFailure = error
+            f.draw { throw error }
+            assertSame(error, f.failure)
+            assertEquals("FRAME_PROCESSING_EXCEPTION", f.failureKind)
+            if (preflight) assertEquals(0, f.preflightCalls)
+            else {
+                assertEquals(1, f.frame.rgb.closes)
+                assertEquals(1, f.frame.raw.closeCalls)
+                assertEquals(1, f.frame.confidence.closeCalls)
+            }
         }
     }
 
@@ -253,13 +313,16 @@ class ArFrameCaptureControllerTest {
         var timeNs = 1_000_000_000L
         var cameraAcquisitions = 0
         var depthAcquisitions = 0
+        var rawFailure: Exception? = null
+        var fullFailure: Exception? = null
+        var beforeConfidence: () -> Unit = {}
         override fun getTimestamp() = timeNs
         override fun getCamera(): Camera = cameraValue
         override fun hasDisplayGeometryChanged() = false
         override fun acquireCameraImage(): Image { cameraAcquisitions++; return rgb }
-        override fun acquireRawDepthImage16Bits(): Image { depthAcquisitions++; return raw }
-        override fun acquireRawDepthConfidenceImage(): Image = confidence
-        override fun acquireDepthImage16Bits(): Image { error("Full depth unavailable") }
+        override fun acquireRawDepthImage16Bits(): Image { depthAcquisitions++; rawFailure?.let { throw it }; return raw }
+        override fun acquireRawDepthConfidenceImage(): Image { beforeConfidence(); return confidence }
+        override fun acquireDepthImage16Bits(): Image { fullFailure?.let { throw it }; error("Full depth unavailable") }
         override fun transformCoordinates2d(input: Coordinates2d, values: FloatArray,
             output: Coordinates2d, destination: FloatArray) {
             for (i in values.indices) destination[i] = when {
