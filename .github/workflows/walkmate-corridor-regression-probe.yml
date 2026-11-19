@@ -1,7 +1,7 @@
-name: WalkMate corridor emulator disk recovery
+name: WalkMate API 36 official Central recovery
 on:
   push:
-    branches: [codex/walkmate-corridor-emulator-disk-20261119]
+    branches: [codex/walkmate-corridor-api36-central-20261119]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [35, 36]
+        api: [36]
     env:
       WALKSAFE_VALIDATED_PARENT: 4e985ed395a7a65d8bed132feb24a53e0620f774
       WALKSAFE_SOURCE_COMMIT: ${{ github.sha }}
@@ -22,6 +22,58 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Verify official Maven Central endpoints
+        run: |
+          python3 - <<'PY'
+          from urllib.request import urlopen, Request
+          from urllib.error import HTTPError, URLError
+          import os
+          import xml.etree.ElementTree as ET
+
+          endpoints = ("https://repo.maven.apache.org/maven2", "https://repo1.maven.org/maven2")
+          artifacts = (
+              ("org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.pom", "kotlin-stdlib"),
+              ("com/google/code/gson/gson/2.11.0/gson-2.11.0.pom", "gson"),
+          )
+          healthy = []
+          for endpoint in endpoints:
+              valid = True
+              for path, artifact in artifacts:
+                  try:
+                      request = Request(endpoint + "/" + path, headers={"User-Agent": "WalkMate-Android-CI"})
+                      with urlopen(request, timeout=15) as response:
+                          final_url = response.geturl()
+                          if not any(final_url.startswith(official + "/") for official in endpoints):
+                              raise RuntimeError("Maven response redirected outside official HTTPS endpoints")
+                          print("CENTRAL_HTTP", endpoint, artifact, response.status, flush=True)
+                          data = response.read(1024 * 1024)
+                      pom = ET.fromstring(data)
+                      namespace = {"m": "http://maven.apache.org/POM/4.0.0"}
+                      element = pom.find("m:artifactId", namespace)
+                      if element is None:
+                          element = pom.find("artifactId")
+                      if element is None or element.text != artifact:
+                          raise ValueError("Unexpected Maven POM")
+                  except HTTPError as error:
+                      print("CENTRAL_HTTP", endpoint, artifact, error.code, flush=True)
+                      if error.code in (401, 403, 429) and not healthy:
+                          raise SystemExit("Repository access is denied or rate limited; no alternate retry")
+                      valid = False
+                      break
+                  except (URLError, TimeoutError, RuntimeError, ValueError, ET.ParseError) as error:
+                      print("CENTRAL_UNAVAILABLE", endpoint, artifact, type(error).__name__, flush=True)
+                      valid = False
+                      break
+              if valid:
+                  healthy.append(endpoint)
+          if not healthy:
+              raise SystemExit("Neither official Maven Central endpoint returned the required POMs")
+          selected = healthy[-1]
+          print("CENTRAL_SELECTED", selected, flush=True)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write("WALKSAFE_CENTRAL_URL=" + selected + "\n")
+          PY
 
       - name: Set up Java 21
         uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
@@ -72,18 +124,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for attempt in 1 2 3; do
+          for attempt in 1 2; do
             refresh=()
             if [ "$attempt" -gt 1 ]; then refresh=(--refresh-dependencies); fi
             log="$RUNNER_TEMP/walkmate-build-$attempt.log"
             if ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
+              --init-script "$GITHUB_WORKSPACE/scripts/walkmate-ci-central-endpoint.gradle" --dependency-verification=strict \
               --no-daemon --max-workers=1 --stacktrace --info --console=plain \
               -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8" \
               -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m" \
               "${refresh[@]}" 2>&1 | tee "$log"; then
               exit 0
             fi
-            if [ "$attempt" -eq 3 ] || ! grep -Eq 'Could not resolve all artifacts for configuration|Could not find org\.jetbrains|Could not GET .*\.pom|Could not resolve all files for configuration' "$log"; then
+            if [ "$attempt" -eq 2 ] || ! grep -Eq 'Could not resolve all artifacts for configuration|Could not find org\.jetbrains|Could not GET .*\.pom|Could not resolve all files for configuration' "$log"; then
               exit 1
             fi
             echo "Retrying transient artifact resolution failure"
