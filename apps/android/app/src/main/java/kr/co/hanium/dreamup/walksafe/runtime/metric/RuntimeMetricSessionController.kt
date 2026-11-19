@@ -121,7 +121,9 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
     val preflightEvaluator get() = metricPreflightAttempt.evaluator
     val preflightArGeneration get() = metricPreflightAttempt.arGeneration
     val activationEvaluator get() = runtimeMetricActivationSession
-    val outputAllowed get() = runtimeMetricOutputAllowed
+    val outputAllowed get() = synchronized(runtimeMetricStateLock) {
+        runtimeMetricOutputAllowed && runtimeMetricEvidenceFreshLocked()
+    }
     val lastValidFrameAtMs get() = runtimeMetricLastValidFrameAtMs
     val lastFrameTimestampNanos get() = runtimeMetricLastFrameTimestampNanos
     val visualFrameTracking get() = runtimeVisualDepthFrameTracking
@@ -132,6 +134,14 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
     fun clearPreflightBinding() { metricPreflightAttempt.revokeBinding() }
     fun revokeOutput() { runtimeMetricOutputAllowed = false }
     fun noteFrameDiagnostic(observedAtMs: Long) { runtimeMetricFrameDiagnosticAtMs = observedAtMs }
+
+    /** The last Boolean alone cannot authorize output when Session.update stops arriving. */
+    private fun runtimeMetricEvidenceFreshLocked(): Boolean {
+        val lastValidAt = runtimeMetricLastValidFrameAtMs
+        if (lastValidAt < 0L || runtimeMetricLastFrameTimestampNanos <= 0L) return false
+        val now = elapsedRealtimeMs()
+        return now >= lastValidAt && now - lastValidAt < staleTimeoutMs
+    }
 
     fun beginStoredDepthRefresh(binding: PostLoginDeviceCheckBinding) {
         val attempt = MetricPreflightAttempt(metricPreflightAttempt.generation + 1L, scope.feedbackGeneration,
@@ -155,6 +165,7 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
         metricPreflightAttempt = metricPreflightAttempt.retired()
         runtimeMetricActivationSession = null
         runtimeMetricOutputAllowed = false
+        runtimeVisualDepthFrameTracking = false
         runtimeMetricInitialNavigationStartPending = false
         runtimeMetricLastValidFrameAtMs = 0L
         runtimeMetricLastFrameTimestampNanos = 0L
@@ -162,6 +173,7 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
 
     fun retireRuntimeEvidence() {
         runtimeMetricOutputAllowed = false
+        runtimeVisualDepthFrameTracking = false
         runtimeMetricInitialNavigationStartPending = false
         runtimeMetricActivationSession = null
         runtimeMetricLastValidFrameAtMs = 0L
@@ -480,20 +492,22 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
         expectedArSessionGeneration: Long,
         expectedWalkEpoch: WalkRuntimeEpoch,
     ) {
-        if (
-            native.purpose != expectedPurpose ||
-            native.generation != expectedArSessionGeneration ||
-            scope.lifecycle.snapshot().epoch != expectedWalkEpoch
-        ) return
-        runtimeMetricOutputAllowed = false
-        runtimeVisualDepthFrameTracking = false
+        val attempt = synchronized(runtimeMetricStateLock) {
+            if (
+                native.purpose != expectedPurpose ||
+                native.generation != expectedArSessionGeneration ||
+                scope.lifecycle.snapshot().epoch != expectedWalkEpoch
+            ) return
+            runtimeMetricOutputAllowed = false
+            runtimeVisualDepthFrameTracking = false
+            metricPreflightAttempt
+        }
         if (
             expectedPurpose == runtimePurpose &&
             scope.onboardingComplete
         ) {
             effects.cameraFrameUnavailable(expectedWalkEpoch, elapsedRealtimeMs())
         }
-        val attempt = metricPreflightAttempt
         val expectedLifecycleGeneration = attempt.lifecycleGeneration
         when (expectedPurpose) {
             preflightPurpose -> {
@@ -509,7 +523,10 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
                 }
             }
             runtimePurpose -> effects.postToUi {
-                effects.runtimeMetricLost(expectedArSessionGeneration)
+                if (native.purpose == expectedPurpose && native.generation == expectedArSessionGeneration &&
+                    scope.lifecycle.snapshot().epoch == expectedWalkEpoch) {
+                    effects.runtimeMetricLost(expectedArSessionGeneration)
+                }
             }
             nonePurpose -> effects.postToUi { effects.status(status, detail) }
         }
@@ -527,7 +544,7 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
             observeRuntimeAr().allowsMetricLease(runtimePurpose, expectedGeneration) &&
             runtimeMetricOutputAllowed && !native.cleanupPending &&
             scope.metricDistanceAllowed == true &&
-            scope.startupConfirmed
+            scope.startupConfirmed && runtimeMetricEvidenceFreshLocked()
     }
 
     /** Allows only current visual observations through a short depth gap, never metric consumers. */
@@ -547,6 +564,7 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
             scope.mountingOutputsAllowed &&
             native.purpose == runtimePurpose &&
             native.sessionPresent && native.providerPresent &&
+            runtimeVisualDepthFrameTracking &&
             runtimeMetricActivationSession == null &&
             scope.metricDistanceAllowed == true &&
             scope.startupConfirmed &&
@@ -563,6 +581,7 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
     fun beginRuntimeMetricActivation(generation: Long, startedAtElapsedRealtimeMs: Long) {
         synchronized(runtimeMetricStateLock) {
             runtimeMetricOutputAllowed = false
+            runtimeVisualDepthFrameTracking = false
             runtimeMetricInitialNavigationStartPending = true
             runtimeMetricLastValidFrameAtMs = startedAtElapsedRealtimeMs
             runtimeMetricLastFrameTimestampNanos = 0L
@@ -586,12 +605,14 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
     ) {
         val acquisitionFatal = acquisitionFailure?.stopsImmediately == true
         val activation = synchronized(runtimeMetricStateLock) {
+            // A retired camera/epoch is not evidence about the current owner's output.
+            if (
+                !scope.lifecycle.isRuntimeEpochCurrent(expectedWalkEpoch) ||
+                !observeRuntimeAr().hasPurposeAndGeneration(runtimePurpose, expectedArSessionGeneration)
+            ) return
             if (
                 !observeRuntimeAdmission() ||
-                !scope.lifecycle.isRuntimeEpochCurrent(expectedWalkEpoch) ||
-                scope.metricDistanceAllowed != true ||
-                !observeRuntimeAr().hasPurposeAndGeneration(runtimePurpose, expectedArSessionGeneration) ||
-                !scope.foreground
+                scope.metricDistanceAllowed != true || !scope.foreground
             ) {
                 runtimeMetricOutputAllowed = false
                 runtimeVisualDepthFrameTracking = false
@@ -602,8 +623,12 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
         val frameEvidence = observeFrameEvidence()
         if (frameEvidence.generation != expectedArSessionGeneration) {
             synchronized(runtimeMetricStateLock) {
-                runtimeMetricOutputAllowed = false
-                runtimeVisualDepthFrameTracking = false
+                if (scope.lifecycle.isRuntimeEpochCurrent(expectedWalkEpoch) &&
+                    observeRuntimeAr().hasPurposeAndGeneration(runtimePurpose, expectedArSessionGeneration) &&
+                    runtimeMetricActivationSession === activation) {
+                    runtimeMetricOutputAllowed = false
+                    runtimeVisualDepthFrameTracking = false
+                }
             }
             return
         }
@@ -613,14 +638,16 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
             var activated = false
             var lost = false
             synchronized(runtimeMetricStateLock) {
+                val ownsActivation = runtimeMetricActivationSession === activation
+                if (!ownsActivation || !scope.lifecycle.isRuntimeEpochCurrent(expectedWalkEpoch) ||
+                    !observeRuntimeAr().hasPurposeAndGeneration(runtimePurpose, expectedArSessionGeneration)) return
                 val stillCurrent =
                     observeRuntimeAdmission() &&
-                        observeRuntimeAr().hasPurposeAndGeneration(runtimePurpose, expectedArSessionGeneration) &&
-                        runtimeMetricActivationSession === activation &&
                         scope.foreground &&
                         scope.metricDistanceAllowed == true
                 if (!stillCurrent) {
                     runtimeMetricOutputAllowed = false
+                    runtimeVisualDepthFrameTracking = false
                 } else if (result.status == RuntimeMetricPreflightStatus.AVAILABLE && !acquisitionFatal) {
                     runtimeMetricOutputAllowed = frameEvidence.tracking &&
                         frameEvidence.metricDepthAvailable &&
@@ -665,10 +692,11 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
         var ordinaryDepthGap = false
         var shouldStartNavigation = false
         synchronized(runtimeMetricStateLock) {
+            if (!scope.lifecycle.isRuntimeEpochCurrent(expectedWalkEpoch) ||
+                !observeRuntimeAr().hasPurposeAndGeneration(runtimePurpose, expectedArSessionGeneration) ||
+                runtimeMetricActivationSession != null) return
             val stillCurrent =
-                observeRuntimeAr().hasPurposeAndGeneration(runtimePurpose, expectedArSessionGeneration) &&
-                    observeRuntimeAdmission() &&
-                    runtimeMetricActivationSession == null &&
+                observeRuntimeAdmission() &&
                     scope.foreground &&
                     scope.metricDistanceAllowed == true
             if (!stillCurrent) {
@@ -693,7 +721,7 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
             }
             shouldStartNavigation = assessment.outputAllowed && runtimeMetricInitialNavigationStartPending
             runtimeMetricOutputAllowed = assessment.outputAllowed
-            runtimeVisualDepthFrameTracking = frameEvidence.tracking && frameEvidence.frameTimestampNanos > 0L &&
+            runtimeVisualDepthFrameTracking = !acquisitionFatal && frameEvidence.tracking && frameEvidence.frameTimestampNanos > 0L &&
                 frameEvidence.frameTimestampNanos == runtimeMetricLastFrameTimestampNanos
             if (assessment.refreshesLastValidTime) {
                 runtimeMetricLastValidFrameAtMs = observedAtElapsedRealtimeMs

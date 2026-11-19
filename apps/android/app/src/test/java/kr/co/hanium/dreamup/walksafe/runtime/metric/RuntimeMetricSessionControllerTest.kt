@@ -76,6 +76,95 @@ class RuntimeMetricSessionControllerTest {
         assertEquals(listOf(f.nativeGeneration), f.losses)
         assertEquals(1_000L, f.controller.lastValidFrameAtMs)
     }
+    @Test fun stalledStreamExpiresEveryMetricGateAndTheNextFreshFrameRecovers() {
+        val f = Fixture(active = true); f.activate(); f.frame(1_000L); f.ui.removeAt(0).invoke()
+        val lease = f.nativeObservation()
+        assertTrue(f.controller.currentRuntimeMetricOutputAllowsWork())
+        f.now = 2_999L
+        assertTrue("The existing freshness budget is unchanged", f.controller.currentRuntimeMetricOutputAllowsWork())
+        f.now = 3_000L // no Session.update or depth callback occurred
+        assertFalse(f.controller.outputAllowed)
+        assertFalse(f.controller.currentRuntimeMetricOutputAllowsWork())
+        assertFalse(f.controller.currentRuntimeVisualDepthProcessingAllowsWork(lease, 1_000_000_000L, true))
+        assertEquals(1_000L, f.controller.lastValidFrameAtMs)
+        f.now = 3_001L; f.frame(3_001L)
+        assertTrue(f.controller.outputAllowed)
+        assertTrue(f.controller.currentRuntimeMetricOutputAllowsWork())
+        assertEquals(3_001L, f.controller.lastValidFrameAtMs)
+        assertEquals(1, f.navigationStarts)
+        assertTrue(f.ui.isEmpty())
+        assertEquals(0, f.nativeDetaches)
+    }
+
+    @Test fun fatalDepthAcquisitionCannotEnterTheOrdinaryShortVisualGapBeforeUiLoss() {
+        val f = Fixture(active = true); f.activate(); f.frame(1_000L); f.ui.removeAt(0).invoke()
+        val lease = f.nativeObservation()
+        f.now = 1_100L; f.frame(1_100L, failure = DepthAcquisitionFailureReason.RESOURCE_EXHAUSTED)
+        assertFalse(f.controller.outputAllowed)
+        assertFalse(f.controller.visualFrameTracking)
+        assertFalse(f.controller.currentRuntimeVisualDepthProcessingAllowsWork(lease, 1_100_000_000L, true))
+        assertEquals(1, f.ui.size)
+        f.ui.removeAt(0).invoke()
+        assertEquals(listOf(f.nativeGeneration), f.losses)
+    }
+
+    @Test fun elapsedClockRollbackCannotAuthorizeTheLastMeasuredDistance() {
+        val f = Fixture(active = true); f.activate(); f.frame(1_000L); f.ui.removeAt(0).invoke()
+        f.now = 999L
+        assertFalse(f.controller.outputAllowed)
+        assertFalse(f.controller.currentRuntimeMetricOutputAllowsWork())
+        assertEquals(1_000L, f.controller.lastValidFrameAtMs)
+    }
+
+    @Test fun callbackFromRetiredNativeGenerationCannotRevokeTheQualifiedReplacement() {
+        val f = Fixture(active = true); f.activate(); f.frame(1_000L); f.ui.removeAt(0).invoke()
+        val retired = f.nativeGeneration
+        f.nativeGeneration++; f.now = 1_100L; f.activate(); f.frame(1_100L)
+        f.ui.removeAt(0).invoke()
+        f.controller.updateRuntimeMetricFrameEvidence(retired, f.epoch, DepthAcquisitionFailureReason.ILLEGAL_STATE,
+            observeFrameEvidence = { error("Retired source must not observe SDK frames") })
+        assertTrue(f.controller.outputAllowed)
+        assertTrue(f.controller.currentRuntimeMetricOutputAllowsWork())
+        assertEquals(1_100L, f.controller.lastValidFrameAtMs)
+        assertTrue(f.losses.isEmpty())
+        assertTrue(f.ui.isEmpty())
+    }
+
+    @Test fun oldObservationCompletingAfterReplacementCannotRevokeNewActivationOrSteadyOutput() {
+        for (oldQualified in listOf(false, true)) for (mismatchedEvidence in listOf(false, true)) {
+            val f = Fixture(active = true); f.activate()
+            if (oldQualified) { f.frame(1_000L); f.ui.removeAt(0).invoke() }
+            val retired = f.nativeGeneration
+            f.controller.updateRuntimeMetricFrameEvidence(retired, f.epoch,
+                observeFrameEvidence = {
+                    f.nativeGeneration++; f.now = 1_100L; f.activate(); f.frame(1_100L)
+                    f.ui.removeAt(0).invoke()
+                    f.evidence(1_050L, depth = false, generation = if (mismatchedEvidence) retired + 99L else retired)
+                })
+            assertTrue("oldQualified=$oldQualified mismatchedEvidence=$mismatchedEvidence", f.controller.outputAllowed)
+            assertTrue(f.controller.currentRuntimeMetricOutputAllowsWork())
+            assertEquals(1_100L, f.controller.lastValidFrameAtMs)
+            assertTrue(f.ui.isEmpty())
+            assertTrue(f.losses.isEmpty())
+        }
+    }
+
+    @Test fun currentFrameFailureRevokesOutputAndItsQueuedLossCannotRetireTheReplacement() {
+        val f = Fixture(active = true); f.activate(); f.frame(1_000L); f.ui.removeAt(0).invoke()
+        val retired = f.nativeGeneration
+        f.controller.handleRuntimeMetricFrameFailure("capture", "native error", Purpose.RUNTIME, retired, f.epoch)
+        assertFalse(f.controller.outputAllowed)
+        assertFalse(f.controller.currentRuntimeMetricOutputAllowsWork())
+        assertTrue(f.events.contains("camera-unavailable:1000"))
+        val queuedLoss = f.ui.removeAt(0)
+
+        f.nativeGeneration++; f.now = 1_100L; f.activate(); f.frame(1_100L)
+        f.ui.removeAt(0).invoke()
+        queuedLoss()
+        assertTrue(f.losses.isEmpty())
+        assertTrue(f.controller.currentRuntimeMetricOutputAllowsWork())
+    }
+
     @Test fun visualGapRequiresTheSameNativeReferencesAndCurrentCameraGates() {
         val f = Fixture(active = true); f.activate(); f.frame(1_000L); f.ui.removeAt(0).invoke()
         val lease = f.nativeObservation()

@@ -48,6 +48,8 @@ internal class RuntimeArLifecycleTransactions<S : Any, P : Any, Q>(
             if (!admission.detectorAvailable()) {
                 arOwner.closeCandidate { platform.closeSession(newSession) }
                 candidateSession = null
+                admission.arCoreSupported = false
+                admission.depthSupported = false
                 metric.invalidate("runtime_detector_start_unavailable")
                 presentation.status(
                     "객체 탐지 사용 불가 · 안전 중지",
@@ -124,10 +126,14 @@ internal class RuntimeArLifecycleTransactions<S : Any, P : Any, Q>(
         } catch (_: UnavailableDeviceNotCompatibleException) {
             runCatching { candidateSession?.let { candidate -> arOwner.closeCandidate { platform.closeSession(candidate) } } }
             admission.arCoreSupported = false
+            admission.depthSupported = false
             stopIncompatible()
             requestFallback(CameraFallbackStartReason.ARCORE_SESSION_INCOMPATIBLE, availability)
         } catch (error: Exception) {
             runCatching { candidateSession?.let { candidate -> arOwner.closeCandidate { platform.closeSession(candidate) } } }
+            // Installed AR services do not prove that this runtime Session actually started.
+            admission.arCoreSupported = false
+            admission.depthSupported = false
             presentation.status("ARCore 시작 실패", error.message ?: error::class.java.simpleName)
             metric.invalidate("runtime_session_start_failed")
         }

@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.runtime.camera.lifecycle
 
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
+import com.google.ar.core.exceptions.FatalException
 import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackController
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackStartReason
@@ -62,6 +63,20 @@ class RuntimeCameraLifecycleCoordinatorTest {
         val f=Fixture();f.configureFailure=IllegalStateException("configure");f.coordinator.startDepthSession()
         assertNull(f.owner.observe().session);assertEquals(1,f.sessionCloses)
         assertEquals("ARCore 시작 실패",f.status);assertTrue(f.events.indexOf("close_session")<f.events.indexOf("invalidate:runtime_session_start_failed"))
+    }
+    @Test fun installedSdkWithFatalSessionCreationCannotRetainRuntimeSupportFlags() {
+        val f=Fixture()
+        f.admission.depthSupported=true // previous run's state is not current evidence
+        f.createFailure=FatalException("session creation")
+        f.coordinator.startDepthSession()
+        assertEquals(ArCoreApk.Availability.SUPPORTED_INSTALLED,f.availability)
+        assertFalse(f.admission.arCoreSupported)
+        assertFalse(f.admission.depthSupported)
+        assertNull(f.owner.observe().session)
+        assertEquals(listOf("runtime_session_start_failed"), f.invalidations)
+        assertEquals("ARCore 시작 실패",f.status)
+        assertFalse(f.events.contains("navigation"))
+        assertTrue(f.timers.isEmpty())
     }
     @Test fun detectorFailureRetiresCandidateAndNeverResumesOrPublishes() {
         val f=Fixture();f.detector=false;f.coordinator.startDepthSession()
@@ -206,7 +221,7 @@ class RuntimeCameraLifecycleCoordinatorTest {
         val releaseCallbacks=mutableListOf<()->Unit>();var fallbackOwned=false
         val installRequests=mutableListOf<Boolean>();val invalidations=mutableListOf<String>();var status=""
         var activationProfile:RuntimeMetricPreflightProfile?=null;var depthApiSupport=true
-        var configureFailure:RuntimeException?=null;var closeFailure:RuntimeException?=null;var resumeFailure:RuntimeException?=null
+        var createFailure:RuntimeException?=null;var configureFailure:RuntimeException?=null;var closeFailure:RuntimeException?=null;var resumeFailure:RuntimeException?=null
         var providerFailure:RuntimeException?=null;var navigationFailure:RuntimeException?=null;var screenFailure:RuntimeException?=null;var visualFailure:RuntimeException?=null
         val session=Any();val provider=Any();var sessionCloses=0;var activation:RuntimeMetricPreflightSession?=null;var navigationEpoch:WalkRuntimeEpoch?=null
         val storedSnapshot=PostLoginDeviceCheckPolicy.initial();var refreshSnapshot:PostLoginDeviceCheckSnapshot?=null
@@ -222,7 +237,7 @@ class RuntimeCameraLifecycleCoordinatorTest {
             override fun availabilityAsync(callback:(ArCoreApk.Availability)->Unit){callbacks+=callback;events+="availability_async"}
             override fun requestInstall(userRequested:Boolean)=installStatus.also{events+="install";installRequests+=userRequested}
             override fun consumeForcedCameraFallback()=false
-            override fun createSession()=session.also{events+="create"}
+            override fun createSession()=session.also{events+="create";createFailure?.let{throw it}}
             override fun createProvider(session:Any)=provider.also{assertSame(this@Fixture.session,session);events+="provider"}
             override fun configureDepth(provider:Any):Boolean{events+="configure";configureFailure?.let{throw it};return depthApiSupport}
             override fun closeSession(session:Any){assertFalse(Thread.holdsLock(lock));sessionCloses++;events+="close_session";closeFailure?.let{throw it}}
