@@ -1,0 +1,78 @@
+name: WalkMate native ARCore environment matrix
+
+on:
+  push:
+    branches: [codex/walkmate-arcore-env-matrix-20261119]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arcore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 34, 35, 36]
+    env:
+      WALKSAFE_SOURCE_COMMIT: 6ef93977f2cf5e0c29af0c2964b17b61527ed525
+      WALKMATE_COMPARE_API: ${{ matrix.api }}
+    steps:
+      - name: Checkout only the diagnostic script
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/walkmate-arcore-env-probe.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Download the same previously built APK pair
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 44258747954
+          name: walkmate-emulator-apks-6ef93977f2cf5e0c29af0c2964b17b61527ed525
+          path: emulator-apks
+
+      - name: Enable hardware virtualization
+        run: |
+          test -c /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Free unused Android native toolchains
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          root = pathlib.Path(os.environ['ANDROID_HOME'])
+          sdk = root / 'cmdline-tools/latest/bin/sdkmanager'
+          ndk = root / 'ndk'
+          packages = ['ndk;' + p.name for p in ndk.iterdir() if p.is_dir() and (p / 'source.properties').is_file()] if ndk.is_dir() else []
+          print('Unused emulator-job NDK packages:', packages)
+          if packages:
+              subprocess.run([str(sdk), '--uninstall', *packages], check=True)
+          PY
+
+      - name: Run actual Android emulator checks
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-build: 15004761 # Official Emulator 36.4.10; see 2026-11-17 evidence
+          cores: 4
+          ram-size: 4096M
+          heap-size: 512M
+          disk-size: 6G
+          emulator-boot-timeout: 300
+          pre-emulator-launch-script: |
+            python3 -c 'import os,pathlib; p=pathlib.Path(os.environ["ANDROID_AVD_HOME"])/"test.avd/config.ini"; v={"hw.lcd.width":"720","hw.lcd.height":"1280","hw.lcd.density":"320"}; ls=[l for l in p.read_text().splitlines() if l.partition("=")[0].strip() not in v]; p.write_text("\n".join(ls+[k+"="+x for k,x in v.items()])+"\n")'
+            df -h "$ANDROID_AVD_HOME"
+            "$ANDROID_HOME/emulator/emulator" -accel-check
+            python3 -c 'import os,shutil; free=shutil.disk_usage(os.environ["ANDROID_AVD_HOME"]).free; print("AVD_FREE_BYTES",free); assert free > 8*1024**3, "Factory userdata requires at least 8GiB free host space"'
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene -camera-front emulated
+          script: bash scripts/walkmate-arcore-env-probe.sh
