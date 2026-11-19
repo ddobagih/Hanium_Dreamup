@@ -1,0 +1,21 @@
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+def endpoint = System.getenv("WALKSAFE_CENTRAL_URL")
+def official = ["https://repo.maven.apache.org/maven2", "https://repo1.maven.org/maven2"]
+if (!official.contains(endpoint)) {
+    throw new GradleException("Expected an official HTTPS Maven Central endpoint")
+}
+
+gradle.beforeSettings { settings ->
+    def replaceCentral = { MavenArtifactRepository repository ->
+        def existing = repository.url
+        if (existing?.scheme == "https" &&
+            existing.host == "repo.maven.apache.org" &&
+            existing.path in ["/maven2", "/maven2/"]) {
+            repository.setUrl(endpoint)
+            logger.lifecycle("WalkMate Maven Central endpoint: ${repository.url}")
+        }
+    }
+    settings.pluginManagement.repositories.withType(MavenArtifactRepository).configureEach { replaceCentral(it) }
+    settings.dependencyResolutionManagement.repositories.withType(MavenArtifactRepository).configureEach { replaceCentral(it) }
+}
