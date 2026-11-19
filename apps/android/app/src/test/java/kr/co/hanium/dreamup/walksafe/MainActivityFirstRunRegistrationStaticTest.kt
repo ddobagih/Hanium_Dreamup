@@ -324,17 +324,51 @@ class MainActivityFirstRunRegistrationStaticTest {
             "if (!firstRunOnboardingComplete()) return",
             "loadDetectorForCurrentProcess()",
         )
+        val load = functionBlock("private fun loadDetectorForCurrentProcess()")
+        assertInOrder(load, "deferPrimaryForCameraRelease()) return",
+            "refreshDeviceAuthorityBinding()", "maybePrepareHistoricalRuntime()")
+        val history = functionBlock("private fun maybePrepareHistoricalRuntime()")
+        assertInOrder(history,
+            "postLoginDeviceCheckSnapshot.state != PostLoginDeviceCheckState.NOT_RUN || !hasCameraPermission()) return",
+            "authorityDeviceCheckResults.historical() ?: return",
+            "if (!deviceAuthorityBindingCurrent(binding)) return",
+            "prepareDeviceRuntimeLease(binding)",
+            "if (!leased || source == null || !deviceAuthorityBindingCurrent(binding)) return@prepareDeviceRuntimeLease",
+            "prepareMainRuntimePair(binding, config, read.choice, source, deadline, guard",
+            "if (postLoginDeviceCheckController.restoreBoundResultIfPossible())",
+        )
+        assertTrue(history.contains("authorityDeviceCheckResults.historical()?.bundleRef === read.bundleRef"))
+        assertTrue(history.contains("retireMainPairPreparation"))
+        val pair = functionBlock("private fun prepareMainRuntimePair(")
+        assertInOrder(pair, "primaryDetectorLifecycleController.reservePreparedPair(current)",
+            "unknownServiceOwner.reservePreparedPair(current)", "DevicePreparedPairAdoption(",
+            "AndroidJointRuntimeLoader.preparePair(", "if (live()) preparation.adoption.prepared(pair)",
+            "else { pair.proof.revoke(); preparation.adoption.fail(")
+        val publishPair = functionBlock("private fun publishMainRuntimePair(")
+        assertInOrder(publishPair, "pair.proof.bindConsumerGateOnce",
+            "if (!bound || !pair.proof.isCurrent() || !preparation.current()) return false",
+            "mainPreparedRuntime = MainPreparedRuntime")
+        // The separate lifecycle owner still fences legacy/asynchronous loading requests.
         assertInOrder(
-            functionBlock("private fun loadDetectorForCurrentProcess()"),
+            MainActivityRefactorSource.member(ownerSource("runtime/vision/primary/PrimaryDetectorLifecycleController.kt"), "loadForCurrentProcess"),
             "loadAttempted = true",
-            "val loadTask = Runnable",
+            "loadTask = Runnable",
             "if (requestGeneration != loadRequestGeneration) return@loadTask",
             "platform.select(",
         )
         assertTrue(MainActivityRefactorSource.composition(source, "primaryDetectorLifecycleController")
-            .contains("AndroidPrimaryLifecyclePlatform { applicationContext }"))
-        assertTrue(MainActivityRefactorSource.member(ownerSource("runtime/vision/primary/AndroidPrimaryLifecyclePlatform.kt"), "select")
-            .contains("AndroidFixedFixtureRuntimeSelector.load"))
+            .contains("AndroidPrimaryLifecyclePlatform { visionRuntimeContext }"))
+        assertTrue(MainActivityRefactorSource.property(source, "visionRuntimeContext")
+            .contains("mainRuntimeSource?.context ?: applicationContext"))
+        val platform = ownerSource("runtime/vision/primary/AndroidPrimaryLifecyclePlatform.kt")
+        val select = MainActivityRefactorSource.member(platform, "select")
+        assertInOrder(select, "releaseFence.ensureConfirmed()", "restoreJoint(config, current)",
+            "if (!current()) throw", "return prepareInitialCpu(config)")
+        val cpu = MainActivityRefactorSource.member(platform, "prepareInitialCpu")
+        assertTrue(cpu.contains("delegate = \"cpu\""))
+        assertTrue(cpu.contains("fallbackToCpu = false"))
+        assertTrue(cpu.contains("releaseFence.requireCleanResult(load)"))
+        assertTrue(cpu.contains("load.copy(reason = SAFE_CPU_PREPARATION_REASON)"))
     }
 
     @Test

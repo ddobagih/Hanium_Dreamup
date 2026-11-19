@@ -186,7 +186,11 @@ class MainActivityDeviceCheckRecoveryContractStaticTest {
         assertFalse(bind.contains("startRuntime("))
         assertFalse(bind.contains("beginFromUserAction("))
         assertTrue(revalidate.contains("facts::resultBinding"))
-        assertTrue(revalidate.contains("savedResults::restore"))
+        // Durable identity revalidation does not replace the actual live pair proof.
+        assertTrue(revalidate.contains("savedResults::retainedResult"))
+        assertTrue(revalidate.contains("restored.disabledFeatures == current.disabledFeatures"))
+        assertTrue(revalidate.contains("restored.cameraDependentChecksDeferred == cameraDependentChecksDeferred"))
+        assertTrue(bind.contains("isPassedSnapshotCurrent(restoredSnapshot)"))
         assertTrue(revalidate.contains("state = PostLoginDeviceCheckState.NOT_RUN"))
         val resultBinding = functionBlock(
             "private fun currentPostLoginDeviceCheckResultBinding(",
