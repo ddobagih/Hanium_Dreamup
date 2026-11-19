@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.depth
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kr.co.hanium.dreamup.walksafe.feedback.FeedbackCandidate
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.toFeedbackCandidate
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualFrameKey
@@ -71,6 +72,46 @@ class DistanceWarningReplayAndroidTest {
         val clear = Replay().frame(1_000L, raw = far, full = far, box = box)
         assertEquals(DepthSource.ARCORE_RAW_DEPTH, clear.output.source)
         assertEquals(2f, requireNotNull(clear.item.distanceM), 0.001f)
+    }
+
+    @Test
+    fun cameraSideAloneCannotReleaseStopForANearTrackedObject() {
+        val depth = depth { 1_100 }
+        for (left in listOf(.01f, .25f, .49f)) {
+            val replay = Replay()
+            val box = RectNorm(left, .10f, .50f, .80f)
+            val near = (0..3).map { frame ->
+                replay.frame(1_000L + frame * 400L, raw = depth, box = box)
+            }.last()
+            assertEquals(DepthSource.ARCORE_RAW_DEPTH, near.output.source)
+            assertEquals(CollisionAssessment.UNKNOWN, near.output.collisionAssessment)
+            assertEquals(1.1f, requireNotNull(near.item.distanceM), .001f)
+            assertEquals(MessageLevel.STOP, near.output.userFacing.messageLevel)
+            val stop = requireNotNull(replay.feedback.evaluate(near.output.toFeedbackCandidate(), true, near.now))
+            assertEquals(MessageLevel.STOP, stop.level)
+        }
+    }
+
+    @Test
+    fun newRawEmergencyCanRepeatThePreviouslyDeliveredFullDepthStop() {
+        val policy = WalkSafeFeedbackPolicy()
+        val initial = FeedbackCandidate("same-track", "멈추세요.", MessageLevel.STOP, DepthSource.ARCORE_FULL_DEPTH,
+            confidence = .75f, timestampMs = 51_000L, trackAgeFrames = 15, trackStableMs = 2_000L,
+            stale = false, validUntilMs = 1_800L, riskDistanceM = .98f,
+            observedAtElapsedRealtimeMs = 1_000L, observationMaxAgeMs = 800L)
+        val original = requireNotNull(policy.evaluate(initial, true, 1_000L))
+        assertTrue(policy.claimFeedbackDelivery(original, 1_000L, 1_000L))
+        assertTrue(policy.confirmFeedbackDelivery(original, 1_000L))
+
+        val emergency = initial.copy(source = DepthSource.ARCORE_RAW_DEPTH, confidence = .94f,
+            timestampMs = 200L, validUntilMs = 2_600L, timeToCollisionMs = 250L, riskDistanceM = .80f,
+            observedAtElapsedRealtimeMs = 1_800L)
+        val repeated = requireNotNull(policy.evaluate(emergency, true, 1_800L))
+        assertEquals(MessageLevel.STOP, repeated.level)
+        assertTrue(policy.claimFeedbackDelivery(repeated, 1_800L, 1_800L))
+        assertTrue(policy.confirmFeedbackDelivery(repeated, 1_800L))
+        assertNull(policy.evaluate(emergency.copy(timestampMs = 1_000L, validUntilMs = 3_400L,
+            observedAtElapsedRealtimeMs = 2_600L), true, 2_600L))
     }
 
     @Test

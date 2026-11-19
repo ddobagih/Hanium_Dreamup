@@ -65,9 +65,8 @@ class MainActivityStoredMetricDepthRefreshStaticTest {
     @Test
     fun conclusiveSupportResultChangesOnlyMetricFeatureAndPublishesAfterSave() {
         val complete = functionBlock("private fun completeStoredMetricDepthRefresh(")
-        val save = complete.indexOf("savedResults.save(")
-        val publish = complete.indexOf("publish(next)")
-        val override = complete.indexOf("effects.metricCapabilityChanged(available)")
+        val save = MainActivityRefactorSource.member(MainActivityRefactorSource.device, "updatePassedResult")
+        val finish = MainActivityRefactorSource.member(MainActivityRefactorSource.device, "finishResultUpdate")
 
         assertTrue(complete.contains("val available = supported ?: return false"))
         assertTrue(complete.contains("PostLoginMetricDepthState.SUPPORTED"))
@@ -86,9 +85,12 @@ class MainActivityStoredMetricDepthRefreshStaticTest {
         assertTrue(complete.contains("PostLoginDeviceCheckState.FULL"))
         assertTrue(complete.contains("PostLoginDeviceCheckState.LIMITED"))
         assertTrue(complete.contains("context.cameraDependentChecksDeferred"))
-        assertTrue(save >= 0)
-        assertTrue(publish > save)
-        assertTrue(override > save)
+        assertTrue(complete.contains("updatePassedResult(next, resultBinding, context.cameraDependentChecksDeferred, depth, available)"))
+        assertTrue(ReportStaticSourceInspector.appearsInOrder(save, "savedResults.updateAsync(",
+            "future.whenComplete", "finishResultUpdate(pending, outcome, error)"))
+        assertTrue(ReportStaticSourceInspector.appearsInOrder(finish, "resultUpdate !== pending || current !== pending.expected",
+            "outcome !is DeviceCheckAuthorityOutcome.Committed", "publish(pending.next)",
+            "probes.restoreMetricDepth(pending.depth)", "effects.metricCapabilityChanged(supported)"))
         assertFalse(complete.contains("maybeContinuePostLoginDeviceCheck("))
         assertFalse(complete.contains("completePostLoginDeviceCheckPass("))
     }
@@ -104,9 +106,9 @@ class MainActivityStoredMetricDepthRefreshStaticTest {
         val retry = resume.indexOf("maybeStartStoredMetricDepthRefresh()")
 
         assertTrue(supportCheck.contains("availability != ArCoreApk.Availability.SUPPORTED_INSTALLED"))
-        assertTrue(supportCheck.contains("probe.automaticDepthSupported()"))
-        val sdkProbe = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/metric/AndroidRuntimeMetricPreflight.kt").readText()
-        assertTrue(sdkProbe.contains("session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)"))
+        assertTrue(supportCheck.contains("probe.query(receive)"))
+        val sdkProbe = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/metric/MetricSupportService.kt").readText()
+        assertTrue(sdkProbe.contains("isDepthModeSupported(Config.DepthMode.AUTOMATIC)"))
         assertTrue(supportCheck.contains("finishDeviceMetricDepthSupportCheck("))
         assertFalse(supportCheck.contains("requestInstall("))
         assertFalse(supportCheck.contains("startRuntimeMetricPreflightSession("))

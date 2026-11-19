@@ -51,7 +51,9 @@ class MainActivityW20ReviewFixStaticTest {
         MainActivityRefactorSource.composition(source, "primaryDetectorLifecycleController")
         assertTrue(member(detector, "allowLoadRetryIfUnavailable").contains(
             "if (!detector.projection().available && !detector.projection().closing && !loadInFlight) loadAttempted = false"))
-        val load = functionBlock("private fun loadDetectorForCurrentProcess()")
+        assertTrue(member(source, "loadDetectorForCurrentProcess").contains("maybePrepareHistoricalRuntime()"))
+        assertTrue(member(source, "maybePrepareHistoricalRuntime").contains("prepareMainRuntimePair("))
+        val load = member(detector, "loadForCurrentProcess")
         assertTrue(load.contains("if (loadAttempted && (!allowComparison || comparisonAttempted)) return"))
         val block = functionBlock("private fun walkSessionReadinessBlockReason(")
         val camera = block.substringAfter("if (!sources.cameraEnabled()) {")

@@ -212,12 +212,12 @@ class MainActivityDeviceCheckFeatureIsolationStaticTest {
                 "PostLoginDeviceCheckFeature.OBSTACLE_DETECTION !in",
             ),
         )
-        assertTrue(
-            complete.indexOf("savedResults.save(") <
-                complete.indexOf(
-                    "cameraDependentChecksDeferred = deferred",
-                ),
-        )
+        val finish = MainActivityRefactorSource.member(MainActivityRefactorSource.device, "finishPublication")
+        assertTrue(ReportStaticSourceInspector.appearsInOrder(complete, "state = PostLoginDeviceCheckState.SAVING",
+            "savedResults.saveAsync(completedSnapshot, resultBinding, deferred, depth, acceptedAt)",
+            "finishPublication(pending, result, error)"))
+        assertTrue(ReportStaticSourceInspector.appearsInOrder(finish, "result !is DeviceCheckAuthorityOutcome.Committed",
+            "publish(completedSnapshot)", "cameraDependentChecksDeferred = pending.deferred"))
         assertTrue(current.contains("if (facts.cameraChecksDeferred)"))
         assertTrue(current.contains("PostLoginDeviceCheckFeature.OBSTACLE_DETECTION"))
         assertTrue(current.contains("PostLoginDeviceCheckFeature.METRIC_DISTANCE_GUIDANCE"))
@@ -252,9 +252,8 @@ class MainActivityDeviceCheckFeatureIsolationStaticTest {
         assertTrue(terminalStatus.contains("PostLoginDeviceCheckFeature.OBSTACLE_DETECTION"))
         assertTrue(terminalStatus.contains("-> \"제한\""))
         assertTrue(terminalStatus.contains("!facts.detectorLoadAttempted()"))
-        assertTrue(terminalStatus.contains("통과 · 보행 시작 시 모델 재확인"))
-        assertTrue(terminalStatus.contains("facts.detectorAvailable() -> \"통과\""))
-        assertFalse(terminalStatus.contains("검사 대기"))
+        assertTrue(terminalStatus.contains("모델 준비 확인 대기"))
+        assertTrue(terminalStatus.contains("facts.detectorAvailable() -> \"두 모델 준비 확인(내장 이미지)\""))
         assertTrue(items.contains("terminalCameraDetectorStatusText()"))
         assertTrue(terminalDistanceStatus.contains("facts.snapshot.passesFeatureGate"))
         assertTrue(terminalDistanceStatus.contains("facts.cameraChecksDeferred"))
@@ -265,7 +264,7 @@ class MainActivityDeviceCheckFeatureIsolationStaticTest {
         )
         assertTrue(terminalDistanceStatus.contains("제한(거리 제한 모드)"))
         assertTrue(terminalDistanceStatus.contains("PostLoginMetricDepthState.SUPPORTED"))
-        assertTrue(terminalDistanceStatus.contains("\"지원\""))
+        assertTrue(terminalDistanceStatus.contains("\"API 지원 확인\""))
         assertTrue(terminalDistanceStatus.contains("PostLoginMetricDepthState.UNKNOWN"))
         assertTrue(terminalDistanceStatus.contains("확인 불가(AR 서비스·권한 확인)"))
         assertTrue(terminalDistanceStatus.contains("지원 확인 대기"))
@@ -341,7 +340,9 @@ class MainActivityDeviceCheckFeatureIsolationStaticTest {
 
     @Test
     fun restoredLazyDetectorFailureImmediatelyDowngradesOnlyCameraFeatures() {
-        val loader = functionBlock("private fun loadDetectorForCurrentProcess()")
+        assertTrue(MainActivityRefactorSource.member(source, "loadDetectorForCurrentProcess")
+            .contains("maybePrepareHistoricalRuntime()"))
+        val loader = owner("runtime/vision/primary/PrimaryDetectorLifecycleController.kt", "loadForCurrentProcess")
         val readiness = functionBlock("private fun captureWalkSessionReadiness(")
 
         assertTrue(loader.contains("preparation.featureGatePassed()"))
@@ -535,7 +536,8 @@ class MainActivityDeviceCheckFeatureIsolationStaticTest {
 
     private fun functionBlock(signature: String): String {
         if (signature.contains("completePostLoginDeviceCheckPass(")) {
-            assertTrue(MainActivityRefactorSource.device.contains("-> completePass()"))
+            assertTrue(MainActivityRefactorSource.member(MainActivityRefactorSource.device, "evaluate")
+                .contains("completePass(next)"))
             assertTrue(source.contains("PostLoginDeviceCheckController("))
             return MainActivityRefactorSource.member(MainActivityRefactorSource.device, "completePass")
         }

@@ -182,23 +182,19 @@ class RuntimeMetricMainActivityStaticTest {
         val installedGate = continuation.indexOf(
             "availability != ArCoreApk.Availability.SUPPORTED_INSTALLED",
         )
-        val sessionCreation = continuation.indexOf("probe.automaticDepthSupported()")
-        val probeSource = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/metric/AndroidRuntimeMetricPreflight.kt").readText()
-        val probe = MainActivityRefactorSource.member(probeSource, "automaticDepthSupported", occurrence = 0)
-        val creation = probe.indexOf("platform.createSession()")
-        val query = probe.indexOf("automaticDepthSupported(supportSession)")
-        val close = probe.indexOf("platform.closeSession(supportSession)")
-        assertTrue(creation >= 0 && query > creation && close > query)
-        assertTrue(probe.substring(query, close).contains("finally"))
+        val supportRequest = continuation.indexOf("probe.query(receive)")
+        val probeSource = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/metric/MetricSupportService.kt").readText()
+        val probe = MainActivityRefactorSource.member(probeSource, "queryNative")
+        assertTrue(ReportStaticSourceInspector.appearsInOrder(probe, "if (!isWorkerProcess()) return",
+            "session = Session(applicationContext)", "isDepthModeSupported(Config.DepthMode.AUTOMATIC)",
+            "finally", "session?.close()", "callback.transact(MetricSupportProtocol.RESULT"))
         val binding = MainActivityRefactorSource.composition(source, "runtimeMetricPreflight")
-        assertTrue(binding.contains("RuntimeMetricSupportProbe(runtimeCameraPlatform, AndroidRuntimeMetricFrameEvidence::automaticDepthSupported)"))
-        val platform = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/camera/lifecycle/AndroidRuntimeArPlatform.kt").readText()
-        assertTrue(MainActivityRefactorSource.member(platform, "createSession").contains("Session(activity())"))
-        assertTrue(MainActivityRefactorSource.property(source, "runtimeCameraPlatform").contains("AndroidRuntimeArPlatform({ this },"))
+        assertTrue(binding.contains("runtimeMetricSupportProbeDelegate.value"))
+        assertTrue(MainActivityRefactorSource.property(source, "runtimeMetricSupportProbeDelegate")
+            .contains("RemoteMetricSupportProbe(applicationContext,"))
 
         assertTrue(installedGate >= 0)
-        assertTrue(sessionCreation >= 0)
-        assertTrue(installedGate < sessionCreation)
+        assertTrue(supportRequest > installedGate)
         assertTrue(continuation.contains("RuntimeMetricDepthSupport.UNKNOWN"))
         assertTrue(continuation.contains("finishDeviceMetricDepthSupportCheck("))
         assertFalse(continuation.contains("requestInstall("))

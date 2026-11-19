@@ -114,7 +114,7 @@ def main():
         for permission in PERMISSIONS:
             adb("shell", "pm", "grant", PACKAGE, "android.permission." + permission)
         adb("logcat", "-c")
-        instrument("distance-warning-replay", PACKAGE + ".depth.DistanceWarningReplayAndroidTest", 4)
+        instrument("distance-warning-replay", PACKAGE + ".depth.DistanceWarningReplayAndroidTest", 6)
         # Absence of a Korean offline voice is a recorded failure after explicit opt-in.
         instrument("native-speech-continuity", PACKAGE + ".voice.SpeechOutputNativeContinuityDeviceTest", 3,
                    allowSpeechOutputNativeContinuityTest=True)
