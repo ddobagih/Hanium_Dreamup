@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.device.*
+import kr.co.hanium.dreamup.walksafe.runtime.camera.EmulatorCameraFallbackAndroidTest
 import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -149,6 +151,46 @@ class MetricSupportIsolationFaultDeviceTest {
         val result = query(failure)
         assertEquals(MetricSupportFailure.NATIVE_FAILED, (result.exceptionOrNull() as? MetricSupportProbeException)?.reason)
         assertFalse(failure.releasePending())
+    }
+
+    /** Real native query, not a supported/unsupported debug fault and not a depth-frame claim. */
+    @Test(timeout = 150_000L)
+    fun actualNativeSupportQueryRetiresBeforeCameraXCaptureCanReopen() {
+        requireOptIn()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext.applicationContext
+        val (authority, owner) = reserveDiagnosticOwner()
+        val parentPid = Process.myPid()
+        val started = SystemClock.elapsedRealtime()
+        val probe = RemoteMetricSupportProbe(context, ownerRef = { owner }, authority = authority)
+        val done = CountDownLatch(1)
+        val results = java.util.concurrent.CopyOnWriteArrayList<Result<Boolean>>()
+        try {
+            probe.query { results += it; done.countDown() }
+            assertTrue("The actual native support query must return a bounded result", done.await(20, TimeUnit.SECONDS))
+            val result = results.single()
+            val failure = result.exceptionOrNull()
+            if (failure != null) assertTrue(failure is MetricSupportProbeException)
+            probe.actualReleasedFuture().get(10, TimeUnit.SECONDS)
+            awaitAvailable(probe)
+            assertFalse(probe.releasePending())
+            assertEquals(parentPid, Process.myPid())
+            val support = if (result.isFailure) "UNKNOWN" else if (result.getOrThrow()) "SUPPORTED" else "UNSUPPORTED"
+            val reason = (failure as? MetricSupportProbeException)?.reason?.name ?: "NONE"
+            val elapsed = SystemClock.elapsedRealtime() - started
+            instrumentation.sendStatus(0, Bundle().apply {
+                putString("walksafe_metric_native_support",
+                    "support=$support, failure=$reason, released=true, callbacks=${results.size}, elapsedMs=$elapsed")
+            })
+            // No process restart or fake release: reuse the same real camera test on this parent.
+            EmulatorCameraFallbackAndroidTest().nativeEntryAndCameraXCaptureReleaseAndReopen()
+            assertEquals(parentPid, Process.myPid())
+            assertEquals(1, results.size)
+        } finally {
+            probe.cancel()
+            probe.actualReleasedFuture().get(10, TimeUnit.SECONDS)
+            awaitAvailable(probe)
+        }
     }
 
     @Test(timeout = 30_000L)

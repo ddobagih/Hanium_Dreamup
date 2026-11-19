@@ -74,6 +74,20 @@ def main():
             ok = execution.returncode == 0 and complete and len(cases) == expected and passed == expected and failed == skipped == 0
             result = dict(stage=label, expected=expected, passed=passed, failed=failed, skipped=skipped,
                           completed=complete, returncode=execution.returncode, success=ok, cases=cases)
+            if label == "metric-support-worker-and-reopen":
+                match = re.search(r"walksafe_metric_native_support=([^\r\n]+)", output)
+                observation = dict(part.strip().split("=", 1) for part in match[1].split(",")) if match else {}
+                result["metricSupport"] = observation
+                camera = re.search(r"EMULATOR_CAMERA native_entry=true actual_camerax=true opens=2 closes=2 copied_frames=(\d+)", output)
+                result["cameraFramesAfterNativeQuery"] = int(camera[1]) if camera else 0
+                support = observation.get("support")
+                failure = observation.get("failure")
+                outcome_observed = ((support in {"SUPPORTED", "UNSUPPORTED"} and failure == "NONE") or
+                                    (support == "UNKNOWN" and failure not in {None, "NONE"}))
+                result["success"] = (ok and outcome_observed and observation.get("released") == "true" and
+                                     observation.get("callbacks") == "1" and result["cameraFramesAfterNativeQuery"] >= 6)
+                if not result["success"]:
+                    result["diagnosticFailure"] = "Native support, exact release or subsequent CameraX capture evidence missing"
             if label == "arcore-capability-diagnostic":
                 match = re.search(r"walksafe_arcore_depth_capability=([^\r\n]+)", output)
                 observation = dict(part.strip().split("=", 1) for part in match[1].split(",")) if match else {}
@@ -132,6 +146,8 @@ def main():
         instrument("native-model-admission", PACKAGE + ".runtime.vision.remote.VisionNativeAdmissionAndroidTest", 3,
                    visionRemoteFaultTests=True)
         instrument("native-point-tracking", PACKAGE + ".inference.tracking.UnknownMaterialPointNativeDeviceTest", 1)
+        instrument("metric-support-worker-and-reopen", PACKAGE + ".runtime.metric.MetricSupportIsolationFaultDeviceTest", 6,
+                   allowMetricSupportIsolationFaults=True)
         (args.output / "arcore-camera-service.txt").write_text(
             adb("shell", "dumpsys", "media.camera", check=False).stdout)
         instrument("arcore-capability-diagnostic", PACKAGE + ".ArCoreDepthCapabilityDeviceTest", 1)
@@ -155,7 +171,7 @@ def main():
             if image.returncode == 0:
                 (args.output / "final-screen.png").write_bytes(image.stdout)
         finally:
-            report["success"] = len(results) == 12 and all(stage["success"] for stage in results)
+            report["success"] = len(results) == 13 and all(stage["success"] for stage in results)
             (args.output / "summary.json").write_text(json.dumps(report, indent=2))
     if not report["success"]:
         raise SystemExit("Emulator validation has failed or incomplete stages; see summary.json")
