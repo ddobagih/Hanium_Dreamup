@@ -67,7 +67,8 @@ class MainActivityRunningDetectorVerificationFailureStaticTest {
         assertTrue(disable.contains("frame().clearDetectionSnapshot()"))
         val frameOwner = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/frame/FrameSynthesisController.kt").readText()
         assertTrue(MainActivityRefactorSource.member(frameOwner, "clearDetectionSnapshot").contains("latestDetectionSnapshot = DetectionSnapshot.empty()"))
-        assertTrue(disable.contains("detector.nativeLane.execute { platform.close(instance) }"))
+        assertTrue(disable.contains("detector.nativeLane.execute { closeRetiredLoad(instance) }"))
+        assertTrue(MainActivityRefactorSource.member(owner, "closeRetiredLoad").contains("platform.close(instance)"))
         assertTrue(binding.contains("runtimeObstacleDetectionCapabilityOverride = false"))
         assertTrue(binding.contains("runtimeMetricSession.restoreCapability(false)"))
         assertTrue(binding.contains(
