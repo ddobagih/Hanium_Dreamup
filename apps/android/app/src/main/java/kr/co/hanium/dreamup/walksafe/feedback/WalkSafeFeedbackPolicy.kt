@@ -284,7 +284,8 @@ class WalkSafeFeedbackPolicy(
         reconcilePendingDelivery(stableEligible, nowMs)
         // FP-020: the same continuously visible CAUTION is not repeated. It still keeps the scene
         // from counting as safe, but it neither queues nor renews the navigation cooldown.
-        refreshQueuedFeedback(stableEligible.filterNot(::isRepeatedCaution), nowMs)
+        val currentByTrack = stableEligible.filterNot(::isRepeatedCaution).associateBy(FeedbackCandidate::trackId)
+        refreshQueuedFeedback(currentByTrack, nowMs)
         if (eligible.isEmpty()) {
             markSafe()
             return null
@@ -300,12 +301,12 @@ class WalkSafeFeedbackPolicy(
             }
         }
         if (pending != null && replacementCandidate == null) return null
-        val currentTrackIds = stableEligible.mapTo(hashSetOf(), FeedbackCandidate::trackId)
         val available = replacementCandidate?.let { listOf(QueuedFeedback(it, nextQueueSequence, nowMs)) }
             ?: queuedFeedback
         val queued = available.firstOrNull { queued ->
             val candidate = queued.candidate
-            if (candidate.trackId !in currentTrackIds) return@firstOrNull false
+            // A track can stay visible while its previously queued alert is no longer eligible.
+            if (currentByTrack[candidate.trackId]?.deliveryKey != candidate.deliveryKey) return@firstOrNull false
             if (nowMs - queued.lastSeenAtMs > config.pendingQueueTtlMs) return@firstOrNull false
             cooldownAllows(candidate, nowMs, lastTrackEmitAt[candidate.trackId], lastGlobalEmitAt,
                 replacingWorsenedRisk = candidate === replacementCandidate)
@@ -523,8 +524,7 @@ class WalkSafeFeedbackPolicy(
     private fun isEmergencyStop(candidate: FeedbackCandidate, nowMs: Long): Boolean =
         hasEmergencyStopEvidence(candidate) && observationDeadlineMs(candidate) - nowMs > 400L
 
-    private fun refreshQueuedFeedback(candidates: List<FeedbackCandidate>, nowMs: Long) {
-        val currentByTrack = candidates.associateBy(FeedbackCandidate::trackId)
+    private fun refreshQueuedFeedback(currentByTrack: Map<String, FeedbackCandidate>, nowMs: Long) {
         val pendingTrackId = pendingDeliverySnapshots.keys.firstOrNull()?.trackId
         queuedFeedback.removeAll { queued ->
             nowMs - queued.lastSeenAtMs > config.pendingQueueTtlMs ||
@@ -554,7 +554,7 @@ class WalkSafeFeedbackPolicy(
             .thenBy { it.candidate.riskDistanceM?.takeIf { value -> value.isFinite() && value > 0f } ?: Float.MAX_VALUE }
             .thenBy { completedTrackHistory[it.candidate.trackId]?.deliveryOrder ?: Long.MIN_VALUE }
             .thenBy(QueuedFeedback::sequence)
-        candidates.forEach { candidate ->
+        currentByTrack.values.forEach { candidate ->
             if (candidate.trackId == pendingTrackId) return@forEach
             if (queuedFeedback.any { it.candidate.trackId == candidate.trackId }) return@forEach
             val incoming = QueuedFeedback(candidate, nextQueueSequence, nowMs)

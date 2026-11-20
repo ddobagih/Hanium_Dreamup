@@ -95,6 +95,35 @@ class WalkSafeFeedbackFairnessTest {
     }
 
     @Test
+    fun queuedWarningIsNotIssuedAfterTheTrackReturnsToAnAlreadyAnnouncedCaution() {
+        assertSupersededByRepeatedCaution(candidate("a", 3_500L, MessageLevel.WARNING))
+    }
+
+    @Test
+    fun queuedCautionWithObsoleteWordingIsNotIssuedWhenTheOriginalCautionReturns() {
+        val oldPhrase = candidate("a", 3_500L, MessageLevel.CAUTION).copy(message = "다른 위치의 장애물")
+        assertSupersededByRepeatedCaution(oldPhrase)
+    }
+
+    private fun assertSupersededByRepeatedCaution(queued: FeedbackCandidate) {
+        val policy = WalkSafeFeedbackPolicy()
+        val original = candidate("a", 1_000L, MessageLevel.CAUTION)
+        assertEquals("a", deliver(policy, listOf(original), 1_000L))
+
+        val stop = candidate("b", 3_500L, MessageLevel.STOP)
+        assertEquals("b", deliver(policy, listOf(queued, stop), 3_500L))
+
+        // The old A still has a valid timestamp, but its alert no longer matches this frame.
+        val caution = candidate("a", 4_200L, MessageLevel.CAUTION)
+        assertNull(policy.evaluateCandidates(listOf(caution), true, 4_200L))
+        val peer = candidate("c", 4_250L, MessageLevel.WARNING)
+        assertEquals("c", deliver(policy, listOf(caution, peer), 4_250L))
+
+        val escalated = candidate("a", 4_350L, MessageLevel.STOP)
+        assertEquals(escalated.deliveryKey, policy.evaluateCandidates(listOf(escalated), true, 4_350L)?.deliveryKey)
+    }
+
+    @Test
     fun staleUnstableAndLowConfidencePeersNeverGainATurnThroughFairness() {
         val policy = WalkSafeFeedbackPolicy()
         val candidates = listOf(candidate("valid", 1_000L), candidate("stale", 1_000L).copy(stale = true),
