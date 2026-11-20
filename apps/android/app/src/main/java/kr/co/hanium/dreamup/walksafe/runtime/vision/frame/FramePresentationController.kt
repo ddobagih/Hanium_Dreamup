@@ -27,27 +27,87 @@ internal class FramePresentationController<L : Any>(
     @Volatile private var lastRecognitionUiMs = Long.MIN_VALUE
     private var recognitionGeneration: Long? = null
 
-    /** A bounded, optional display consumer. Closing/reopening invalidates queued old UI work. */
+    private val recognitionLock = Any()
+    private var recognitionPreparation: Any? = null
+    private var recognitionDrainActive = false
+    private var pendingRecognition: RecognitionRender<L>? = null
+
+    /** Only immutable display data and existing owner proof; never a native frame or prepare closure. */
+    private data class RecognitionRender<L : Any>(
+        val generation: Long,
+        val frameGeneration: Int,
+        val epoch: WalkRuntimeEpoch,
+        val lease: L,
+        val width: Int,
+        val height: Int,
+        val context: FrameStatusUiContext,
+        val frame: kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame,
+    )
+
+    /** One latest-only slot and one queued/running drain, including producers reentering during render. */
     fun showRecognition(scope: FramePresentationScope<L>,
         prepare: () -> kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame) {
         val generation = context.recognitionDisplayGeneration ?: return
         if (!source.ownsFrame(scope.frameGeneration, scope.walkEpoch) || !source.ownsLease(scope.lease)) return
-        if (recognitionGeneration == generation && scope.elapsedMs >= lastRecognitionUiMs &&
-            scope.elapsedMs - lastRecognitionUiMs < kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.REFRESH_MS) return
-        recognitionGeneration = generation
-        lastRecognitionUiMs = scope.elapsedMs
-        val width = context.surfaceWidth
-        val height = context.surfaceHeight
-        val uiContext = context.captureStatusContext()
-        // A presentation failure must not abort the caller's route/risk publication.
-        val frame = try { prepare() } catch (_: RuntimeException) { return }
-        view.onUi {
-            if (context.recognitionDisplayGeneration == generation &&
-                lastRecognitionUiMs == scope.elapsedMs && source.ownsFrame(scope.frameGeneration, scope.walkEpoch) &&
-                source.ownsLease(scope.lease) && context.surfaceWidth == width && context.surfaceHeight == height &&
-                context.isStatusContextCurrent(uiContext) && synchronized(frameStateLock) { context.geometryVersion() == uiContext.geometryVersion })
-                view.updateRecognition(frame, uiContext)
+        val preparation = synchronized(recognitionLock) {
+            if (recognitionGeneration == generation && scope.elapsedMs >= lastRecognitionUiMs &&
+                scope.elapsedMs - lastRecognitionUiMs < kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.REFRESH_MS) return
+            recognitionGeneration = generation
+            lastRecognitionUiMs = scope.elapsedMs
+            Any().also { recognitionPreparation = it }
         }
+        // Preparation stays synchronous on the producer; the optional consumer cannot abort guidance.
+        val render = try {
+            val width = context.surfaceWidth
+            val height = context.surfaceHeight
+            val uiContext = context.captureStatusContext()
+            RecognitionRender(generation, scope.frameGeneration, scope.walkEpoch, scope.lease,
+                width, height, uiContext, prepare())
+        } catch (_: RuntimeException) { return }
+        val schedule = synchronized(recognitionLock) {
+            // An older slow preparation must not overwrite a newer prepared frame (or reopened owner).
+            if (recognitionPreparation !== preparation) return
+            pendingRecognition = render
+            if (recognitionDrainActive) false else { recognitionDrainActive = true; true }
+        }
+        if (schedule) dispatchRecognition(post = false)
+    }
+
+    private fun dispatchRecognition(post: Boolean) {
+        try {
+            if (post) view.postRecognition { drainRecognition() }
+            else view.onUi { drainRecognition() }
+        } catch (_: RuntimeException) {
+            synchronized(recognitionLock) {
+                pendingRecognition = null
+                recognitionDrainActive = false
+            }
+        }
+    }
+
+    private fun drainRecognition() {
+        val render = synchronized(recognitionLock) {
+            val next = pendingRecognition
+            pendingRecognition = null
+            if (next == null) recognitionDrainActive = false
+            next
+        } ?: return
+        try {
+            if (context.recognitionDisplayGeneration == render.generation &&
+                source.ownsFrame(render.frameGeneration, render.epoch) && source.ownsLease(render.lease) &&
+                context.surfaceWidth == render.width && context.surfaceHeight == render.height &&
+                context.isStatusContextCurrent(render.context) && synchronized(frameStateLock) {
+                    context.geometryVersion() == render.context.geometryVersion
+                }) view.updateRecognition(render.frame, render.context)
+        } catch (_: RuntimeException) {
+            // Discard only this optional render; keep a reentrant/latest replacement.
+        }
+        val again = synchronized(recognitionLock) {
+            if (pendingRecognition == null) { recognitionDrainActive = false; false } else true
+        }
+        // Keep the claim across render AND handoff. Never drain in a loop or redispatch
+        // via onUi: Main's runOnUiThread can execute inline and monopolize the UI.
+        if (again) dispatchRecognition(post = true)
     }
 
     fun resetUiThrottle() = synchronized(frameStateLock) { lastUiUpdateMs = 0L }

@@ -1661,7 +1661,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 merged, visible -> unknownUiPresentation.shouldRender(observation.capture, merged to visible)
         }
         if (rendered.updated) {
-            unknownStatus.setTextIfChanged("FastSAM ${observation.rawCount}개 → 3m 내 후보 ${observation.candidateCount}개 · " +
+            unknownStatus.setTextIfChanged("FastSAM ${observation.rawCount}개 → 5m 내 측정 후보 ${observation.candidateCount}개 · " +
                 "학습 객체와 통합 ${rendered.merged.size}개 · 추가 표시 ${rendered.visibleIndices.size}개\n" + observation.detail)
         }
         unknownUiPresentation.scheduleExpiry(observation.capture,

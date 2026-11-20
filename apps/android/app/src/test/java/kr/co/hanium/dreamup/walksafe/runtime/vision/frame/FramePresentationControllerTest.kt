@@ -306,6 +306,237 @@ class FramePresentationControllerTest {
             assertTrue(f.recognitionFrames.isEmpty())
         }
     }
+    @Test fun freshRecognitionProgressesWithProducer250MsAndUi300Ms() {
+        val f=Fixture();f.recognitionGeneration=1
+        // Deterministic FIFO dispatcher: run due work before the next producer tick.
+        val due=ArrayDeque<Long>();var peak=0
+        for(i in 0..20) {
+            val at=60_000L+i*250L
+            while(due.isNotEmpty() && due.first()<=at) {
+                f.now=due.removeFirst();f.ui.removeFirst()()
+            }
+            f.controller.showRecognition(f.scope(at)){recognitionFrame().copy(capturedAtMs=at)}
+            while(due.size<f.ui.size)due.addLast(at+300L)
+            peak=maxOf(peak,f.ui.size)
+        }
+        assertTrue("Fresh recognition must progress while producer continues",f.recognitionFrames.size>=8)
+        assertTrue("At most one queued recognition drain",peak<=1)
+        f.now=65_300;f.drainUi()
+        assertEquals(65_000L,f.recognitionFrames.last().capturedAtMs)
+        assertTrue(f.recognitionFrames.last().current(f.now))
+    }
+    @Test fun recognitionSlow300MsRenderYieldsToUnrelatedUiWhileProducerTicks250Ms() {
+        val f=Fixture();f.recognitionGeneration=1;f.inlineUi=true
+        var nextProducer=60_250L;var renders=0;var unrelatedAtRender=-1
+        var peakQueued=0
+        // A finite 10-second producer avoids hanging the old unbounded drain.
+        // During each 300ms render, the independent producer advances at 250ms.
+        f.recognitionHook={
+            renders++
+            val finish=f.now+300L
+            while(nextProducer<=finish && nextProducer<=70_000L) {
+                val at=nextProducer;nextProducer+=250L
+                f.controller.showRecognition(f.scope(at)){recognitionFrame().copy(capturedAtMs=at)}
+            }
+            f.now=finish
+            peakQueued=maxOf(peakQueued,f.ui.size)
+        }
+        f.ui.addLast { unrelatedAtRender=renders }
+        f.controller.showRecognition(f.scope()){recognitionFrame()}
+        assertEquals("One UI turn must consume at most one slow render",1,renders)
+        assertEquals("Existing unrelated UI and only one continuation",2,f.ui.size)
+        f.ui.removeFirst()()
+        assertEquals("Unrelated UI must run while the producer is still active",1,unrelatedAtRender)
+        var turns=0
+        while(f.ui.isNotEmpty()) {
+            val before=renders
+            f.ui.removeFirst()()
+            assertTrue("Each posted turn must render at most once",renders-before<=1)
+            assertTrue("Only one latest recognition continuation",f.ui.size<=1)
+            assertTrue("Finite producer must finish",++turns<100)
+        }
+        assertTrue("Sustained recognition must progress",renders>20)
+        assertTrue("No queued work storm during render",peakQueued<=1)
+        assertEquals(70_000L,f.recognitionFrames.last().capturedAtMs)
+        assertTrue(f.recognitionFrames.last().current(f.now))
+    }
+    @Test fun recognitionPrompt50MsControlRendersEveryAdmittedFrame() {
+        val f=Fixture();f.recognitionGeneration=1
+        for(i in 0..12) {
+            val at=60_000L+i*250L
+            f.controller.showRecognition(f.scope(at)){recognitionFrame().copy(capturedAtMs=at)}
+            f.now=at+50;f.drainUi()
+        }
+        assertEquals(13,f.recognitionFrames.size)
+    }
+    @Test fun recognitionBurstKeepsOneQueueEntryAndOnlyLatestFrame() {
+        val f=Fixture();f.recognitionGeneration=1;var prepared=0
+        for(i in 0..999) {
+            val at=60_000L+i*250L
+            f.controller.showRecognition(f.scope(at)){prepared++;recognitionFrame().copy(capturedAtMs=at)}
+            assertEquals(1,f.ui.size)
+        }
+        assertEquals(1000,prepared);f.drainUi()
+        assertEquals(listOf(309_750L),f.recognitionFrames.map{it.capturedAtMs})
+    }
+    @Test fun recognitionReentrantRenderKeepsOneDrainAndTrailingLatestWithoutRecursion() {
+        val f=Fixture();f.recognitionGeneration=1;f.inlineUi=true
+        var depth=0;var peak=0
+        f.recognitionHook={frame ->
+            depth++;peak=maxOf(peak,depth)
+            if(frame.capturedAtMs<85_000L) {
+                val at=frame.capturedAtMs+250
+                f.controller.showRecognition(f.scope(at)){recognitionFrame().copy(capturedAtMs=at)}
+                assertTrue(f.ui.isEmpty())
+            }
+            depth--
+        }
+        f.controller.showRecognition(f.scope()){recognitionFrame()}
+        assertEquals(1,f.recognitionFrames.size);assertEquals(1,f.ui.size)
+        f.drainUi()
+        assertEquals(101,f.recognitionFrames.size);assertEquals(1,peak)
+        assertEquals(1,f.dispatches);assertEquals(85_000L,f.recognitionFrames.last().capturedAtMs)
+    }
+    @Test fun recognitionThreadedProducerDuringRenderUsesSameDrainAndLatestSlot() {
+        val f=Fixture();f.recognitionGeneration=1
+        val failure=java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        f.recognitionHook={frame -> if(frame.capturedAtMs==60_000L) {
+            val worker=Thread {
+                try {
+                    for(i in 1..100) {
+                        val at=60_000L+i*250
+                        f.controller.showRecognition(f.scope(at)){recognitionFrame().copy(capturedAtMs=at)}
+                        assertTrue("No second drain during active render",f.ui.isEmpty())
+                    }
+                } catch(t:Throwable){failure.set(t)}
+            }
+            worker.start();worker.join(5_000);assertFalse("Producer must not block on render",worker.isAlive)
+        } }
+        f.controller.showRecognition(f.scope()){recognitionFrame()};f.drainUi()
+        failure.get()?.let{throw AssertionError(it)}
+        assertEquals(listOf(60_000L,85_000L),f.recognitionFrames.map{it.capturedAtMs})
+        assertEquals(1,f.dispatches)
+        f.controller.showRecognition(f.scope(85_250)){recognitionFrame().copy(capturedAtMs=85_250)}
+        assertEquals(1,f.ui.size);f.drainUi();assertEquals(85_250L,f.recognitionFrames.last().capturedAtMs)
+    }
+    @Test fun recognitionSlowPreparationCannotReplaceNewerOrReopenedFrame() {
+        for(reopen in listOf(false,true)) {
+            val f=Fixture();f.recognitionGeneration=1
+            f.controller.showRecognition(f.scope()) {
+                if(reopen)f.recognitionGeneration=2
+                f.controller.showRecognition(f.scope(60_250)){recognitionFrame().copy(capturedAtMs=60_250)}
+                recognitionFrame()
+            }
+            assertEquals(1,f.ui.size);f.drainUi()
+            assertEquals(listOf(60_250L),f.recognitionFrames.map{it.capturedAtMs})
+        }
+    }
+    @Test fun recognitionLatestSlotStillRejectsAllRetiredProofs() {
+        val mutations:List<(Fixture)->Unit> = listOf(
+            {it.recognitionGeneration=null},{it.recognitionGeneration=2},{it.actor="retired"},
+            {it.account++},{it.page=Page.HOME},{it.visible=false},{it.surfaceWidth++},
+            {it.surfaceHeight++},{it.geometry++},{it.leaseCurrent=false},{it.frameCurrent=false},
+            {it.expectedFrameGeneration++},{it.expectedEpoch=WalkRuntimeEpoch("other",8L)},
+        )
+        for(mutate in mutations) {
+            val f=Fixture();f.recognitionGeneration=1
+            f.controller.showRecognition(f.scope()){recognitionFrame()}
+            f.controller.showRecognition(f.scope(60_250)){recognitionFrame().copy(capturedAtMs=60_250)}
+            assertEquals(1,f.ui.size);mutate(f);f.drainUi()
+            assertTrue(f.recognitionFrames.isEmpty())
+        }
+    }
+    @Test fun recognitionCloseReopenReplacesOldPendingAndNeverPublishesOldOwner() {
+        val f=Fixture();f.recognitionGeneration=1
+        f.controller.showRecognition(f.scope()){recognitionFrame()}
+        f.recognitionGeneration=null;var forbidden=0
+        f.controller.showRecognition(f.scope(60_001)){forbidden++;recognitionFrame()}
+        f.recognitionGeneration=2
+        f.controller.showRecognition(f.scope(60_002)){recognitionFrame().copy(capturedAtMs=60_002)}
+        assertEquals(0,forbidden);assertEquals(1,f.ui.size);f.drainUi()
+        assertEquals(listOf(60_002L),f.recognitionFrames.map{it.capturedAtMs})
+    }
+    @Test fun recognitionRenderFailureClearsDrainAndDoesNotLoseReentrantLatest() {
+        val f=Fixture();f.recognitionGeneration=1
+        f.recognitionHook={frame -> if(frame.capturedAtMs==60_000L) {
+            f.controller.showRecognition(f.scope(60_250)){recognitionFrame().copy(capturedAtMs=60_250)}
+            throw IllegalStateException("optional view failure")
+        } }
+        f.controller.showRecognition(f.scope()){recognitionFrame()};f.drainUi()
+        assertEquals(60_250L,f.recognitionFrames.last().capturedAtMs);assertTrue(f.ui.isEmpty())
+        f.recognitionHook={throw IllegalArgumentException("view failure without successor")}
+        f.controller.showRecognition(f.scope(60_500)){recognitionFrame()};f.drainUi()
+        f.recognitionHook={}
+        f.controller.showRecognition(f.scope(60_750)){recognitionFrame().copy(capturedAtMs=60_750)}
+        assertEquals(1,f.ui.size);f.drainUi();assertEquals(60_750L,f.recognitionFrames.last().capturedAtMs)
+    }
+    @Test fun recognitionDispatchFailureIsIsolatedAndRecovers() {
+        val f=Fixture();f.recognitionGeneration=1;f.dispatchFailure=true
+        f.controller.showRecognition(f.scope()){recognitionFrame()};assertTrue(f.ui.isEmpty())
+        f.dispatchFailure=false
+        f.controller.showRecognition(f.scope(60_250)){recognitionFrame().copy(capturedAtMs=60_250)}
+        assertEquals(1,f.ui.size);f.drainUi();assertEquals(60_250L,f.recognitionFrames.single().capturedAtMs)
+    }
+    @Test fun recognitionContinuationQueueFailureRecoversOnNextProducer() {
+        val f=Fixture();f.recognitionGeneration=1;f.inlineUi=true
+        f.recognitionHook={frame -> if(frame.capturedAtMs==60_000L) {
+            f.controller.showRecognition(f.scope(60_250)){recognitionFrame().copy(capturedAtMs=60_250)}
+            f.dispatchFailure=true
+        } }
+        f.controller.showRecognition(f.scope()){recognitionFrame()}
+        assertEquals(1,f.recognitionFrames.size);assertTrue(f.ui.isEmpty())
+        f.dispatchFailure=false;f.recognitionHook={}
+        f.controller.showRecognition(f.scope(60_500)){recognitionFrame().copy(capturedAtMs=60_500)}
+        assertEquals(60_500L,f.recognitionFrames.last().capturedAtMs)
+    }
+    @Test fun recognitionContinuationRechecksRetirementAndReopenBetweenUiTurns() {
+        for(reopen in listOf(false,true)) {
+            val f=Fixture();f.recognitionGeneration=1;f.inlineUi=true
+            f.recognitionHook={frame -> if(frame.capturedAtMs==60_000L) {
+                f.controller.showRecognition(f.scope(60_250)){recognitionFrame().copy(capturedAtMs=60_250)}
+            } }
+            f.controller.showRecognition(f.scope()){recognitionFrame()}
+            assertEquals(1,f.recognitionFrames.size);assertEquals(1,f.ui.size)
+            f.recognitionGeneration=if(reopen)2 else null
+            if(reopen)f.controller.showRecognition(f.scope(60_251)){recognitionFrame().copy(capturedAtMs=60_251)}
+            assertEquals(1,f.ui.size);f.drainUi()
+            assertEquals(if(reopen)listOf(60_000L,60_251L) else listOf(60_000L),f.recognitionFrames.map{it.capturedAtMs})
+        }
+    }
+    @Test fun recognitionHandoffKeepsOriginalCaptureAndDisplayFreshnessDeadlines() {
+        val f=Fixture();f.recognitionGeneration=1
+        val display=kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
+        val item=kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Item("probe",0.9f,null,60_000,61_200,1.0f,60_500)
+        val frame=kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame(60_000,1,listOf(item),"")
+        f.controller.showRecognition(f.scope()){frame};f.now=61_201;f.drainUi()
+        assertSame(frame,f.recognitionFrames.single());assertEquals(60_000L,frame.capturedAtMs)
+        assertTrue(frame.current(61_200));assertFalse(frame.current(61_201));assertFalse(frame.current(59_999))
+        assertEquals(1,frame.visibleItems(61_200).size);assertTrue(frame.visibleItems(61_201).isEmpty())
+        assertTrue(item.label(60_500).contains("1.00m"));assertFalse(item.label(60_501).contains("1.00m"))
+        assertTrue(display.status(frame,61_201,true,true).contains("이전 결과 숨김"))
+        assertTrue(display.status(frame,60_300,false,true).contains("이전 결과 숨김"))
+        assertTrue(display.status(frame,60_300,true,false).contains("실행 중인 보행 인식 없음"))
+    }
+    @Test fun recognitionQueuedStateNeverRetainsNativePreparationClosure() {
+        val f=Fixture();f.recognitionGeneration=1
+        val native=TimestampFrame()
+        val prepare:()->kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame={
+            native.timestamp;recognitionFrame()
+        }
+        f.controller.showRecognition(f.scope(),prepare);assertEquals(1,native.timestampReads)
+        val seen=java.util.IdentityHashMap<Any,Boolean>()
+        fun inspect(value:Any?) {
+            if(value==null || seen.put(value,true)!=null)return
+            assertNotSame(prepare,value);assertNotSame(native,value)
+            val name=value.javaClass.name
+            if(!name.startsWith("kr.co.hanium.dreamup.walksafe.runtime.vision.frame.FramePresentationController"))return
+            for(field in value.javaClass.declaredFields) {
+                if(java.lang.reflect.Modifier.isStatic(field.modifiers))continue
+                field.isAccessible=true;inspect(field.get(value))
+            }
+        }
+        inspect(f.ui.first());native.forbidTimestamp=true;f.drainUi();assertEquals(1,native.timestampReads)
+    }
     private fun recognitionFrame() = kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame(60_000,0,emptyList(),"")
 
     private class TimestampFrame:Frame() {
@@ -322,6 +553,9 @@ class FramePresentationControllerTest {
     private class Fixture {
         val lock=Any();val epoch=WalkRuntimeEpoch("walk",7L);val lease=Lease()
         var recognitionGeneration:Long?=null
+        var expectedFrameGeneration=1;var expectedEpoch=epoch
+        var inlineUi=false;var dispatchFailure=false;var dispatches=0
+        var recognitionHook:(kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame)->Unit={}
         val recognitionFrames=mutableListOf<kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame>()
         var frameCurrent=true;var leaseCurrent=true;var visual=true;var metric=true;var visible=true
         var expectedVisualTimestampNs=10_000_000_000L
@@ -334,7 +568,7 @@ class FramePresentationControllerTest {
         val overlayTasks=mutableListOf<Task>();val cameraTasks=mutableListOf<Task>();val statusTasks=mutableListOf<Task>()
         val mapped=mutableListOf<Mapped>()
         private val source=object:FramePresentationSource<Lease> {
-            override fun ownsFrame(frameGeneration:Int,epoch:WalkRuntimeEpoch)=frameCurrent.also{events+="frame_current"}
+            override fun ownsFrame(frameGeneration:Int,epoch:WalkRuntimeEpoch)=(frameCurrent&&frameGeneration==expectedFrameGeneration&&epoch==expectedEpoch).also{events+="frame_current"}
             override fun ownsLease(lease:Lease)= (leaseCurrent&&lease===this@Fixture.lease).also{events+="lease_current"}
             override fun metricAllowsWork(arGeneration:Long)=metric.also{assertEquals(8L,arGeneration);events+="metric_gate"}
             override fun visualDepthAllowsWork(lease:Lease,frameTimestampNs:Long,tracking:Boolean)=visual.also{
@@ -351,7 +585,7 @@ class FramePresentationControllerTest {
             override fun geometryVersion()=geometry.also{assertTrue(Thread.holdsLock(lock));events+="geometry"}
         }
         private val view=object:FramePresentationView {
-            override fun updateRecognition(frame:kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame, context:FrameStatusUiContext){recognitionFrames+=frame}
+            override fun updateRecognition(frame:kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame, context:FrameStatusUiContext){recognitionHook(frame);recognitionFrames+=frame}
             override val overlayWidth get()=this@Fixture.overlayWidth.also{events+="overlay_width"}
             override val overlayHeight get()=this@Fixture.overlayHeight.also{events+="overlay_height"}
             override var cameraStatus:String get()=cameraText;set(value){cameraText=value;events+="camera_write"}
@@ -361,7 +595,8 @@ class FramePresentationControllerTest {
             override fun updateStatus(status:String,detail:String){statusWrites++;owner=Any();statusText=status;this@Fixture.detail=detail;description="WalkSafe 상태. $status. $detail";if(visible)cameraText="$status\n$detail";events+="status_write"}
             override fun clearOverlay(){clears++}
             override fun updateMapped(boxes:List<FrameMappedDebugBox>,sourceFrameId:Long,sourceCapturedAt:Long){mapped+=Mapped(sourceFrameId,sourceCapturedAt)}
-            override fun onUi(action:()->Unit){ui.addLast(action)}
+            override fun onUi(action:()->Unit){dispatches++;if(dispatchFailure)throw IllegalStateException("dispatcher rejected");if(inlineUi)action() else ui.addLast(action)}
+            override fun postRecognition(action:()->Unit){if(dispatchFailure)throw IllegalStateException("dispatcher rejected");ui.addLast(action)}
             override fun postOverlay(delayMs:Long,action:()->Unit){overlayTasks+=Task(delayMs,action)}
             override fun postCameraStatus(delayMs:Long,action:()->Unit){cameraTasks+=Task(delayMs,action)}
             override fun postStatus(delayMs:Long,action:()->Unit){statusTasks+=Task(delayMs,action)}

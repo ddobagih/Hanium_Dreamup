@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.unknown
 
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.*
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentLinkedDeque
@@ -19,6 +20,75 @@ import org.junit.Test
 
 /** Real lease/tracker/depth consumer. Controlled measured flow does not claim Android/native LK. */
 class UnknownCaptureCoordinatorTest {
+
+    @Test fun samLeaseAndTrackingShortCircuitAtOriginalDecisionAndInactiveGenerationCannotCount() {
+        for (tracking in listOf(false, true)) {
+            val f = Fixture(nativeEnabled = true, allowSubmission = true)
+            val service = f.startService()
+            try {
+                f.tracking = tracking; f.sourceCurrent = false
+                f.queueCapture(service, 0L)
+                assertEquals(0L, service.stats().admitted)
+                val reason = if (tracking) RecognitionStageReason.SAM_VISUAL_LEASE else RecognitionStageReason.SAM_TRACKING
+                assertEquals(1L, f.diagnostics.count(4L, reason))
+                assertEquals(if (tracking) 1 else 0, f.depthOrder.count { it == "source" })
+                f.diagnostics.retire()
+                val before = f.diagnostics.snapshot()
+                f.queueCapture(service, 25L)
+                assertEquals(before, f.diagnostics.snapshot())
+            } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+        }
+    }
+    @Test fun samQueueFailureHasTypedReasonAndReleasesCopyReservation() {
+        val f = Fixture(nativeEnabled = true, rejectFrames = true)
+        val service = f.startService()
+        try {
+            f.queueCapture(service, 0L)
+            assertEquals(1L, f.diagnostics.count(4L, RecognitionStageReason.SAM_QUEUE_FAILURE))
+            assertFalse(f.coordinator.frameCopyInFlight)
+            assertEquals(0L, service.stats().admitted)
+        } finally { f.rejectFrames = false; f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+    }
+
+    @Test fun diagnosticsDistinguishNoServicePrimaryBusyQualityAndRealCompletion() {
+        val idle = Fixture()
+        assertFalse(idle.coordinator.unknownFrameCaptureIsDue(idle.nowMs))
+        assertEquals(1L, idle.diagnostics.count(4L, RecognitionStageReason.SAM_NO_SERVICE))
+        idle.primaryBusy = true
+        assertFalse(idle.coordinator.unknownFrameCaptureIsDue(idle.nowMs))
+        assertEquals(1L, idle.diagnostics.count(4L, RecognitionStageReason.SAM_PRIMARY_BUSY))
+        for (quality in listOf(false, true)) {
+            val f = Fixture(nativeEnabled = true, allowSubmission = quality)
+            val service = f.startService()
+            try {
+                f.queueCapture(service, 0L)
+                if (!quality) {
+                    assertEquals(1L, f.diagnostics.count(4L, RecognitionStageReason.SAM_QUALITY))
+                    assertEquals(0L, service.stats().admitted)
+                } else {
+                    val result = f.awaitResult()
+                    f.coordinator.consumeUnknownObjectResult(result)
+                    assertEquals(1L, f.diagnostics.count(4L, RecognitionStageReason.SAM_SUBMIT_ATTEMPT))
+                    assertEquals(1L, f.diagnostics.count(4L, RecognitionStageReason.SAM_ACCEPTED))
+                    assertEquals(1L, f.diagnostics.count(4L, RecognitionStageReason.SAM_COMPLETED))
+                    f.coordinator.consumeUnknownObjectResult(result)
+                    assertEquals(1L, f.diagnostics.count(4L, RecognitionStageReason.SAM_COMPLETION_DUPLICATE))
+                }
+            } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+        }
+    }
+    @Test fun throwingDiagnosticsCannotChangeSamAdmissionOrCompletion() {
+        val f = Fixture(nativeEnabled = true, allowSubmission = true, throwingDiagnostics = true)
+        val service = f.startService()
+        try {
+            f.queueCapture(service, 0L)
+            val result = f.awaitResult()
+            f.coordinator.consumeUnknownObjectResult(result)
+            assertEquals(1, f.loadCompletions.size)
+            assertTrue(f.leaseOf(result).isClosed)
+        } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+    }
+
     @Test fun actualServiceResultCompletesItsOriginalCaptureOnceWithoutDuplicateLoadObservation() {
         val f = Fixture(nativeEnabled = true, allowSubmission = true)
         val service = f.startService()
@@ -213,7 +283,10 @@ class UnknownCaptureCoordinatorTest {
 
     private class Fixture(private val nativeEnabled: Boolean = false, queueFrames: Boolean = false,
         private val allowSubmission: Boolean = false,
+        val throwingDiagnostics: Boolean = false, var rejectFrames: Boolean = false,
     ) : UnknownCaptureClock {
+        val diagnostics = RecognitionStageCounters(4L)
+        var primaryBusy = false
         var nowMs = 100_100L
         var authorityReads = 0
         var factoryReads = 0
@@ -227,7 +300,7 @@ class UnknownCaptureCoordinatorTest {
         val tasks = mutableListOf<Runnable>()
         private val results = ConcurrentLinkedDeque<FastSamResult<UnknownRuntimeAttachment>>()
         val loadCompletions = mutableListOf<RuntimeLoadCompletion>()
-        private val frameExecutor = Executor { if (queueFrames) tasks += it else it.run() }
+        private val frameExecutor = Executor { if (rejectFrames) throw java.util.concurrent.RejectedExecutionException("private sentinel"); if (queueFrames) tasks += it else it.run() }
         private val native = UnknownRuntimeServiceTestFactory()
         private val serviceCallbacks = ConcurrentLinkedDeque<() -> Unit>()
         val depthOrder = mutableListOf<String>()
@@ -288,7 +361,7 @@ class UnknownCaptureCoordinatorTest {
                 override fun cancelFeedbackForTrackPrefix(prefix: String) {}
                 override fun retireTerminalFeedbackForTrackPrefix(prefix: String) {}
                 override fun observeLoad(nowMs: Long, normal: Boolean, completion: RuntimeLoadCompletion) { loadCompletions += completion }
-            }, services) { false }
+            }, services, if (throwingDiagnostics) RecognitionStageDiagnostics { _, _ -> error("private sentinel") } else diagnostics) { primaryBusy }
         fun startService(): FastSamRuntimeService<UnknownRuntimeAttachment> {
             services.startForWalk(UnknownWalkingSource(Any(), Any(), "runtime", 1L, WalkRuntimeEpoch("walk", 1L)) { true }, { TwoModelRuntimeConfig("test", null, TwoModelRuntimeConfig.UNIFIED_MODEL_KEY,
                 null, null, null, null) }, { RuntimeCandidate(RuntimeBackend.CPU, 1) })

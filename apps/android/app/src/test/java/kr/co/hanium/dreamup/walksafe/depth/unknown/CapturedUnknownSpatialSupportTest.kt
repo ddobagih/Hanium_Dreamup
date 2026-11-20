@@ -54,7 +54,7 @@ class CapturedUnknownSpatialSupportTest {
         assertNull(unsupported.measuredSurfaceRangeM)
     }
 
-    @Test fun offAxisAxialDepthBelowThreeMetersCannotAdmitRadiallyDistantSurface() {
+    @Test fun offAxisAxialDepthBelowThreeMetersDisplaysWithoutRadiallyDistantWarning() {
         val fixture = UnknownProducerFixture(80, 60)
         val mask = fixture.rectangle(53, 15, 64, 45)
         val far = (0..5).map { fixture.process(it * 200L, 2_950, mask = mask) }.last()
@@ -65,7 +65,7 @@ class CapturedUnknownSpatialSupportTest {
         val expectedMinimum = sqrt(2.95f * 2.95f + ((54.5f - 40f) * 2.95f / 64f).let { it * it })
         assertTrue(expectedMinimum > 3f)
         assertTrue(requireNotNull(observation.spatialEvidence?.nearestReliableRangeM) > 3f)
-        assertFalse(observation.walkingSelection!!.show)
+        assertTrue(observation.walkingSelection!!.show)
         assertFalse(observation.walkingSelection!!.warningCandidate)
         assertFalse(far.result.objects.single().walkingObstacleCandidate)
         assertNull(far.result.objects.single().userFacing.message)
@@ -77,8 +77,8 @@ class CapturedUnknownSpatialSupportTest {
         assertTrue(near.result.objects.single().walkingObstacleCandidate)
     }
 
-    @Test fun physicalThreeMeterBoundaryIsInclusiveAndThreePointZeroZeroOneIsExcluded() {
-        for ((mm, expectedShow) in listOf(3_000 to true, 3_001 to false)) {
+    @Test fun physicalFiveMeterDisplayBoundaryIsInclusiveAndFivePointZeroZeroOneIsExcluded() {
+        for ((mm, expectedShow) in listOf(3_000 to true, 3_001 to true, 5_000 to true, 5_001 to false)) {
             val fixture = UnknownProducerFixture()
             val frame = (0..5).map { index ->
                 val at = index * 200L
@@ -251,7 +251,10 @@ class CapturedUnknownSpatialSupportTest {
                     values = values, fullOnly = fullOnly).result
                 assertTrue("$name fullOnly=$fullOnly", result.observations.single().depth.nearerLayers.isEmpty())
                 assertTrue(result.proximityObjects.isEmpty())
-                assertFalse(result.observations.single().walkingSelection!!.show)
+                if (result.observations.single().walkingSelection!!.show) {
+                    assertTrue(requireNotNull(result.observations.single().spatialEvidence?.nearestReliableRangeM) in 3f..5f)
+                }
+                assertFalse(result.observations.single().walkingSelection!!.warningCandidate)
                 assertTrue(result.objects.all { !it.walkingObstacleCandidate && it.userFacing.message == null })
             }
         }
@@ -273,7 +276,8 @@ class CapturedUnknownSpatialSupportTest {
             }.last().result
             assertTrue("fullOnly=$fullOnly", result.observations.single().depth.nearerLayers.isEmpty())
             assertTrue(result.proximityObjects.isEmpty())
-            assertFalse(result.observations.single().walkingSelection!!.show)
+            assertTrue(result.observations.single().walkingSelection!!.show)
+            assertFalse(result.observations.single().walkingSelection!!.warningCandidate)
             assertTrue(result.objects.all { !it.walkingObstacleCandidate && it.userFacing.message == null })
         }
     }

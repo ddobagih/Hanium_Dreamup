@@ -75,9 +75,10 @@ class FrameMotionEvidenceComposerTest {
         f.positioning.synchronizeWalkingCalibrationScope("other",null);f.queued.single().invoke();assertTrue(f.messages.isEmpty())
         val g=Fixture();g.owner.refreshWalkingCalibrationDiagnostics();g.guidancePage=false;g.queued.single().invoke();assertTrue(g.messages.isEmpty())
     }
-    @Test fun mainThreadRefreshDoesNotCreateQueuedTask() {
+    @Test fun mainThreadRefreshAlsoCreatesOneDelayedTask() {
         val f=Fixture();f.mainThread=true;f.owner.refreshWalkingCalibrationDiagnostics()
-        assertTrue(f.queued.isEmpty());assertEquals(1,f.messages.size)
+        assertEquals(1,f.queued.size);assertTrue(f.messages.isEmpty());assertEquals(listOf(250L),f.delays)
+        f.queued.removeAt(0).invoke();assertEquals(1,f.messages.size)
     }
     @Test fun guidanceMessageIncludesReadOnlyMotionFactsWithoutCollectingNewEvidence() {
         val f = Fixture()
@@ -100,8 +101,84 @@ class FrameMotionEvidenceComposerTest {
         assertFalse(f.events.contains("step"))
         assertFalse(f.events.contains("permission"))
     }
+    @Test fun sensorBurstOnMainDefersExpensivePresentationAndQueuesOnlyOneRefresh() {
+        val f = Fixture(); f.mainThread = true
+        repeat(1_000) { f.owner.refreshWalkingCalibrationDiagnostics() }
+        println("main burst: requests=1000 presentations=${f.messages.size} queued=${f.queued.size}")
+        assertEquals("sensor callbacks must not synchronously query/render guidance", 0, f.messages.size)
+        assertEquals("one trailing UI refresh, not one per sensor callback", 1, f.queued.size)
+        f.queued.removeAt(0).invoke()
+        assertEquals(1, f.messages.size)
+    }
+    @Test fun offMainBurstKeepsOneQueuedRefreshAndPublishesAfterLatestRequest() {
+        val f = Fixture()
+        repeat(1_000) { f.owner.refreshWalkingCalibrationDiagnostics() }
+        println("off-main burst: requests=1000 presentations=${f.messages.size} queued=${f.queued.size}")
+        assertEquals("one pending refresh independent of sensor rate", 1, f.queued.size)
+        f.queued.removeAt(0).invoke()
+        assertEquals(1, f.messages.size)
+    }
+    @Test fun deliveryReadsLatestProfileInsteadOfDroppingOrReplayingSensorSnapshot() {
+        val f = Fixture()
+        f.owner.refreshWalkingCalibrationDiagnostics()
+        assertTrue(f.positioning.coordinator.restoreProfile(PersistedPedestrianMotionProfile(.80, 1.4, .12, 5)))
+        val expected = f.owner.walkingCalibrationStatusMessage()
+        f.queued.removeAt(0).invoke()
+        assertEquals(listOf(expected), f.messages)
+    }
+    @Test fun latestRequestReplacesRetiredGatewayWithoutAddingQueuedWork() {
+        val f = Fixture()
+        f.owner.refreshWalkingCalibrationDiagnostics()
+        f.gateway = GatewaySessionProcessSnapshot(null,null,1,false,null,false)
+        f.owner.refreshWalkingCalibrationDiagnostics()
+        assertEquals(1, f.queued.size)
+        f.queued.removeAt(0).invoke()
+        assertEquals(1, f.messages.size)
+    }
+    @Test fun withdrawnPublicationOrBackgroundDropsPendingPresentation() {
+        val f = Fixture(); f.owner.refreshWalkingCalibrationDiagnostics(); f.published = false
+        f.queued.removeAt(0).invoke(); assertTrue(f.messages.isEmpty()); assertFalse(f.events.contains("clock"))
+        val g = Fixture(); g.owner.refreshWalkingCalibrationDiagnostics(); g.foreground = false
+        g.queued.removeAt(0).invoke(); assertTrue(g.messages.isEmpty()); assertFalse(g.events.contains("clock"))
+        g.foreground = true; g.owner.refreshWalkingCalibrationDiagnostics()
+        assertEquals(1, g.queued.size); g.queued.removeAt(0).invoke(); assertEquals(1, g.messages.size)
+    }
+    @Test fun continuousSensorRequestsHaveBoundedCadenceAndDoNotRenewMotionEvidence() {
+        val f = Fixture()
+        val before = f.positioning.coordinator.peekUserMotion(500)
+        var maxQueued = 0
+        repeat(5_000) {
+            f.owner.refreshWalkingCalibrationDiagnostics()
+            maxQueued = maxOf(maxQueued, f.queued.size)
+            f.advanceBy(2L)
+        }
+        assertEquals(1, maxQueued)
+        assertEquals(40, f.messages.size)
+        assertTrue(f.queued.isEmpty())
+        assertTrue(f.delays.all { it == 250L })
+        assertEquals(before, f.positioning.coordinator.peekUserMotion(500))
+        println("sustained: requests=5000 virtual_ms=10000 presentations=${f.messages.size} max_queued=$maxQueued")
+    }
+    @Test fun refreshRequestedDuringRenderingIsDeferredToOneLaterDelivery() {
+        val f = Fixture()
+        f.afterPresentation = { f.afterPresentation = null; repeat(1_000) { f.owner.refreshWalkingCalibrationDiagnostics() } }
+        f.owner.refreshWalkingCalibrationDiagnostics(); f.advanceBy(250L)
+        assertEquals(1, f.messages.size); assertEquals(1, f.queued.size)
+        f.afterPresentation = null; f.advanceBy(249L); assertEquals(1, f.messages.size)
+        f.advanceBy(1L); assertEquals(2, f.messages.size); assertTrue(f.queued.isEmpty())
+    }
     private class Fixture {
         val events=mutableListOf<String>();val queued=mutableListOf<()->Unit>();val messages=mutableListOf<String>()
+        val delays=mutableListOf<Long>();val dueTimes=mutableListOf<Long>()
+        var nowMs=0L;var foreground=true;var afterPresentation:(()->Unit)?=null
+        fun advanceBy(deltaMs:Long) {
+            val target=nowMs+deltaMs
+            while (dueTimes.isNotEmpty() && dueTimes.first() <= target) {
+                nowMs=dueTimes.removeAt(0)
+                queued.removeAt(0).invoke()
+            }
+            nowMs=target
+        }
         var published=true;var guidancePage=true;var mainThread=false;var location:TrustedLocation?=null
         var lifecycle:WalkSessionSnapshot?=null
         var gateway=GatewaySessionProcessSnapshot(null,null,0,false,null,false)
@@ -122,10 +199,9 @@ class FrameMotionEvidenceComposerTest {
             override fun synchronizeCalibrationScope():WalkingCalibrationScope{events+="scope";return positioning.synchronizeWalkingCalibrationScope(null,null)}
         },object:WalkingCalibrationDisplay{
             override fun guidanceStatusPublished():Boolean{events+="published";return published}
-            override fun guidancePageCurrent():Boolean{events+="page";return guidancePage}
-            override fun updateCurrentGuidance(message:String){events+="presentation";messages+=message}
-            override fun onMainThread()=mainThread
-            override fun onUiThread(action:()->Unit){queued+=action}
+            override fun guidancePageCurrent():Boolean{events+="page";return guidancePage && foreground}
+            override fun updateCurrentGuidance(message:String){events+="presentation";messages+=message;afterPresentation?.invoke()}
+            override fun scheduleRefresh(delayMs:Long,action:()->Unit){delays+=delayMs;dueTimes+=nowMs+delayMs;queued+=action}
         },PositioningDiagnosticsPresenter())
     }
     private class FakeFrame(private val events:MutableList<String>):Frame(){

@@ -15,6 +15,7 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.FrameRecognitionInput
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.FrameRouteEvidencePeer
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.FrameSynthesisController
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.*
 
 internal interface PrimaryArSubmissionAuthority {
     fun obstacleFeatureEnabled(): Boolean
@@ -32,6 +33,7 @@ internal class AndroidPrimaryArSubmissionBridge<L>(
     private val route: FrameRouteEvidencePeer,
     private val worker: () -> PrimaryArDetectorWorker<L>,
     private val authority: PrimaryArSubmissionAuthority,
+    private val diagnostics: RecognitionStageDiagnostics = RecognitionStageDiagnostics.NONE,
 ) {
     /**
      * Runs inference off the GL thread. Published snapshots retain both capture and completion
@@ -50,9 +52,10 @@ internal class AndroidPrimaryArSubmissionBridge<L>(
         expectedArSessionGeneration: Long,
         visualFrameKey: VisualFrameKey? = null,
     ) {
-        if (!authority.obstacleFeatureEnabled()) return
-        val input = recognitionInput ?: return
-        if (!FrameRecognitionAdmission.matchesDepth(input.cameraTimestampNs, frame.timestamp, capturedDepthSnapshot)) return
+        fun note(reason: RecognitionStageReason) = diagnostics.note(frameGeneration.toLong(), reason)
+        if (!authority.obstacleFeatureEnabled()) { note(RecognitionStageReason.PRIMARY_FEATURE); return }
+        val input = recognitionInput ?: run { note(RecognitionStageReason.PRIMARY_INPUT); return }
+        if (!FrameRecognitionAdmission.matchesDepth(input.cameraTimestampNs, frame.timestamp, capturedDepthSnapshot)) { note(RecognitionStageReason.CAPTURE_MISMATCH); return }
         val captureAdmission = scheduling().admit(
             frameId = { frame.timestamp }, frameGeneration = frameGeneration,
             arGeneration = expectedArSessionGeneration, nowMs = elapsedRealtimeMs,
@@ -69,7 +72,7 @@ internal class AndroidPrimaryArSubmissionBridge<L>(
                 arGeneration = expectedArSessionGeneration, expectedGeometry = input.geometryVersion,
                 currentFrame = { authority.ownsFrame(frameGeneration, expectedWalkEpoch) },
                 currentGeometry = { synthesis().geometryVersion },
-            ) ?: return
+            ) ?: run { note(RecognitionStageReason.PRIMARY_GEOMETRY); return }
             val generation = frameGeneration
             val imageWidth = input.cameraFrame.width
             val imageHeight = input.cameraFrame.height
@@ -103,9 +106,9 @@ internal class AndroidPrimaryArSubmissionBridge<L>(
             val visualSourceLease = synchronized(frameStateLock) {
                 if (!authority.ownsFrame(generation, expectedWalkEpoch) ||
                     requestGeometryVersion != synthesis().geometryVersion
-                ) return
+                ) { note(RecognitionStageReason.PRIMARY_SOURCE); return }
                 frameEvidence.visualFrameKey?.let { key ->
-                    synthesis().reservePendingSourceFrame(key) ?: return
+                    synthesis().reservePendingSourceFrame(key) ?: run { note(RecognitionStageReason.PRIMARY_SOURCE); return }
                 }
             }
             reservedVisualSource = visualSourceLease
@@ -116,8 +119,10 @@ internal class AndroidPrimaryArSubmissionBridge<L>(
             val targetWorker = worker()
             // The worker owns enqueue failure and task-finally after this exact handoff.
             submittedToWorker = true
+            note(RecognitionStageReason.PRIMARY_SUBMITTED)
             targetWorker.submit(queuedWork)
         } catch (_: RejectedExecutionException) {
+            note(RecognitionStageReason.SUBMISSION_REJECTED)
             Unit
         } finally {
             if (!submittedToWorker) {

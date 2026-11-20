@@ -54,6 +54,8 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
         sourceEpoch: WalkRuntimeEpoch,
         currentEpoch: WalkRuntimeEpoch?,
         nowElapsedRealtimeMs: Long,
+        /** IDs selected by the same capture's measured corridor/display policy; never warning authority. */
+        qualifiedDisplayTrackIds: Set<String> = emptySet(),
     ): UnknownObjectFeedbackBatch? {
         val capturedAtMs = sourceCapturedAtElapsedRealtimeNs / 1_000_000L
         if (sourceEpoch != currentEpoch || sourceFrameId <= 0L || sourceTimestampMs < 0L ||
@@ -65,8 +67,11 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
         val admitted = outputs.filter { output ->
             output.className == CLASS_NAME && output.trackId.isNotBlank() &&
                 output.frameId == sourceFrameId && output.timestampMs == sourceTimestampMs &&
-                output.walkingObstacleCandidate && hasMeasuredDistance(output) &&
-                output.rayDistanceM?.let { it.isFinite() && it > 0f && it <= 3f } == true
+                (output.walkingObstacleCandidate || output.trackId in qualifiedDisplayTrackIds) && hasMeasuredDistance(output) &&
+                output.rayDistanceM?.let { it.isFinite() && it > 0f && it <=
+                    if (output.trackId in qualifiedDisplayTrackIds)
+                        kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownWalkingObstaclePolicy.MAX_MEASURED_DISPLAY_DISTANCE_M
+                    else kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownWalkingObstaclePolicy.MAX_WARNING_DISTANCE_M } == true
         }.distinctBy(TrackedObjectDepth::trackId).map { output ->
             // A name-free proposal carries no spoken side/category. Keep only measured attribution
             // of actual object approach or user approach to a stationary object.
@@ -79,14 +84,18 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
             }
             val safeMotion = if (attributed) motion else ObjectMotionEstimate()
             val safeObjectMotion = if (attributed) output.objectMotion else ObjectMotion.UNKNOWN
+            val warningAllowed = output.walkingObstacleCandidate &&
+                (output.rayDistanceM ?: Float.POSITIVE_INFINITY) <=
+                kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownWalkingObstaclePolicy.MAX_WARNING_DISTANCE_M
             output.copy(
+                walkingObstacleCandidate = warningAllowed,
                 sourceValidUntilElapsedRealtimeMs = minOf(
                     output.sourceValidUntilElapsedRealtimeMs ?: Long.MAX_VALUE,
                     capturedAtMs + MAX_SOURCE_AGE_MS,
                 ),
                 sourceObservedAtElapsedRealtimeMs = minOf(output.sourceObservedAtElapsedRealtimeMs ?: capturedAtMs, capturedAtMs),
                 sourceMaxAgeMs = minOf(output.sourceMaxAgeMs ?: MAX_SOURCE_AGE_MS, MAX_SOURCE_AGE_MS),
-                userFacing = messages.buildUserFacing(
+                userFacing = if (!warningAllowed) UserFacingDepth(null, MessageLevel.NONE, null) else messages.buildUserFacing(
                     MetricDepthDecision(
                         className = CLASS_NAME,
                         source = output.source,

@@ -407,13 +407,13 @@ class UnknownObjectDepthPipeline(
         val timestamp = result.depthTimestampNs ?: return emptyList()
         val samples = mutableListOf<UnknownProximityRegions.Sample>()
         fun add(regionMask: BinaryImageMask, stats: DepthStats, ray: Float?) {
-            if (regionMask.area == 0 || (stats.medianM ?: return) > 3f) return
+            if (regionMask.area == 0 || (stats.medianM ?: return) > UnknownWalkingObstaclePolicy.MAX_MEASURED_DISPLAY_DISTANCE_M) return
             samples += UnknownProximityRegions.Sample(mask.index, regionMask,
                 geometryFor(regionMask, mask.geometry.detectionConfidence, capture.imageQuarterTurns), source, stats, ray, timestamp,
                 result.newDepthInformation)
         }
         for (layer in result.nearerLayers) {
-            if (layer.axialDepthM > 3.0) continue
+            if (layer.axialDepthM > UnknownWalkingObstaclePolicy.MAX_MEASURED_DISPLAY_DISTANCE_M) continue
             add(supportedImageRegion(mask.binary, layer.inlierDepthPixelIndices(), calibration),
                 DepthStats(layer.inlierPixels, layer.interiorFraction.toFloat(), layer.axialDepthM.toFloat(),
                     null, null, null, layer.axialIqrM.toFloat(), layer.axialMadM.toFloat(),
@@ -424,7 +424,7 @@ class UnknownObjectDepthPipeline(
         // a whole-mask distance. Keep its actual robust support, never the enclosing mask box.
         if (result.status != MaskDepthEstimator.Status.KNOWN) for (component in result.components) {
             val distance = component.axialDepthM?.toFloat() ?: continue
-            if (component.status != MaskDepthEstimator.Status.KNOWN || distance > 3f) continue
+            if (component.status != MaskDepthEstimator.Status.KNOWN || distance > UnknownWalkingObstaclePolicy.MAX_MEASURED_DISPLAY_DISTANCE_M) continue
             add(supportedImageRegion(mask.binary, component.inlierDepthPixelIndices(), calibration),
                 DepthStats(component.inlierPixels, component.inlierPixels.toFloat() / component.interiorPixels,
                     distance, null, component.axialP20M?.toFloat(), component.axialP80M?.toFloat(),

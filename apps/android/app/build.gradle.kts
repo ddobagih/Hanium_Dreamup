@@ -273,7 +273,14 @@ val verifyWhisperWakeAssets by tasks.registering {
             }
             check(digest.digest().joinToString("") { "%02x".format(it) } == hash) { "Invalid Whisper wake asset: $name" }
         }
-        check(file("src/main/jniLibs/arm64-v8a/libwakeprobe.so").isFile) { "Missing Whisper wake native library" }
+        val nativeLibrary = file("src/main/jniLibs/arm64-v8a/libwakeprobe.so")
+        check(nativeLibrary.isFile) { "Missing Whisper wake native library" }
+        val nativeDigest = MessageDigest.getInstance("SHA-256").digest(nativeLibrary.readBytes())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        // Rebuilt from pinned whisper.cpp + the strict UTF-8 JNI repair; do not bypass this pin.
+        check(nativeDigest == "fd33d0709141e5a1a736e1e7c23b510ad2f098ebf6a9dc1a79e2fb3c63de9083") {
+            "Invalid Whisper wake native library; see native rebuild provenance"
+        }
     }
 }
 
@@ -533,6 +540,7 @@ android {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".merged1112"
             if (developmentReportQueue && !reportQueueEnabled) {
                 // Local development only; reserve 16 MiB beyond automatic storage for explicit reports.
                 buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "true")

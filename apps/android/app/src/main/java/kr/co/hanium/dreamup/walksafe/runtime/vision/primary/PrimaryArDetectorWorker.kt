@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.primary
 
 import java.util.concurrent.RejectedExecutionException
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.device.ApprovedCameraFrameQualityProfile
 import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
@@ -147,14 +148,20 @@ internal class PrimaryArDetectorWorker<L>(
     private val elapsedRealtimeMs: () -> Long,
     private val wallTimeMs: () -> Long,
     private val consumeOwnedInput: (FrameRecognitionInput) -> OwnedYuvFrame,
+    private val diagnostics: kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageDiagnostics =
+        kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageDiagnostics.NONE,
 ) {
+    private fun note(work: PrimaryArDetectionWork<L>, reason: RecognitionStageReason) {
+        runCatching { diagnostics.record(work.generation.toLong(), reason) }
+    }
+
     fun submit(work: PrimaryArDetectionWork<L>) {
         var submitted = false
         try {
             detectorOwner.nativeLane.execute { run(work) }
             submitted = true
         } catch (_: RejectedExecutionException) {
-            Unit
+            note(work, RecognitionStageReason.SUBMISSION_REJECTED)
         } finally {
             if (!submitted) cancelUnsubmitted(work.ticket, work.visualSourceLease)
         }
@@ -172,10 +179,18 @@ internal class PrimaryArDetectorWorker<L>(
     private fun run(work: PrimaryArDetectionWork<L>) {
         var invocation: PrimaryDetectorInvocation? = null
         try {
-            if (!authority.frameIsCurrent(work.generation, work.epoch)) return
+            if (!authority.frameIsCurrent(work.generation, work.epoch)) {
+                note(work, RecognitionStageReason.GENERATION_RETIRED); return
+            }
             quality.observe(work.input.qualityObservation)
+            var visualReason = RecognitionStageReason.CAPTURE_MISMATCH
             if (!FrameRecognitionAdmission.allowsVisualWork(work.input.cameraTimestampNs,
-                    work.frameEvidence.frameId, work.depthSnapshot) { authority.visualLeaseAllowsWork(work.lease) }) return
+                    work.frameEvidence.frameId, work.depthSnapshot) {
+                        visualReason = RecognitionStageReason.VISUAL_LEASE_DENIED
+                        authority.visualLeaseAllowsWork(work.lease)
+                    }) {
+                note(work, visualReason); return
+            }
             val rawAllowed = images.rawCollectionAllowed()
             val reportImage = if (images.reportCollectionGranted()) images.encodeReport(work.input.cameraFrame) else null
             val captureImage = if (work.captureRequested && rawAllowed && images.sensitiveDebugTransferAllowed()) {
@@ -203,7 +218,9 @@ internal class PrimaryArDetectorWorker<L>(
                         .action == DetectorRuntimeFailureAction.SAFE_STOP
                 }, onRuntimeFailure = { timing.failure(it, work.generation, work.epoch) })
             val observed = prepared.observe()
+            if (observed.detectorSucceeded) note(work, RecognitionStageReason.INVOCATION_COMPLETED)
             if (observed.admission?.detectorInvocationAllowed != true) {
+                note(work, RecognitionStageReason.CAMERA_DENIED)
                 wallTimeMs() // Original rejected-admission completion wall observation, before task cancellation.
                 return
             }

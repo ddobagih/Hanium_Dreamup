@@ -4,10 +4,37 @@ import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.depth.DepthAcquisitionFailureReason
 import kr.co.hanium.dreamup.walksafe.session.*
 import org.junit.Assert.*
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.*
 import org.junit.Test
 
 /** Actual preflight/frame policies and lifecycle; native close, frame acquisition and UI are ports. */
 class RuntimeMetricSessionControllerTest {
+    @Test fun actualMetricGatesClassifyCameraMountingSourceTrackingAndStartupWithoutRequery() {
+        fun check(reason: RecognitionStageReason, configure: (Fixture) -> Unit) {
+            val f = Fixture(active = true); f.activate(); f.frame(1_000L); f.ui.clear()
+            configure(f)
+            assertFalse(f.controller.currentRuntimeMetricOutputAllowsWork(f.nativeGeneration))
+            assertEquals(reason.name, 1L, f.diagnostics.count(5L, reason))
+        }
+        check(RecognitionStageReason.METRIC_CAMERA) { it.cameraAllowed = false }
+        check(RecognitionStageReason.METRIC_MOUNTING) { it.mountingAllowed = false }
+        check(RecognitionStageReason.METRIC_SOURCE_LEASE) { it.provider = null }
+        check(RecognitionStageReason.METRIC_STARTUP) { it.confirmed = false }
+        check(RecognitionStageReason.METRIC_CLEANUP) { it.cleanup = true }
+        check(RecognitionStageReason.METRIC_CAPABILITY) { it.capability = false }
+        val f = Fixture(active = true); f.activate(); f.frame(1_000L)
+        assertFalse(f.controller.currentRuntimeVisualDepthProcessingAllowsWork(f.nativeObservation(), 1_000_000_000L, false))
+        assertEquals(1L, f.diagnostics.count(5L, RecognitionStageReason.METRIC_TRACKING))
+    }
+    @Test fun throwingMetricSinkPreservesOriginalShortCircuitAndAdmittedResult() {
+        val f = Fixture(active = true, throwingDiagnostics = true); f.activate(); f.frame(1_000L)
+        assertTrue(f.controller.currentRuntimeMetricOutputAllowsWork())
+        f.cameraReads = 0; f.mountingReads = 0; f.cameraAllowed = false
+        assertFalse(f.controller.currentRuntimeMetricOutputAllowsWork())
+        assertEquals(1, f.cameraReads)
+        assertEquals(0, f.mountingReads)
+    }
+
     @Test fun constructorDoesNotReadRuntimeOrNativeFacts() {
         val f = Fixture()
         assertEquals(0, f.reads)
@@ -261,7 +288,11 @@ class RuntimeMetricSessionControllerTest {
     }
 
     private enum class Purpose { NONE, PREFLIGHT, RUNTIME }
-    private class Fixture(active: Boolean = false) {
+    private class Fixture(active: Boolean = false, val throwingDiagnostics: Boolean = false) {
+        val diagnostics = RecognitionStageCounters(5L)
+        var mountingAllowed = true; var confirmed = true; var cleanup = false; var capability = true
+        var cameraReads = 0; var mountingReads = 0
+
         val lock = Any()
         var now = 1_000L; var reads = 0; var foreground = true; var feedbackGeneration = 1
         var permission = true; var cameraAllowed = true; var nativeGeneration = 5L
@@ -296,10 +327,10 @@ class RuntimeMetricSessionControllerTest {
             override val finishing = false
             override val destroyed = false
             override val onboardingComplete get() = true.also { reads++ }
-            override val cameraOutputsAllowed get() = cameraAllowed
-            override val mountingOutputsAllowed = true
-            override val metricDistanceAllowed: Boolean? = true
-            override val startupConfirmed = true
+            override val cameraOutputsAllowed get() = cameraAllowed.also { cameraReads++ }
+            override val mountingOutputsAllowed get() = mountingAllowed.also { mountingReads++ }
+            override val metricDistanceAllowed: Boolean? get() = capability
+            override val startupConfirmed get() = confirmed
             override val profile get() = RuntimeMetricPreflightPolicy.testCandidateProfile.also { reads++ }
             override val feedbackGeneration get() = this@Fixture.feedbackGeneration
         }, object : RuntimeMetricNativePort<Purpose, Any> {
@@ -307,7 +338,7 @@ class RuntimeMetricSessionControllerTest {
             override val generation get() = nativeGeneration
             override val sessionPresent get() = session != null
             override val providerPresent get() = provider != null
-            override val cleanupPending = false
+            override val cleanupPending get() = cleanup
             override fun observe() = nativeObservation()
             override fun preflightDiagnostics() = "samples"
             override fun detachCompletedPreflight(): Any? {
@@ -365,7 +396,7 @@ class RuntimeMetricSessionControllerTest {
             override fun clearReportFrame(reason: String) { events += "clear:$reason" }
             override fun debug(tag: String, message: String) = Unit
             override fun info(tag: String, message: String) = Unit
-        }, Purpose.NONE, Purpose.PREFLIGHT, Purpose.RUNTIME, 2_000L, { now })
+        }, Purpose.NONE, Purpose.PREFLIGHT, Purpose.RUNTIME, 2_000L, { now }, if (throwingDiagnostics) RecognitionStageDiagnostics { _, _ -> error("private sentinel") } else diagnostics)
         fun nativeObservation() = RuntimeMetricArObservation(session, provider, purpose, nativeGeneration)
         fun activate() { purpose = Purpose.RUNTIME; session = Any(); provider = Any(); controller.beginRuntimeMetricActivation(nativeGeneration, now) }
         fun publishPreflight() {

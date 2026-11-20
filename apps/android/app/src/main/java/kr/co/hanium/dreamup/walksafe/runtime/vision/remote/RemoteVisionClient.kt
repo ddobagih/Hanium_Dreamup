@@ -67,8 +67,12 @@ class RemoteVisionClient private constructor(private val context: Context) {
         val applying = AtomicBoolean(false)
         var metadataApplied = false
     }
+    /** Strictly parsed immutable wire metadata, not a live admission/owner verdict. */
+    private class RuntimeMetadata(val json: String, val requestedJson: String, val modelOwnerPid: Int)
     private class Model(val spec: VisionModelSpec) {
         var handle: VisionModelHandle? = null
+        // Published with the exact handle under lock; replaced on every transfer generation.
+        var runtimeMetadata: RuntimeMetadata? = null
         var nativeRef: DeviceCheckNativeModelRef? = null
         val operation = ReentrantLock()
         val resources = mutableSetOf<VisionSharedMemory>()
@@ -221,17 +225,17 @@ class RemoteVisionClient private constructor(private val context: Context) {
                 VisionRuntimeProtocol.writeSpec(this, immutable)
             }
             val body: JSONObject
-            val runtime: String
+            val runtime: RuntimeMetadata
             try { body = JSONObject(payload); runtime = checkedRuntime(record, immutable, body.getString("runtimeJson")) }
             catch (error: Throwable) { markNativeFault(record, lease, "open_runtime_contract"); throw error }
             val handle = VisionModelHandle(lease.cohortId, body.getString("modelInstanceId"), lease.ownerEpoch,
-                spec.role, spec.modelKey, runtime)
+                spec.role, spec.modelKey, runtime.json)
             val reference = onAdmission(record, deadline) {
                 committed(awaitAdmission(record, record.journal.recordModelOpened(permit, handle.modelInstanceId,
-                    VisionRuntimeCodec.runtimeHash(runtime)).toCompletableFuture(), deadline))
+                    VisionRuntimeCodec.runtimeHash(runtime.json)).toCompletableFuture(), deadline))
             }
             synchronized(lock) {
-                checkCurrent(record, lease); model.handle = handle; model.nativeRef = reference
+                checkCurrent(record, lease); model.handle = handle; model.runtimeMetadata = runtime; model.nativeRef = reference
                 modelReceipts[handle.modelInstanceId] = model.released
             }
             return handle
@@ -270,7 +274,7 @@ class RemoteVisionClient private constructor(private val context: Context) {
             }
             val result = try {
                 val body = JSONObject(payload)
-                VisionInvokeResult(checkedRuntime(record, model.spec, body.getString("runtimeJson")),
+                VisionInvokeResult(checkedRuntime(record, model.spec, body.getString("runtimeJson")).json,
                     body.getDouble("preprocessingMs"), body.getDouble("inferenceMs"), body.getDouble("outputReadMs")).also { value ->
                     require(listOf(value.preprocessingMs, value.inferenceMs, value.outputReadMs).all { it.isFinite() && it >= 0 })
                 }
@@ -362,15 +366,16 @@ class RemoteVisionClient private constructor(private val context: Context) {
                 require(seen.add(role to key))
                 val model = requireNotNull(record.models[role to key])
                 require(model.handle?.modelInstanceId == value.getString("modelInstanceId"))
-                VisionModelHandle(lease.cohortId, value.getString("modelInstanceId"), epoch, role, key,
-                    checkedRuntime(record, model.spec, value.getString("runtimeJson"))) to model
+                val runtime = checkedRuntime(record, model.spec, value.getString("runtimeJson"))
+                Triple(VisionModelHandle(lease.cohortId, value.getString("modelInstanceId"), epoch, role, key,
+                    runtime.json), model, runtime)
             }
             require(record.authority.transfer(lease.ownerEpoch) == epoch)
             record.lease = VisionCohortLease(lease.cohortId, newOwnerId, epoch)
             record.owner = targetOwner
             rememberOwnerRetirement(record)
             recoveryLease = record.lease
-            replacements.forEach { (handle, model) -> model.handle = handle }
+            replacements.forEach { (handle, model, runtime) -> model.handle = handle; model.runtimeMetadata = runtime }
             record.awaitingAdoption = true
             record.adoptionMappingCommitted = false
             VisionTransferResult(record.lease, replacements.map { it.first })
@@ -473,7 +478,7 @@ class RemoteVisionClient private constructor(private val context: Context) {
             if (handle.cohortId != lease.cohortId) throw VisionStaleAuthorityException()
             val model = record.models[handle.role to handle.modelKey] ?: throw VisionStaleAuthorityException()
             checkHandle(record, model, lease, handle)
-            checkedRuntime(record, model.spec, handle.runtimeJson)
+            checkRuntimeMetadata(record, model, handle)
         }
     }
     /** The consumer may activate only after exact-epoch adoption has reopened admission. */
@@ -496,7 +501,7 @@ class RemoteVisionClient private constructor(private val context: Context) {
         if (p.modelInstanceId != primaryModelInstanceId || a.modelInstanceId != auxiliaryModelInstanceId)
             throw VisionStaleAuthorityException()
         checkHandle(record, primary, lease, p); checkHandle(record, auxiliary, lease, a)
-        checkedRuntime(record, primary.spec, p.runtimeJson); checkedRuntime(record, auxiliary.spec, a.runtimeJson)
+        checkRuntimeMetadata(record, primary, p); checkRuntimeMetadata(record, auxiliary, a)
         VisionPairSnapshot(lease, p, a, record.pid)
     }
     fun modelReleasedFuture(modelInstanceId: String): CompletionStage<VisionModelReleaseReceipt> = synchronized(lock) {
@@ -885,13 +890,19 @@ class RemoteVisionClient private constructor(private val context: Context) {
         ownerRetirements[record.owner] = VisionRetirementSnapshot(record.lease, record.released, record.available)
         while (ownerRetirements.size > MAX_OWNER_RETIREMENTS) ownerRetirements.remove(ownerRetirements.keys.first())
     }
-    private fun checkedRuntime(record: Cohort, spec: VisionModelSpec, json: String): String {
+    private fun checkedRuntime(record: Cohort, spec: VisionModelSpec, json: String): RuntimeMetadata {
         VisionRuntimeCodec.validateRuntimeJson(json)
         val actual = VisionRuntimeCodec.objectJson(json); val requested = VisionRuntimeCodec.decodeOptions(spec.runtimeJson)
         require(actual.getInt("modelOwnerPid") == record.pid && actual.getString("requestedDelegate") == requested.delegate &&
             actual.getString("activeDelegate") == requested.delegate && actual.getInt("numThreads") == requested.numThreads &&
             (requested.delegate != "gpu" || actual.getBoolean("gpuPrecisionLossAllowed") == requested.gpuPrecisionLossAllowed))
-        return json
+        return RuntimeMetadata(json, spec.runtimeJson, actual.getInt("modelOwnerPid"))
+    }
+    /** Metadata lock only. Never bypass the preceding current lease/registry/handle checks. */
+    private fun checkRuntimeMetadata(record: Cohort, model: Model, handle: VisionModelHandle) {
+        val runtime = requireNotNull(model.runtimeMetadata)
+        require(runtime.json === handle.runtimeJson && runtime.requestedJson === model.spec.runtimeJson &&
+            runtime.modelOwnerPid == record.pid)
     }
     private fun requireLease(lease: VisionCohortLease): Cohort = synchronized(lock) {
         requireNotNull(records[lease.cohortId]).also { checkCurrent(it, lease) }
