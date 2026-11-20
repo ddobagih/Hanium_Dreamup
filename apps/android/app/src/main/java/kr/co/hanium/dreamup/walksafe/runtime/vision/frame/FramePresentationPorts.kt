@@ -102,6 +102,8 @@ internal interface FramePresentationView {
     fun clearOverlay()
     fun updateMapped(boxes: List<FrameMappedDebugBox>, sourceFrameId: Long, sourceCapturedAt: Long)
     fun onUi(action: () -> Unit)
+    /** Enqueue on main even when already on main; must never invoke inline. */
+    fun postRecognition(action: () -> Unit)
     fun postOverlay(delayMs: Long, action: () -> Unit)
     fun postCameraStatus(delayMs: Long, action: () -> Unit)
     fun postStatus(delayMs: Long, action: () -> Unit)

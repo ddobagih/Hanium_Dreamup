@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.primary
 
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.*
 import android.media.Image
 import java.nio.ByteBuffer
 import java.util.concurrent.AbstractExecutorService
@@ -24,6 +25,113 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrimaryDetectorWorkerBodiesTest {
+
+    @Test fun actualMainMetricSinkExpressionRejectsRetiredArAndBindsRealFrameOwner() {
+        val f = Fixture()
+        val primaryDetectorOwner = f.owner
+        val recognitionDiagnosticsExport = f.owner.javaClass.getDeclaredField("recognitionDiagnostics")
+            .apply { isAccessible = true }.get(f.owner) as RecognitionStageExport
+        var arGeneration = 7L
+        val arSessionOwner = object { fun observe() = object { val generation = arGeneration } }
+        val visionPrimaryComposition = object { val detector = lazy { primaryDetectorOwner } }
+        val metricRecognitionDiagnostics = RecognitionStageDiagnostics { arGeneration, reason ->
+        // Metric ports use AR generations; never relabel a retired AR callback as current work.
+        if (visionPrimaryComposition.detector.isInitialized() &&
+            (arGeneration < 0L || arSessionOwner.observe().generation == arGeneration)) {
+            recognitionDiagnosticsExport.record(primaryDetectorOwner.projection().frameGeneration.toLong(), reason)
+        }
+    }
+
+        metricRecognitionDiagnostics.record(7L, RecognitionStageReason.METRIC_CAMERA)
+        assertEquals(0L, recognitionDiagnosticsExport.snapshot().counts.sum()) // never forces a cold owner
+        visionPrimaryComposition.detector.value
+        metricRecognitionDiagnostics.record(6L, RecognitionStageReason.METRIC_CAMERA)
+        assertEquals(0L, recognitionDiagnosticsExport.snapshot().counts.sum())
+        metricRecognitionDiagnostics.record(7L, RecognitionStageReason.METRIC_CAMERA)
+        assertEquals(1L, recognitionDiagnosticsExport.snapshot().counts[RecognitionStageReason.METRIC_CAMERA.ordinal])
+        f.owner.retireFrameGeneration(); arGeneration++
+        metricRecognitionDiagnostics.record(7L, RecognitionStageReason.METRIC_MOUNTING)
+        assertEquals(0L, recognitionDiagnosticsExport.snapshot().counts.sum())
+        metricRecognitionDiagnostics.record(8L, RecognitionStageReason.METRIC_MOUNTING)
+        assertEquals(1L, recognitionDiagnosticsExport.snapshot().counts[RecognitionStageReason.METRIC_MOUNTING.ordinal])
+    }
+    @Test fun realSamCompositionHandsTheSameExportToActualCoordinatorWithoutSdkOrAuthorityReads() {
+        val f = Fixture()
+        val export = f.owner.javaClass.getDeclaredField("recognitionDiagnostics").apply { isAccessible = true }
+            .get(f.owner) as RecognitionStageExport
+        fun <T : Any> port(type: Class<T>): T = type.cast(java.lang.reflect.Proxy.newProxyInstance(type.classLoader,
+            arrayOf(type)) { _, method, _ -> error("Unexpected authority call: " + method.name) })!!
+        val composition = kr.co.hanium.dreamup.walksafe.runtime.vision.composition.VisionUnknownComposition<Any>(
+            context = { error("SDK context read") }, activity = { error("SDK Activity read") },
+            primary = { f.owner }, calibration = { error("calibration read") }, frameLock = { Any() },
+            clock = { port(kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownCaptureClock::class.java) },
+            authority = { port(kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownRuntimeServiceAuthority::class.java) },
+            captureScope = { port(kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownCaptureScopeReader::class.java) },
+            captureObserver = { port(kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownCaptureObserver::class.java) },
+            onMain = { error("UI dispatch") }, invalidateObservations = { error("invalidate") },
+            interaction = port(kr.co.hanium.dreamup.walksafe.runtime.vision.composition.VisionUnknownPreparationInteraction::class.java),
+            diagnostics = { export })
+        val coordinator = composition.capture.value
+        val field = coordinator.javaClass.getDeclaredField("diagnostics").apply { isAccessible = true }
+        assertSame(export, field.get(coordinator))
+    }
+
+    @Test fun realOwnerRetirementRotatesOnlyItsCountersAndSnapshotIsReadOnly() {
+        val f = Fixture()
+        val field = f.owner.javaClass.getDeclaredField("recognitionDiagnostics").apply { isAccessible = true }
+        val export = field.get(f.owner) as RecognitionStageExport
+        export.record(0L, RecognitionStageReason.PRIMARY_BUSY)
+        val snapshot = export.snapshot()
+        assertEquals(1L, snapshot.counts[RecognitionStageReason.PRIMARY_BUSY.ordinal])
+        try { (snapshot.counts as MutableList<Long>)[0] = 99L; fail("mutable export") }
+        catch (_: UnsupportedOperationException) {}
+        f.owner.retireFrameGeneration()
+        export.record(0L, RecognitionStageReason.PRIMARY_BUSY)
+        assertEquals(1L, export.snapshot().generation)
+        assertEquals(0L, export.snapshot().counts.sum())
+        assertEquals(1L, snapshot.counts.sum())
+    }
+    @Test fun primarySchedulingBusyAndPacingReasonsComeFromOriginalDecisions() {
+        val f = Fixture()
+        val field = f.owner.javaClass.getDeclaredField("recognitionDiagnostics").apply { isAccessible = true }
+        val export = field.get(f.owner) as RecognitionStageExport
+        assertNotNull(f.owner.tryStartWork(1_000L))
+        assertNull(f.owner.tryStartWork(1_000L))
+        assertEquals(1L, export.snapshot().counts[RecognitionStageReason.PRIMARY_BUSY.ordinal])
+    }
+
+    @Test fun diagnosticCountersSeparateRetiredForeignLeaseCameraSubmissionAndCompletion() {
+        fun checkCase(reason: RecognitionStageReason, configure: (Fixture) -> Unit) {
+            val f = Fixture(); configure(f)
+            val work = f.work().let { if (reason == RecognitionStageReason.CAPTURE_MISMATCH)
+                it.copy(depthSnapshot = f.depth.copy(cameraImageTimestampNs = 123L)) else it }
+            f.worker.submit(work); if (!f.lane.reject) f.lane.runNext()
+            assertEquals(reason.name, 1L, f.diagnostics.count(0L, reason))
+            assertEquals(if (reason == RecognitionStageReason.INVOCATION_COMPLETED) 1 else 0, f.detector.calls)
+            assertFalse(f.owner.projection().workInFlight)
+        }
+        checkCase(RecognitionStageReason.GENERATION_RETIRED) { it.current = false }
+        checkCase(RecognitionStageReason.CAPTURE_MISMATCH) { }
+        checkCase(RecognitionStageReason.VISUAL_LEASE_DENIED) { it.visualAllowed = false }
+        checkCase(RecognitionStageReason.CAMERA_DENIED) { it.inputQualityDenied = true }
+        checkCase(RecognitionStageReason.SUBMISSION_REJECTED) { it.lane.reject = true }
+        checkCase(RecognitionStageReason.INVOCATION_COMPLETED) { }
+    }
+    @Test fun diagnosticCounterIsGenerationBoundSaturatingAndSinkFailureCannotInterfere() {
+        val c = RecognitionStageCounters(0L)
+        c.record(0L, RecognitionStageReason.CAMERA_DENIED)
+        c.record(1L, RecognitionStageReason.CAMERA_DENIED)
+        assertEquals(1L, c.count(0L, RecognitionStageReason.CAMERA_DENIED))
+        assertEquals(0L, c.count(1L, RecognitionStageReason.CAMERA_DENIED))
+        val field = c.javaClass.getDeclaredField("counts").apply { isAccessible = true }
+        (field.get(c) as LongArray)[RecognitionStageReason.CAMERA_DENIED.ordinal] = Long.MAX_VALUE
+        c.record(0L, RecognitionStageReason.CAMERA_DENIED)
+        assertEquals(Long.MAX_VALUE, c.count(0L, RecognitionStageReason.CAMERA_DENIED))
+        val f = Fixture(RecognitionStageDiagnostics { _, _ -> throw IllegalStateException("private sentinel") })
+        f.worker.submit(f.work()); f.lane.runNext()
+        assertEquals(1, f.detector.calls); assertEquals(listOf(true), f.validCompletions)
+    }
+
     @Test fun arConstructorAndTaskSubmissionDoNotReadClockQualityConsentOrPixelsBeforeTheNativeLane() {
         val f = Fixture()
         assertEquals(0, f.clocks)
@@ -218,7 +326,9 @@ class PrimaryDetectorWorkerBodiesTest {
         assertTrue(f.uploadLockObserved)
     }
 
-    private class Fixture {
+    private class Fixture(val sink: RecognitionStageDiagnostics? = null) {
+        val diagnostics = RecognitionStageCounters(0L)
+        var inputQualityDenied = false
         val lock = Any()
         val lane = Lane()
         val events = mutableListOf<String>()
@@ -293,14 +403,14 @@ class PrimaryDetectorWorkerBodiesTest {
                 events += "finish"; validCompletions += valid
                 owner.finishWork(ticket, invoked, duration, valid, { PrimaryCompletionObservation(false, null) }, { _, _ -> })
             }, PrimaryCapturePresentation { events += "button" }, { mainTasks.addLast(it) }, ::elapsed, ::wall,
-            { events += "consume"; it.cameraFrame })
+            { events += "consume"; it.cameraFrame }, diagnostics = sink ?: diagnostics)
         init { val load = PrimaryLoadedDetector(detector, true)
             owner.adoptLoadedOnNativeLane(owner.beginLoad(), load) { false }
             owner.admitLoadedOnMain(owner.beginLoad(), load) { false }
         }
         fun elapsed(): Long { clocks += 1; return now }
         fun wall(): Long { clocks += 1; return 1_000L }
-        fun work() = PrimaryArDetectionWork(input, Any(), 0, epoch, requireNotNull(owner.tryStartWork(100L)),
+        fun work() = PrimaryArDetectionWork(if (inputQualityDenied) input.copy(qualityObservation = quality.copy(occludedFraction = 0.21)) else input, Any(), 0, epoch, requireNotNull(owner.tryStartWork(100L)),
             true, 91L, 950L, 100L, 2, 2, 3, AndroidDetectionSnapshotFrameIdentity(91_000_000L, 91L),
             DetectionFrameEvidence(91_000_000L, 91L, depth, null,
                 TactileProjectionContext(91_000_000L, null, null, null, null, null, null, null, 100L),

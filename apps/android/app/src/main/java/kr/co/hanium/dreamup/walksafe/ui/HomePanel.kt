@@ -100,6 +100,7 @@ internal class HomePanel(
         voiceAvailable: Boolean,
         searchAvailable: Boolean,
         cameraHandoffPending: Boolean = false,
+        preparationNotice: String = "홈으로 돌아오는 중입니다. 잠시 기다려 주세요.",
     ) {
         renderCardAvailability(
             cameraCard,
@@ -108,6 +109,7 @@ internal class HomePanel(
             title = "카메라 테스트",
             subtitle = "안내 시작 없이 객체 인식과 깊이를 확인합니다",
             preparing = cameraHandoffPending,
+            preparationNotice = preparationNotice,
         )
         renderCardAvailability(
             voiceCard,
@@ -116,6 +118,7 @@ internal class HomePanel(
             title = "음성 명령",
             subtitle = "음성으로 앱 기능을 사용합니다",
             preparing = cameraHandoffPending,
+            preparationNotice = preparationNotice,
             lockTitle = "앱 내의 기능 사용 제한",
             lockDetail = "기기 장착 상태와 기기 상태를 확인해주세요.",
         )
@@ -126,6 +129,7 @@ internal class HomePanel(
             title = "길라잡이",
             subtitle = "목적지를 찾고 경로 안내를 시작합니다",
             preparing = cameraHandoffPending,
+            preparationNotice = preparationNotice,
             lockTitle = "앱 내의 기능 사용 제한",
             lockDetail = "기기 장착 상태와 기기 상태를 확인해주세요.",
         )
@@ -147,11 +151,13 @@ internal class HomePanel(
         lockTitle: String = "",
         lockDetail: String = "",
         preparing: Boolean = false,
+        preparationNotice: String = "홈으로 돌아오는 중입니다. 잠시 기다려 주세요.",
     ) {
         val cardEnabled = !preparing && (!runtimeActive || available)
         card.isEnabled = cardEnabled
+        card.text = if (preparing) "$title\n$preparationNotice" else title
         card.contentDescription = if (preparing) {
-            "$title. 홈으로 돌아오는 중입니다. 잠시 기다려 주세요."
+            "$title. $preparationNotice"
         } else if (cardEnabled) {
             "$title. $subtitle"
         } else {

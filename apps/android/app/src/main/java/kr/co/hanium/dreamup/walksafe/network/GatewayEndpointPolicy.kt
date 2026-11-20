@@ -15,7 +15,12 @@ object GatewayEndpointPolicy {
     }
 
     /** A field APK replaces an old temporary tunnel without rewriting a user's fixed server. */
-    fun configuredDebugOriginOrNull(configured: String?, buildOrigin: String): String? {
+    fun configuredDebugOriginOrNull(
+        configured: String?,
+        buildOrigin: String,
+        buildOriginPinned: Boolean = false,
+    ): String? {
+        if (buildOriginPinned) return normalizeOrNull(buildOrigin, allowDebugLoopbackHttp = false)
         val saved = debugOriginOrNull(configured) ?: return null
         val compiled = debugOriginOrNull(buildOrigin) ?: return saved
         return if (isQuickTunnelOrigin(saved) && isQuickTunnelOrigin(compiled)) compiled else saved

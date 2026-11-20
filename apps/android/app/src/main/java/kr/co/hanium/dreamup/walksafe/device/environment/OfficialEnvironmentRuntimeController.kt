@@ -168,12 +168,16 @@ internal class OfficialEnvironmentRuntimeController(
                 ) {
                     val gpsRestored = OfficialEnvironmentFactor.GPS_QUALITY in restored
                     val cameraRestored = OfficialEnvironmentFactor.CAMERA_QUALITY in restored
-                    val message = when {
+                    val recoveredMessage = when {
                         gpsRestored && cameraRestored -> "위치와 카메라 상태가 다시 확인되었습니다."
                         gpsRestored -> "위치가 다시 확인되었습니다."
                         cameraRestored -> "카메라 상태가 다시 확인되었습니다."
                         else -> "사용 환경 확인 내용이 갱신되었습니다."
                     }
+                    val message = if (facts.mountingCorrectionRequired()) {
+                        "$recoveredMessage 휴대전화 장착 교정 확인은 아직 필요합니다. " +
+                            "정면 고정을 교정한 뒤 화면의 교정 완료 후 재검사를 눌러 주세요."
+                    } else recoveredMessage
                     effects.showStatus("상태 재확인", message)
                     if (noticeDue(lastRestorationNoticeAtMs, now)) {
                         effects.speakRecheckExplanation(message, {
@@ -320,6 +324,7 @@ internal interface OfficialEnvironmentRuntimeFactsReader {
     fun locationEnabled(): Boolean
     fun cameraEnabled(): Boolean
     fun cameraHandoffEpoch(): WalkRuntimeEpoch?
+    fun mountingCorrectionRequired(): Boolean = false
 }
 
 internal interface OfficialEnvironmentRuntimeEffects {

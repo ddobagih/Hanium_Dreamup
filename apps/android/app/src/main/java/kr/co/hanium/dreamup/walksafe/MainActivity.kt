@@ -545,6 +545,7 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryNativeFlightS
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryCompletionObservation
 import kr.co.hanium.dreamup.walksafe.runtime.vision.composition.VisionPrimaryComposition
 import kr.co.hanium.dreamup.walksafe.runtime.vision.composition.VisionUnknownComposition
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageDiagnostics
 import kr.co.hanium.dreamup.walksafe.runtime.vision.composition.VisionUnknownPreparationInteraction
 import kr.co.hanium.dreamup.walksafe.runtime.vision.composition.AndroidVisionScheduler
 import kr.co.hanium.dreamup.walksafe.runtime.vision.composition.VisionCalibrationSessionFactory
@@ -1440,6 +1441,7 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun resolveReportThreshold(modelKey: String?, className: String) = this@MainActivity.resolveReportThreshold(modelKey, className)
         }, { captureMetadataEntryBuilder }, MAX_FRAME_CAPTURE_DETECTIONS)
     }
+    private val walkingCalibrationDisplayHandler by lazy { Handler(Looper.getMainLooper()) }
     private val frameMotionEvidence by lazy {
         FrameMotionEvidenceComposer({ positioningSessionController }, { routeNavigator }, object : FrameMotionEvidenceSource {
             override fun freshTrustedLocationOrNull(nowElapsedRealtimeMs: Long) = this@MainActivity.freshTrustedLocationOrNull(nowElapsedRealtimeMs)
@@ -1453,10 +1455,12 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun synchronizeCalibrationScope() = synchronizeWalkingCalibrationScope()
         }, object : WalkingCalibrationDisplay {
             override fun guidanceStatusPublished() = nativeUiPublication.isPublished(NativeUiPublication.Target.NATIVE_GUIDANCE_STATUS_TEXT)
-            override fun guidancePageCurrent() = nativeUiPage == NativeUiPage.GUIDANCE
+            override fun guidancePageCurrent() = nativeUiPage == NativeUiPage.GUIDANCE &&
+                isActivityForeground && !isFinishing && !isDestroyed
             override fun updateCurrentGuidance(message: String) = updateNativeGuidanceStatus(currentNativeGuidancePresentation(), message)
-            override fun onMainThread() = Looper.myLooper() == Looper.getMainLooper()
-            override fun onUiThread(action: () -> Unit) = runOnUiThread(action)
+            override fun scheduleRefresh(delayMs: Long, action: () -> Unit) {
+                walkingCalibrationDisplayHandler.postDelayed(action, delayMs)
+            }
         }, positioningDiagnosticsPresenter)
     }
     private val unknownFrameCapture by lazy {
@@ -1470,7 +1474,8 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override val metricOutputAllowed get() = runtimeMetricOutputAllowed
             override val lastValidMetricFrameAtMs get() = runtimeMetricLastValidFrameAtMs
             override fun modelGeneration() = primaryDetectorOwner.projection().loadGeneration
-        }, { unknownCaptureCoordinator }, { frameGeometry }, { frameMotionEvidence })
+        }, { unknownCaptureCoordinator }, { frameGeometry }, { frameMotionEvidence },
+            diagnostics = recognitionDiagnosticsExport)
     }
     private val completedTactileCapturePublisher by lazy {
         CompletedTactileCapturePublisher(frameTactileResults, frameRiskOutputs,
@@ -1648,6 +1653,7 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
                 this@MainActivity.surfaceHeight == context.viewportHeight
             override fun geometryVersion() = visualGeometryVersion
         }, object : FramePresentationView {
+            private val recognitionHandler = Handler(Looper.getMainLooper())
             override val overlayWidth get() = debugBboxOverlay.width
             override val overlayHeight get() = debugBboxOverlay.height
             override var cameraStatus: String
@@ -1661,6 +1667,9 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
             override fun updateMapped(boxes: List<FrameMappedDebugBox>, sourceFrameId: Long, sourceCapturedAt: Long) =
                 debugBboxOverlay.updateMapped(boxes, sourceFrameId, sourceCapturedAt, sourceComplete = true, animate = false)
             override fun onUi(action: () -> Unit) = runOnUiThread(action)
+            override fun postRecognition(action: () -> Unit) {
+                check(recognitionHandler.post { action() }) { "Recognition UI queue rejected" }
+            }
             override fun postOverlay(delayMs: Long, action: () -> Unit) { debugBboxOverlay.postDelayed({ action() }, delayMs) }
             override fun postCameraStatus(delayMs: Long, action: () -> Unit) { cameraScreenStatus.postDelayed({ action() }, delayMs) }
             override fun postStatus(delayMs: Long, action: () -> Unit) { statusText.postDelayed({ action() }, delayMs) }
@@ -3928,6 +3937,16 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
 
     private val frameCapturePreprocessor = YuvImagePreprocessor()
     private val detectorWatchdogHandler by lazy { Handler(Looper.getMainLooper()) }
+    /** Field-only bounded JDI export: this Lazy holds the actual primary owner's counter export.
+     * No diagnostic timers, file writes, UI dispatch or payloads are introduced. */
+    private val recognitionDiagnosticsExport by lazy { primaryDetectorOwner.recognitionDiagnostics }
+    private val metricRecognitionDiagnostics = RecognitionStageDiagnostics { arGeneration, reason ->
+        // Metric ports use AR generations; never relabel a retired AR callback as current work.
+        if (visionPrimaryComposition.detector.isInitialized() &&
+            (arGeneration < 0L || arSessionOwner.observe().generation == arGeneration)) {
+            recognitionDiagnosticsExport.record(primaryDetectorOwner.projection().frameGeneration.toLong(), reason)
+        }
+    }
     private val visionUnknownComposition = createVisionUnknownComposition()
     private fun createVisionUnknownComposition() = VisionUnknownComposition(
         { visionRuntimeContext }, { this }, { primaryDetectorOwner }, { primaryRuntimeCalibrationOwner },
@@ -4006,6 +4025,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 }
             }
         },
+        diagnostics = { primaryDetectorOwner.recognitionDiagnostics },
     )
     private val unknownServiceOwnerLazy: Lazy<UnknownRuntimeServiceOwner> = visionUnknownComposition.services
     private val unknownServiceOwner: UnknownRuntimeServiceOwner by unknownServiceOwnerLazy
@@ -4162,6 +4182,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         primaryWorkerCompletion, PrimaryCapturePresentation(::updateFrameCaptureButton),
         { runOnUiThread(it) }, SystemClock::elapsedRealtime, System::currentTimeMillis,
         { input -> consumeRuntimeRecognitionInput(input) { it } },
+        diagnostics = primaryDetectorOwner.recognitionDiagnostics,
     )
 
     private fun recordPrimaryCompletedInference(event: PrimaryCompletedInference) {
@@ -5058,6 +5079,10 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun locationEnabled() = postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.LOCATION_GUIDANCE)
                 override fun cameraEnabled() = cameraAnalysisFeaturesEnabled()
                 override fun cameraHandoffEpoch() = runtimeCameraHandoffEpoch
+                override fun mountingCorrectionRequired() = phoneMountingRuntimeState?.let {
+                    walkSessionLifecycle.isRuntimeEpochCurrent(it.epoch) &&
+                        it.requiresExplicitCorrection && it.correctionRequiredSinceElapsedRealtimeMs != null
+                } == true
             }, object : OfficialEnvironmentRuntimeEffects {
                 override fun reassessMountingWithoutExplicitRetry() { applyCurrentPhoneMountingRuntimeAssessment(runtimeRetryRequested = false) }
                 override fun invalidateReportOutput(reason: String) {
@@ -5814,6 +5839,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             },
             ArSessionPurpose.NONE, ArSessionPurpose.PREFLIGHT, ArSessionPurpose.RUNTIME,
             RUNTIME_METRIC_STALE_TIMEOUT_MS, SystemClock::elapsedRealtime,
+            diagnostics = metricRecognitionDiagnostics,
         )
     }
 
@@ -6691,7 +6717,11 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             BuildConfig.WALKSAFE_GATEWAY_ORIGIN,
         )
         return if (BuildConfig.DEBUG) {
-            GatewayEndpointPolicy.configuredDebugOriginOrNull(configured, BuildConfig.WALKSAFE_GATEWAY_ORIGIN)
+            GatewayEndpointPolicy.configuredDebugOriginOrNull(
+                configured,
+                BuildConfig.WALKSAFE_GATEWAY_ORIGIN,
+                buildOriginPinned = BuildConfig.WALKSAFE_DEBUG_GATEWAY_ORIGIN_PINNED,
+            )
         } else {
             GatewayEndpointPolicy.approvedReleaseOriginOrNull(
                 raw = configured,
@@ -9188,6 +9218,16 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             nativeScreenPresenter.renderFailedGuidanceCheck(isActivityForeground)
             nativePhoneMountingCheckRequest?.let(nativePrewalkController::announceFailure)
         }
+        val mounting = phoneMountingRuntimeState
+        if (nativeUiPage == NativeUiPage.GUIDANCE &&
+            walkSessionLifecycle.currentRuntimeEpochOrNull() == mounting?.epoch &&
+            mounting?.correctionRequiredSinceElapsedRealtimeMs != null &&
+            mounting.requiresExplicitCorrection && !mounting.safetyStopRequired
+        ) {
+            nativeScreenPresenter.renderMountingCorrectionRetry(
+                isActivityForeground, phoneMountingRuntimeRetryArmedAtElapsedRealtimeMs != null,
+            )
+        }
     }
 
     private fun updateNativeAccessibilityPaneTitle(homeAvailable: Boolean, settingsVisible: Boolean) {
@@ -9554,14 +9594,20 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun ensureVoicePermissionThenListen() { this@MainActivity.ensureVoicePermissionThenListen() }
                 override fun showHomeLockNotice(title: String, detail: String) { showHomeCardLockNotice(title, detail) }
                 override fun preparationDialogShowing(): Boolean {
-                    if (nativeGuidanceConfirmationScreen != null && nativeGuidanceConfirmationCurrent?.invoke() == false) dismissNativeGuidanceConfirmation()
+                    if (nativeGuidanceConfirmationScreen != null && nativeGuidanceConfirmationCurrent?.invoke() == false) {
+                        // An accepted live sample reaches prewalk before the normal admission
+                        // refresh. Recapture through its existing guards before retiring a
+                        // question solely because the previous replacement token expired.
+                        maybeAdvanceWalkSessionAfterCapabilityCheck()
+                        if (nativeGuidanceConfirmationScreen != null && nativeGuidanceConfirmationCurrent?.invoke() == false) dismissNativeGuidanceConfirmation()
+                    }
                     return nativePrewalkDialog?.isShowing == true || nativeGuidanceConfirmationScreen != null
                 }
                 override fun postStartup(action: () -> Unit) { firstRunOnboardingPresenter.readinessBinding().startupCapabilityText.post { action() } }
                 override fun cancelPendingFeatureEntry() { cancelNativePendingFeatureEntry() }
                 override fun showStatus(title: String, detail: String) { updateStatus(title, detail) }
                 override fun requestDevelopmentGuidanceStart() { developmentGuidanceStartRequested = true }
-                override fun startPostLoginCheck() { startPostLoginDeviceCheckFromPrimaryAction() }
+                override fun startPostLoginCheck() { startPostLoginDeviceCheckFromFeatureEntry() }
                 override fun renderMain() { renderMainUi() }
                 override fun startFreshWalk(reason: String) {
                     val previousEpoch = walkSessionLifecycle.snapshot().epoch
@@ -9939,6 +9985,28 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         nativeGuidanceEntryController.start()
     }
 
+    /** Only the explicitly labelled on-screen retry may confirm a mounting correction. */
+    private fun retryNativeDestinationGuidance() {
+        val state = phoneMountingRuntimeState
+        val epoch = walkSessionLifecycle.currentRuntimeEpochOrNull()
+        if (nativeUiPage == NativeUiPage.GUIDANCE && epoch != null &&
+            state?.epoch == epoch && state.correctionRequiredSinceElapsedRealtimeMs != null &&
+            state.requiresExplicitCorrection && !state.safetyStopRequired
+        ) {
+            val gateway = GatewaySessionProcessCoordinator.snapshot()
+            val request = nativePhoneMountingCheckRequest
+            if (!isActivityForeground || reporterUserId == null || gateway.session?.actorId != reporterUserId ||
+                gateway.storageBlocked || gateway.deletionRecoveryOnly ||
+                request?.let { it.actorId != reporterUserId || it.gatewayGeneration != gateway.generation ||
+                    it.checkRequest.epoch != epoch } == true
+            ) return
+            // This records intent only. The existing session still requires a newer measured PASS.
+            confirmPhoneMounting(PhoneMountingMethod.CHEST_FORWARD)
+            return
+        }
+        startNativeDestinationGuidance()
+    }
+
     // The visible confirmation delegates notice delivery and live admission to the existing owner.
     internal fun currentNativeGuidanceResumeAction(): DestinationGuidanceResumeAction {
         val walk = walkSessionLifecycle.snapshot()
@@ -10189,6 +10257,9 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         }
         walkAreaExitInProgress = false
         syncActiveSessionScreenPolicy()
+        // END retires the walk-bound auxiliary. Recover execution from the committed
+        // result without beginning a replacement measurement or retaining a closed pair.
+        maybePrepareHistoricalRuntime()
         refreshStartupCapabilityUi()
         updateStatus("보행 종료", detail)
     }
@@ -10831,6 +10902,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 },
                 onSearchCancel = ::cancelNativeDestinationSearchAndReturnHome,
                 onStart = ::startNativeDestinationGuidance,
+                onRetry = ::retryNativeDestinationGuidance,
                 onGuidanceCancel = ::showWalkExitConfirmationDialog,
                 onPause = {
                     val walk = walkSessionLifecycle.snapshot()
@@ -11022,6 +11094,11 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 voiceAvailable = nativeFeatureAvailable(NativeUiPage.VOICE_COMMAND),
                 searchAvailable = nativeFeatureAvailable(NativeUiPage.DESTINATION_SEARCH),
                 cameraHandoffPending = cameraRuntimeHandoffPendingForHome(),
+                preparationNotice = if (historicalRuntimeRecoveryFailed)
+                    "모델 복구 확인 필요 · 앱을 다시 실행해 주세요. 점검 완료 기록은 유지됩니다."
+                    else if (historicalRuntimeRecoveryBundle != null)
+                        "인식 모델 준비 중입니다. 잠시 기다려 주세요."
+                    else "홈으로 돌아오는 중입니다. 잠시 기다려 주세요.",
             )
         }
         homeCardRefreshers.forEach { it() }
@@ -11554,6 +11631,17 @@ private fun observeWalkRuntimeResourceSafety(
                 trace.emit(event.copy(outcome = DeviceCheckTraceOutcome.BLOCKED))
                 updateStatus("기기 점검 대기", "저장된 점검 상태를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
             }
+        }
+    }
+
+    /** Feature entry may prepare retained FULL, but is not consent to replace its measurement. */
+    private fun startPostLoginDeviceCheckFromFeatureEntry() = withExplicitDeviceCheckAuthority {
+        if (authorityDeviceCheckResults.historical() != null) {
+            updateStatus("인식 모델 준비 중", "저장된 기기 점검 결과로 현재 모델을 준비하고 있습니다. 준비가 끝난 뒤 안내를 시작하세요.")
+            maybePrepareHistoricalRuntime()
+            renderMainUi()
+        } else {
+            postLoginDeviceCheckController.beginFromPrimaryAction()
         }
     }
 
@@ -14222,7 +14310,7 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
                 override fun obstacleFeatureEnabled() = postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.OBSTACLE_DETECTION)
                 override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch) = isCurrentFrameGeneration(generation, epoch)
                 override fun finishUnsubmitted(ticket: InferencePacingTicket) = finishDetectionWork(ticket, detectorInvoked = false)
-            })
+            }, diagnostics = recognitionDiagnosticsExport)
     }
 
 /**
@@ -14516,6 +14604,11 @@ generation != cameraFallbackGeneration
 
     /** Presentation only: the completed check remains valid while its models change screens. */
     private fun cameraRuntimeHandoffPendingForHome(): Boolean {
+        if (historicalRuntimeRecoveryBundle != null && !isDestroyed && !isFinishing &&
+            postLoginDeviceCheckSnapshot.passesFeatureGate &&
+            historicalRuntimeRecoveryBinding == postLoginDeviceCheckSnapshot.bindingOrNull &&
+            postLoginDeviceCheckSnapshot.bindingOrNull?.let(postLoginDeviceCheckController::isSnapshotBindingLive) == true &&
+            authorityDeviceCheckResults.historical()?.bundleRef === historicalRuntimeRecoveryBundle) return true
         val journey = cameraRuntimeJourney ?: return false
         return !isDestroyed && !isFinishing && postLoginDeviceCheckSnapshot.passesFeatureGate &&
             postLoginDeviceCheckController.isSnapshotBindingLive(journey.binding)
@@ -14795,7 +14888,7 @@ generation != cameraFallbackGeneration
                     shouldShowNativeHome() && !isDestroyed && !isFinishing
                 if (result.isFailure || !current) { fail(); return@runOnUiThread }
                 try {
-                    startActivityForResult(Intent().setClassName(this, "$packageName.CameraTestActivity")
+                    startActivityForResult(Intent().setClassName(this, "kr.co.hanium.dreamup.walksafe.CameraTestActivity")
                         .putExtra(kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionPairTransfers.EXTRA_TICKET,
                             ticket.id), cameraPairRequestCode)
                     cameraEntryReleasePending = false
@@ -14897,7 +14990,7 @@ generation != cameraFallbackGeneration
                 output, unknown = true, validUntilMs = batch.validUntilElapsedRealtimeMs) }
         }.filter { it.current(now) }.take(3)
         val text = GuidanceRecognitionDisplay.status(frame, now, cameraFresh, running) +
-            if (unknown.isEmpty()) "" else "\n미학습 경고 후보 ${unknown.size}개\n" + unknown.joinToString("\n") { it.label(now) }
+            if (unknown.isEmpty()) "" else "\n미학습 측정 후보 ${unknown.size}개\n" + unknown.joinToString("\n") { it.label(now) }
         if (recognitionStatus.text.toString() != text) recognitionStatus.text = text
         // Conceal a frozen camera texture on pause/loss without pausing or clearing the camera itself.
         recognitionOverlay.setBackgroundColor(if (running && cameraFresh) android.graphics.Color.TRANSPARENT else android.graphics.Color.BLACK)
@@ -15193,6 +15286,10 @@ generation != cameraFallbackGeneration
         return preparation.retired
     }
 
+    private var historicalRuntimeRecoveryBundle: Any? = null
+    private var historicalRuntimeRecoveryBinding: PostLoginDeviceCheckBinding? = null
+    private var historicalRuntimeRecoveryFailed = false
+
     /** Historical FULL is only an input to fresh actual preparation, never current runtime evidence. */
     private fun maybePrepareHistoricalRuntime() {
         if (cameraRuntimeJourney != null || cameraReturnTicketId != null || cameraReturnPreparing ||
@@ -15200,40 +15297,72 @@ generation != cameraFallbackGeneration
         if (!isActivityForeground || isDestroyed || isFinishing || cameraEntryReleasePending ||
             primaryRestoreAfterCameraScreen || deviceCompositeAttempt != null || runtimeLeasePreparation != null ||
             mainPairPreparation != null || mainPreparedRuntime?.pair?.proof?.isCurrent() == true ||
-            postLoginDeviceCheckSnapshot.state != PostLoginDeviceCheckState.NOT_RUN || !hasCameraPermission()) return
+            postLoginDeviceCheckSnapshot.state !in setOf(PostLoginDeviceCheckState.NOT_RUN, PostLoginDeviceCheckState.FULL) ||
+            !hasCameraPermission()) return
         val config = reportRuntimeConfig ?: return
         val read = authorityDeviceCheckResults.historical() ?: return
+        val retainedCompletion = postLoginDeviceCheckSnapshot.state == PostLoginDeviceCheckState.FULL
+        if (retainedCompletion && (!authorityDeviceCheckResults.acceptsPublishedSnapshot(postLoginDeviceCheckSnapshot) ||
+            historicalRuntimeRecoveryBundle === read.bundleRef &&
+                historicalRuntimeRecoveryBinding == postLoginDeviceCheckSnapshot.bindingOrNull)) return
         val current = postLoginDeviceCheckController.currentSessionBinding() ?: return
         val binding = current.copy(attemptGeneration = current.attemptGeneration.coerceAtLeast(1L))
         if (!deviceAuthorityBindingCurrent(binding)) return
+        if (retainedCompletion) {
+            historicalRuntimeRecoveryBundle = read.bundleRef
+            historicalRuntimeRecoveryBinding = binding
+            historicalRuntimeRecoveryFailed = false
+        }
+        fun recoveryCurrent() = retainedCompletion && historicalRuntimeRecoveryBinding == binding &&
+            historicalRuntimeRecoveryBundle === read.bundleRef
         val deadline = SystemClock.elapsedRealtime() + POST_LOGIN_DEVICE_CHECK_TIMEOUT_MS
         prepareDeviceRuntimeLease(binding) { leased ->
             val source = mainRuntimeSource?.takeIf { it.binding == binding }
-            if (!leased || source == null || !deviceAuthorityBindingCurrent(binding)) return@prepareDeviceRuntimeLease
-            val budget = CameraRuntimeHandoff.begin() ?: return@prepareDeviceRuntimeLease
+            if (!leased || source == null || !deviceAuthorityBindingCurrent(binding)) {
+                if (recoveryCurrent()) historicalRuntimeRecoveryFailed = true
+                refreshStartupCapabilityUi()
+                return@prepareDeviceRuntimeLease
+            }
+            val budget = CameraRuntimeHandoff.begin() ?: run {
+                if (recoveryCurrent()) historicalRuntimeRecoveryFailed = true
+                refreshStartupCapabilityUi()
+                return@prepareDeviceRuntimeLease
+            }
             val guard = { deviceAuthorityBindingCurrent(binding) &&
-                postLoginDeviceCheckSnapshot.state == PostLoginDeviceCheckState.NOT_RUN &&
+                postLoginDeviceCheckSnapshot.state == (if (retainedCompletion) PostLoginDeviceCheckState.FULL else PostLoginDeviceCheckState.NOT_RUN) &&
                 authorityDeviceCheckResults.historical()?.bundleRef === read.bundleRef }
             var preparation: MainPairPreparation? = null
             preparation = prepareMainRuntimePair(binding, config, read.choice, source, deadline, guard,
                 onReady = {
-                    if (postLoginDeviceCheckController.restoreBoundResultIfPossible()) {
+                    if (if (retainedCompletion) postLoginDeviceCheckController.passesFeatureGate()
+                        else postLoginDeviceCheckController.restoreBoundResultIfPossible()) {
+                        if (retainedCompletion) {
+                            historicalRuntimeRecoveryBundle = null
+                            historicalRuntimeRecoveryBinding = null
+                            historicalRuntimeRecoveryFailed = false
+                        }
                         budget.complete()
                         if (advanceEmailStagesWithRestoredDeviceCheck()) onFirstRunOnboardingStateChanged(
                             announcement = "저장된 기기 점검 결과를 적용했습니다. 안전교육을 완료하세요.", preservePostLoginDeviceCheck = true)
+                        refreshStartupCapabilityUi()
                     } else {
+                        if (recoveryCurrent()) historicalRuntimeRecoveryFailed = true
                         preparation?.let { retireMainPairPreparation(it).whenComplete { _, _ -> budget.complete() } }
                         if (deviceAuthorityBindingCurrent(binding) && mainRuntimeSource === source &&
                             isActivityForeground && !isFinishing && !isDestroyed)
                             updateStatus("기기 점검 재확인 필요", "현재 계정과 인식 모델 준비 상태를 다시 확인해 주세요.")
                     }
                 }, onFailed = { reason ->
+                    if (recoveryCurrent()) historicalRuntimeRecoveryFailed = true
                     val failed = preparation ?: mainPairPreparation?.takeIf { it.source === source }
                     failed?.let { retireMainPairPreparation(it).whenComplete { _, _ -> budget.complete() } }
                         ?: budget.complete()
                     if (deviceAuthorityBindingCurrent(binding) && mainRuntimeSource === source &&
                         isActivityForeground && !isFinishing && !isDestroyed)
-                        updateStatus("인식 모델 준비 확인 필요", "두 모델의 준비를 확인하지 못했습니다. 기기 점검을 다시 진행해 주세요. ($reason)")
+                        updateStatus("인식 모델 준비 확인 필요", if (retainedCompletion)
+                            "점검 완료 기록은 유지됩니다. 모델 복구를 확인하지 못해 기능을 제한합니다. 앱을 다시 실행해 주세요. ($reason)"
+                            else "두 모델의 준비를 확인하지 못했습니다. 기기 점검을 다시 진행해 주세요. ($reason)")
+                    refreshStartupCapabilityUi()
                 })
         }
     }

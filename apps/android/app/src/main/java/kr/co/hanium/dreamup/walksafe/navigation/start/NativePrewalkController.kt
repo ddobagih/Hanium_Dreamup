@@ -203,10 +203,24 @@ internal class NativePrewalkController(
                 return@postStartup
             }
             val current = {
+                val currentToken = scope.walk().confirmationToken
+                // Streaming evidence may legitimately refresh an expired sensor snapshot while
+                // the start question is still being spoken. Keep that question only for the
+                // same admission basis; the replacement must itself be fresh and ready.
+                val refreshedSameBasis = currentToken != null && token != null &&
+                    currentToken.epoch == token.epoch &&
+                    currentToken.readiness.plan == token.readiness.plan &&
+                    currentToken.readiness.isReadyAt(elapsedRealtimeMs()) &&
+                    currentToken.readiness.observations.all { (requirement, observation) ->
+                        val previous = token.readiness.observations[requirement]
+                        previous != null && observation.evidenceVersion == previous.evidenceVersion &&
+                            observation.supportingEvidence.map { Triple(it.source, it.sourceVersion, it.requiredVersion) } ==
+                            previous.supportingEvidence.map { Triple(it.source, it.sourceVersion, it.requiredVersion) }
+                    }
                 workflow.nativePrewalkStartEpoch == epoch && workflow.nativePhoneMountingCheckRequest == request &&
                     scope.foreground() && scope.reporterId() == request.actorId &&
                     scope.gatewayGeneration() == request.gatewayGeneration && scope.walk().epoch == epoch &&
-                    scope.walk().confirmationToken == token && checks.startupDecision() == decision &&
+                    (currentToken == token || refreshedSameBasis) && checks.startupDecision() == decision &&
                     checks.firstRunComplete() && !checks.preflightFailedOrTimedOut() && !checks.startupRetryRequired() &&
                     checks.readinessBlockReason(decision) == null &&
                     checks.environmentReadiness(epoch) == WalkSessionReadinessStatus.READY &&

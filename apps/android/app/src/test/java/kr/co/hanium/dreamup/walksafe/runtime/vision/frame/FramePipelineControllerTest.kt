@@ -316,6 +316,7 @@ class FramePipelineControllerTest {
             override fun clearOverlay() { trace += "clearOverlay" }
             override fun updateMapped(boxes: List<FrameMappedDebugBox>, sourceFrameId: Long, sourceCapturedAt: Long) { trace += "boxes" }
             override fun onUi(action: () -> Unit) { ui += action }
+            override fun postRecognition(action: () -> Unit) { ui += action }
             override fun postOverlay(delayMs: Long, action: () -> Unit) { ui += action }
             override fun postCameraStatus(delayMs: Long, action: () -> Unit) { ui += action }
             override fun postStatus(delayMs: Long, action: () -> Unit) { ui += action }

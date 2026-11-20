@@ -9,6 +9,7 @@ import com.google.ar.core.TrackingState
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.FrameRecognitionInput
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.*
 
 internal interface UnknownFrameAdmission<L> {
     fun obstacleDetectionEnabled(): Boolean
@@ -27,21 +28,25 @@ internal class UnknownFrameCaptureBridge<L : Any>(
     private val unknown: () -> kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownCaptureCoordinator,
     private val geometry: () -> kr.co.hanium.dreamup.walksafe.runtime.vision.frame.ArFrameGeometryFreezer,
     private val motion: () -> FrameMotionEvidenceComposer,
+    private val diagnostics: RecognitionStageDiagnostics = RecognitionStageDiagnostics.NONE,
 ) {
     fun scheduleUnknownDetectionIfDue(
         recognitionInput: FrameRecognitionInput?, frame: Frame, snapshot: DepthFrameSnapshot,
         capturedElapsedMs: Long, generation: Int, epoch: WalkRuntimeEpoch, arLease: L,
     ) {
-        val input = recognitionInput ?: return
-        val luma = input.unknownLuma ?: return
-        if (!authority.obstacleDetectionEnabled() ||
-            !authority.recognitionAllowsVisualWork(input.cameraTimestampNs, frame.timestamp, snapshot) {
+        fun note(reason: RecognitionStageReason) = diagnostics.note(generation.toLong(), reason)
+        val input = recognitionInput ?: run { note(RecognitionStageReason.SAM_INPUT); return }
+        val luma = input.unknownLuma ?: run { note(RecognitionStageReason.SAM_LUMA); return }
+        if (!authority.obstacleDetectionEnabled()) { note(RecognitionStageReason.SAM_FEATURE); return }
+        var visualRejection = RecognitionStageReason.SAM_CAPTURE
+        if (!authority.recognitionAllowsVisualWork(input.cameraTimestampNs, frame.timestamp, snapshot) {
+                visualRejection = RecognitionStageReason.SAM_VISUAL_LEASE
                 authority.visualDepthAllowsWork(
                     arLease, frame.timestamp, frame.camera.trackingState == TrackingState.TRACKING)
             }
-        ) return
+        ) { note(visualRejection); return }
         if (luma.capture.token.frameId != frame.timestamp ||
-            luma.capture.token.capturedElapsedNs != capturedElapsedMs * 1_000_000L) return
+            luma.capture.token.capturedElapsedNs != capturedElapsedMs * 1_000_000L) { note(RecognitionStageReason.SAM_CAPTURE); return }
         val processingLease = synchronized(depthAuthorityLock) {
             UnknownCaptureProcessingLease(UnknownCameraSourceLease(arLease, authority.arGeneration(arLease)),
                 frame.timestamp, capturedElapsedMs,

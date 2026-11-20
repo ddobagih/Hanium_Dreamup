@@ -118,7 +118,21 @@ internal class IntegratedConsentController(
         val requestInFlight: Boolean,
         val bootstrapReady: Boolean,
         val confirmedActorSha256: String?,
+        val lastControlFailure: String?,
     )
+    private var lastControlFailure: String? = null
+    private fun retainControlFailure(stage: String, error: Exception) {
+        val category = when (error) {
+            is java.net.SocketTimeoutException -> "TIMEOUT"
+            is java.net.UnknownHostException -> "DNS"
+            is javax.net.ssl.SSLException -> "TLS"
+            is java.net.ConnectException -> "CONNECT"
+            is IntegratedConsentHttpException -> "HTTP_" + error.statusCode.coerceIn(100, 599)
+            is java.io.IOException -> "IO"
+            else -> "OTHER"
+        }
+        lastControlFailure = "$stage:$category"
+    }
     private lateinit var persistence: IntegratedConsentPersistence
     private val sensitivePrefs get() = persistence.sensitive
     private val stepLengthPrefs get() = persistence.plain
@@ -134,6 +148,9 @@ internal class IntegratedConsentController(
     private var integratedConsentBootstrapReady = false
     private var integratedConsentExpectedPreviousBackendReceiptSha256: String? = null
     private var integratedConsentConfirmedActorSha256: String? = null
+    // A cold-start receipt is still an untrusted cache while gateway restoration has no actor.
+    // Retire it on the first real actor mismatch, not on attach's initial null publication.
+    private var restoredConsentAwaitingActor = false
     private var lastIntegratedConsentAuthoritySnapshot: GatewaySessionProcessSnapshot? = null
     private data class AutomaticCleanup(val actorSha256: String, val receipt: String)
     private var automaticCleanupInFlight = false
@@ -251,7 +268,7 @@ internal class IntegratedConsentController(
     }
     fun screenState(): ScreenState = ScreenState(
         integratedConsentDraft, integratedConsentClientRevision, pendingIntegratedConsentMutation,
-        integratedConsentRequestInFlight, integratedConsentBootstrapReady, integratedConsentConfirmedActorSha256,
+        integratedConsentRequestInFlight, integratedConsentBootstrapReady, integratedConsentConfirmedActorSha256, lastControlFailure,
     )
     private fun postIntegratedConsentUiRefresh() = ui.postRefresh()
     private fun runOnUiThread(action: () -> Unit) = postToMain(action)
@@ -402,11 +419,37 @@ internal class IntegratedConsentController(
         persistIntegratedConsentDraft(announce = true)
     }
 
+    // Screen-local explicit intent, never a receipt or permission. Internal request cancellation
+    // may advance its call generation; only the exact process/session owner may resume it.
+    private data class MobileIntent(val session: GatewayFieldSession, val generation: Long, val granted: Boolean)
+    private var mobileIntent: MobileIntent? = null
+    private fun currentMobileIntent(): MobileIntent? {
+        val intent = mobileIntent ?: return null
+        if (!isCurrentIntegratedConsentSession(intent.session, intent.generation)) {
+            mobileIntent = null
+            return null
+        }
+        return intent
+    }
+
     fun onMobileNetworkPreferenceButtonClicked() {
-        updateIntegratedConsentDraft(
-            IntegratedConsentItem.MOBILE_NETWORK_TRANSFER,
-            granted = !integratedConsentDraft.mobileNetworkTransfer,
-        )
+        val pendingIntent = currentMobileIntent()
+        if (pendingIntent != null) {
+            integratedConsentDraft = integratedConsentDraft.copy(mobileNetworkTransfer = pendingIntent.granted)
+            ui.status("integratedConsent=mobile_pending:retry_same_choice")
+            if (!integratedConsentRequestInFlight) {
+                if (pendingIntegratedConsentMutation != null) retryPendingIntegratedConsentMutation(announce = true)
+                else persistIntegratedConsentDraft(announce = true)
+            }
+            return
+        }
+        val process = GatewaySessionProcessCoordinator.snapshot()
+        val session = process.session
+        val granted = !integratedConsentDraft.mobileNetworkTransfer
+        updateIntegratedConsentDraft(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, granted)
+        if (session != null && gateway.isCurrentSession(session)) {
+            mobileIntent = MobileIntent(session, process.generation, granted)
+        }
         persistIntegratedConsentDraft(announce = true)
     }
 
@@ -732,8 +775,13 @@ internal class IntegratedConsentController(
                                 bootstrapReady = true,
                             )
                         ) return@runOnUiThread
-                        if (bootstrap.status == IntegratedConsentBootstrapStatus.READY) {
-                            integratedConsentDraft = requireNotNull(bootstrap.selections)
+                        val intent = currentMobileIntent()
+                        if (bootstrap.status == IntegratedConsentBootstrapStatus.READY || intent != null) {
+                            // A reconsent baseline is all denied; a READY baseline is server-owned.
+                            // Carry only this button's explicit field, never the stale whole draft.
+                            integratedConsentDraft = (bootstrap.selections ?: IntegratedConsentSelections()).let { baseline ->
+                                if (intent == null) baseline else baseline.copy(mobileNetworkTransfer = intent.granted)
+                            }
                             persistIntegratedConsentDraft(announce = false)
                         } else {
                             ui.refresh()
@@ -746,11 +794,17 @@ internal class IntegratedConsentController(
                 } catch (_: CancellationException) {
                     claimIntegratedConsentBootstrapCompletion(generation, call)
                     postIntegratedConsentUiRefresh()
-                } catch (_: Exception) {
+                } catch (error: Exception) {
                     if (!claimIntegratedConsentBootstrapCompletion(generation, call)) {
                         return@execute
                     }
-                    postIntegratedConsentUiRefresh()
+                    runOnUiThread {
+                        if (activity.destroyed() || !isCurrentIntegratedConsentSession(gatewaySession, processGeneration) ||
+                            synchronized(integratedConsentLock) { generation != integratedConsentRequestGeneration }) return@runOnUiThread
+                        retainControlFailure("BOOTSTRAP", error)
+                        ui.status("integratedConsent=blocked:bootstrap_failed")
+                        ui.refresh()
+                    }
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -1383,6 +1437,11 @@ internal class IntegratedConsentController(
                             }
                             return@runOnUiThread
                         }
+                        if (expectedMutation == null) currentMobileIntent()?.let { intent ->
+                            integratedConsentDraft = appliedConfirmation.selections.copy(mobileNetworkTransfer = intent.granted)
+                            persistIntegratedConsentDraft(announce = false)
+                            return@runOnUiThread
+                        }
                         // A fresh receipt supplies the CAS base for an unsaved withdrawal.
                         // Retry that denial before exposing completion or restored permissions.
                         if (integratedConsentSession.withdrawalRecoverySelectionsOrNull() != null) {
@@ -1468,6 +1527,7 @@ internal class IntegratedConsentController(
                                 generation != integratedConsentRequestGeneration
                             }
                         ) return@runOnUiThread
+                        retainControlFailure(if (expectedMutation == null) "FETCH" else "SAVE", error)
                         ui.refresh()
                         ui.status(
                             "integratedConsent=blocked:server_confirmation_failed",
@@ -1627,6 +1687,7 @@ internal class IntegratedConsentController(
         if (exactPending) {
             check(integratedConsentSession.applyExactPendingConfirmation(confirmation, authorityGuard))
             pendingIntegratedConsentMutation = null
+            if (currentMobileIntent()?.granted == confirmation.selections.mobileNetworkTransfer) mobileIntent = null
         } else {
             val applied = integratedConsentSession.applyConfirmation(confirmation, authorityGuard)
             if (
@@ -1639,6 +1700,7 @@ internal class IntegratedConsentController(
             confirmation.backendConsentReceiptSha256
         integratedConsentBootstrapReady = true
         integratedConsentConfirmedActorSha256 = expectedActorSha256
+        restoredConsentAwaitingActor = false
         if (exactPending && confirmation.selections.rawSourceCollection) {
             raw.resetFieldLogAfterConfirmedConsentIfActive()
         }
@@ -1776,6 +1838,7 @@ internal class IntegratedConsentController(
                         confirmation.backendConsentReceiptSha256
                     integratedConsentBootstrapReady = false
                     integratedConsentConfirmedActorSha256 = storedActorSha256
+                    restoredConsentAwaitingActor = true
                     reapplyActorBoundIntegratedConsent()
                 }
             }
@@ -1886,6 +1949,14 @@ internal class IntegratedConsentController(
         integratedConsentExpectedPreviousBackendReceiptSha256 = null
     }
     fun onActorBindingChanged(currentSession: GatewayFieldSession?) {
+        if (restoredConsentAwaitingActor && currentSession == null) {
+            // attach() precedes async gateway restore. Keep only the validated cache so the
+            // verified-session callback can request GET; no receipt is admitted before that GET.
+            integratedConsentSession.invalidateBackendAuthority()
+            reapplyActorBoundIntegratedConsent()
+            return
+        }
+        restoredConsentAwaitingActor = false
         val confirmedActor = integratedConsentConfirmedActorSha256
         if (confirmedActor != null && (currentSession == null || confirmedActor != integratedConsentActorSha256(currentSession))) {
             applyImmediateConsentWithdrawals(IntegratedConsentItem.entries.toSet(), recordLocalWithdrawal = false)

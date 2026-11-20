@@ -7,6 +7,8 @@ import re
 import subprocess
 import sys
 
+from run_walkmate_emulator_review import apk_application_id
+
 root = Path("emulator-evidence")
 root.mkdir(exist_ok=True)
 
@@ -15,14 +17,17 @@ def run(*args):
                              text=True, timeout=180)
     return outcome.stdout
 
-for folder in ("debug", "androidTest/debug"):
-    apk, = (Path("emulator-apks") / folder).glob("*.apk")
+app_apk, = Path("emulator-apks/debug").glob("*.apk")
+test_apk, = Path("emulator-apks/androidTest/debug").glob("*.apk")
+for apk in (app_apk, test_apk):
     print(run("adb", "install", "-r", "-t", str(apk)), flush=True)
 target = "kr.co.hanium.dreamup.walksafe.depth.DistanceWarningReplayAndroidTest#exportDisplayedRangesForKnownSyntheticPlanes"
 runner_lines = run("adb", "shell", "pm", "list", "instrumentation").splitlines()
 print("RUNNERS", runner_lines, flush=True)
-component, = [line.split()[0].removeprefix("instrumentation:") for line in runner_lines
-              if "walksafe" in line and "AndroidJUnitRunner" in line]
+component = apk_application_id(test_apk) + "/androidx.test.runner.AndroidJUnitRunner"
+expected = f"instrumentation:{component} (target={apk_application_id(app_apk)})"
+if expected not in runner_lines:
+    raise RuntimeError(f"Instrumentation for installed APKs missing: {expected}")
 run("adb", "logcat", "-c")
 instrument = run("adb", "shell", "am", "instrument", "-w", "-r", "-e", "class", target, component)
 print(instrument, flush=True)

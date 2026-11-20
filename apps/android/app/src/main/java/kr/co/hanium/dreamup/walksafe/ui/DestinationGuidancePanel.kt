@@ -41,6 +41,7 @@ internal class DestinationGuidancePanel(
         val onPause: () -> Unit = {},
         val onTouchGuard: () -> Unit = {},
         val onRecognitionDisplay: () -> Unit = {},
+        val onRetry: () -> Unit = onStart,
     )
 
     val voiceReportButton = Button(context).apply {
@@ -190,7 +191,7 @@ internal class DestinationGuidancePanel(
     val nativeGuidanceRetryButton = style.accessiblePriorityUserButton(
         label = "다시 시도",
         emphasis = true,
-        onClick = actions.onStart,
+        onClick = actions.onRetry,
     )
 
     val nativeGuidanceCancelButton = style.accessiblePriorityUserButton(

@@ -5,6 +5,7 @@ import android.content.Context
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryDetectorExecutionOwner
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryRuntimeCalibrationOwner
 import kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.*
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageDiagnostics
 
 /** Activity interaction at the existing auxiliary preparation event; no retained UI or lifetime facts. */
 internal interface VisionUnknownPreparationInteraction {
@@ -30,6 +31,7 @@ internal class VisionUnknownComposition<S : Any>(
     private val onMain: (() -> Unit) -> Unit,
     private val invalidateObservations: () -> Unit,
     private val interaction: VisionUnknownPreparationInteraction,
+    private val diagnostics: () -> RecognitionStageDiagnostics = { RecognitionStageDiagnostics.NONE },
 ) {
     val services: Lazy<UnknownRuntimeServiceOwner> = lazy {
         UnknownRuntimeServiceOwner(
@@ -55,6 +57,7 @@ internal class VisionUnknownComposition<S : Any>(
             clock = clock(),
             observer = captureObserver(),
             services = services.value,
+            diagnostics = diagnostics(),
             detectionInFlight = { primary().projection().workInFlight },
         )
     }
