@@ -2,13 +2,14 @@ package kr.co.hanium.dreamup.walksafe.feedback
 
 import android.os.Bundle
 import android.os.SystemClock
-import android.speech.tts.TextToSpeech
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kr.co.hanium.dreamup.walksafe.depth.DepthAgeBudget
+import kr.co.hanium.dreamup.walksafe.depth.DepthSource
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -18,6 +19,9 @@ import org.junit.Test
  * onDone proves engine completion only; human audibility/comprehension is not measured. */
 class SpeechPriorityDeviceTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
+    private lateinit var runtime: AndroidFeedbackSpeechRuntime
+    private lateinit var lastNativeStart: AtomicReference<SpeechOutputKind?>
+
     private class Terminal {
         val done=AtomicInteger();val failed=AtomicInteger();val cancelled=AtomicInteger()
         fun complete(){done.incrementAndGet()}
@@ -29,21 +33,26 @@ class SpeechPriorityDeviceTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("allowSpeechPriorityTest")=="true")
         val latch=CountDownLatch(1);val available=AtomicBoolean(false)
         lateinit var a:AndroidFeedbackActuator
-        instrumentation.runOnMainSync { a=AndroidFeedbackActuator(instrumentation.targetContext,
-            hapticAllowed={false},onOfflineKoreanSpeechReady={available.set(true);latch.countDown()},
-            onOfflineKoreanSpeechUnavailable={latch.countDown()}) }
+        instrumentation.runOnMainSync {
+            runtime = AndroidFeedbackSpeechRuntime(instrumentation.targetContext)
+            val starts = AtomicReference<SpeechOutputKind?>(null)
+            lastNativeStart = starts
+            a = AndroidFeedbackActuator(runtime,
+                hapticAllowed={false}, onOfflineKoreanSpeechReady={available.set(true);latch.countDown()},
+                onOfflineKoreanSpeechUnavailable={latch.countDown()})
+            a.guidanceDiagnosticListener = { event ->
+                if (event.outcome == SpeechOutputOutcome.STARTED) starts.set(event.kind)
+            }
+        }
         try {assertTrue("TTS init timed out",latch.await(25,TimeUnit.SECONDS));assertTrue("Korean TTS unavailable",available.get())}
         catch(e:Throwable){instrumentation.runOnMainSync{a.close()};throw e}
         return a
     }
-    private fun engine(a:AndroidFeedbackActuator):TextToSpeech {
-        val f=AndroidFeedbackActuator::class.java.getDeclaredField("textToSpeech");f.isAccessible=true
-        return f.get(a) as TextToSpeech
-    }
-    private fun started(a:AndroidFeedbackActuator,prefix:String):Boolean {
-        val f=AndroidFeedbackActuator::class.java.getDeclaredField("startedUtterances");f.isAccessible=true
-        return (f.get(a) as Set<*>).any{it.toString().startsWith("$prefix-")}
-    }
+    private fun speaking(kind: SpeechOutputKind): Boolean =
+        lastNativeStart.get() == kind && runtime.isSpeaking()
+
+    private fun riskDeadline(): Long = SystemClock.elapsedRealtime() + DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS
+
     private fun <T> main(action:()->T):T {
         val value=AtomicReference<T>();instrumentation.runOnMainSync{value.set(action())};return value.get()
     }
@@ -63,15 +72,15 @@ class SpeechPriorityDeviceTest {
         try {
             assertEquals(NavigationSpeechDispatchResult.ACCEPTED,main {navigation(a,
                 "시험용 경로 안내를 읽고 있습니다. 실제 이동 지시가 아닙니다. ".repeat(8),nav)})
-            await("Native route must actually be speaking"){main{engine(a).isSpeaking && started(a,"nav")}}
+            await("Native route must actually be speaking"){main{speaking(SpeechOutputKind.NAVIGATION)}}
             main{nav.assertCounts(0,0,0);assertEquals(NavigationSpeechDispatchResult.ACCEPTED,interaction(a,
                 "시험용 사용자 응답입니다. 음성 우선순위를 확인하는 중입니다. ".repeat(8),user))}
             await("Route must be cancelled once"){nav.cancelled.get()==1}
-            await("Interaction must own native speech"){main{engine(a).isSpeaking && started(a,"interaction")}}
+            await("Interaction must own native speech"){main{speaking(SpeechOutputKind.INTERACTION)}}
             main {
                 user.assertCounts(0,0,0)
                 val action=FeedbackAction("synthetic-risk","시험 경고입니다. 이 음성은 실제 장애물 탐지 결과가 아닙니다.",
-                    MessageLevel.WARNING,null,"synthetic-priority-test")
+                    MessageLevel.WARNING,null,"synthetic-priority-test", validUntilMs = riskDeadline())
                 assertEquals(NavigationSpeechDispatchResult.ACCEPTED,a.emit(action,risk::complete,risk::fail,{true},risk::cancel).speech)
                 assertEquals(NavigationSpeechDispatchResult.SUPPRESSED,interaction(a,"경고 중 사용자 응답 시험",suppressed))
                 assertEquals(NavigationSpeechDispatchResult.SUPPRESSED,navigation(a,"경고 중 경로 안내 시험",suppressed))
@@ -88,12 +97,76 @@ class SpeechPriorityDeviceTest {
         } finally {main{a.close()}}
     }
 
+    @Test(timeout = 90_000)
+    fun repeatedStopFramesKeepPlayingWarningUntilANewStopInterruptsIt() {
+        val actuator = ready()
+        val policy = WalkSafeFeedbackPolicy()
+        val route = Terminal()
+        val warning = Terminal()
+        val stop = Terminal()
+        fun candidate(id: String, level: MessageLevel, text: String, at: Long) = FeedbackCandidate(
+            id, text, level, DepthSource.ARCORE_RAW_DEPTH, 0.95f, at, 8, 1_000L, false,
+            validUntilMs = at + 800L, observedAtElapsedRealtimeMs = at, observationMaxAgeMs = 800L,
+        )
+        fun oldStop(at: Long) = candidate("old", MessageLevel.STOP, "시험용 정지 경고입니다.", at)
+        fun otherWarning(at: Long) = candidate("other", MessageLevel.WARNING, "다른 물체의 시험 경고를 읽습니다. ".repeat(6), at)
+        fun speak(action: FeedbackAction, at: Long, terminal: Terminal) {
+            assertTrue(policy.claimFeedbackDelivery(action, at, at))
+            assertEquals(NavigationSpeechDispatchResult.ACCEPTED, actuator.emit(action, {
+                assertTrue(policy.confirmFeedbackDelivery(action, at, SystemClock.elapsedRealtime()))
+                terminal.complete()
+            }, terminal::fail, { policy.hasClaimedFeedbackDelivery(action) }, terminal::cancel).speech)
+        }
+        try {
+            assertEquals(NavigationSpeechDispatchResult.ACCEPTED, main {
+                navigation(actuator, "시험용 경로 안내입니다. ".repeat(12), route)
+            })
+            await("Expected native route playback") { main { speaking(SpeechOutputKind.NAVIGATION) } }
+            val active = main {
+                val now = SystemClock.elapsedRealtime()
+                // Seed a completed warning for the old object; the other two utterances use actual Korean TTS.
+                val earlier = now - 900L
+                val previous = requireNotNull(policy.evaluate(oldStop(earlier), true, earlier))
+                assertTrue(policy.claimFeedbackDelivery(previous, earlier, earlier))
+                assertTrue(policy.confirmFeedbackDelivery(previous, earlier, earlier))
+                requireNotNull(policy.evaluateCandidates(listOf(oldStop(now), otherWarning(now)), true, now)).also {
+                    assertEquals("other", it.trackId)
+                    speak(it, now, warning)
+                }
+            }
+            await("Expected native warning playback") { main { speaking(SpeechOutputKind.RISK) } }
+            repeat(4) {
+                Thread.sleep(50)
+                main {
+                    val now = SystemClock.elapsedRealtime()
+                    assertNull(policy.evaluateCandidates(listOf(oldStop(now), otherWarning(now)), true, now))
+                    assertTrue(policy.hasClaimedFeedbackDelivery(active))
+                    warning.assertCounts(0, 0, 0)
+                }
+            }
+            main {
+                val now = SystemClock.elapsedRealtime()
+                val newStop = candidate("new", MessageLevel.STOP, "멈추세요. 새 장애물을 가정한 시험입니다.", now)
+                val urgent = requireNotNull(policy.evaluateCandidates(listOf(oldStop(now), otherWarning(now), newStop), true, now))
+                assertEquals("new", urgent.trackId)
+                speak(urgent, now, stop)
+            }
+            await("Expected new STOP to finish", 20_000) { stop.done.get() == 1 }
+            main {
+                route.assertCounts(0, 0, 1)
+                warning.assertCounts(0, 0, 1)
+                stop.assertCounts(1, 0, 0)
+            }
+            report("repeated_frames=4 duplicate_dispatch=0 route_cancel=1 warning_cancel_for_new_stop=1 new_stop_done=1")
+        } finally { main { actuator.close() } }
+    }
+
     @Test(timeout=90_000) fun closeWhileSpeakingCannotCompleteOldOwnerAndNewOwnerCanSpeak() {
         val old=ready();val oldTerminal=Terminal();var next:AndroidFeedbackActuator?=null
         try {
             assertEquals(NavigationSpeechDispatchResult.ACCEPTED,main{interaction(old,
                 "시험용 긴 안내입니다. 화면 소유자가 닫힌 뒤에는 완료로 처리되면 안 됩니다. ".repeat(8),oldTerminal)})
-            await("Old owner must actually speak"){main{engine(old).isSpeaking && started(old,"interaction")}}
+            await("Old owner must actually speak"){main{speaking(SpeechOutputKind.INTERACTION)}}
             main{old.close()}
             // close() retires the owner and clears callbacks; unlike cancellation it deliberately
             // emits no terminal. Main lifecycle separately invalidates command/feedback ownership.
@@ -132,7 +205,7 @@ class SpeechPriorityDeviceTest {
                         ObstacleDistanceSpeech(latest,SystemClock.elapsedRealtime()+15_000){true}
                     }).speech)
             }
-            await("Native STOP must start before distance is read"){main{engine(a).isSpeaking&&started(a,"risk")}}
+            await("Native STOP must start before distance is read"){main{speaking(SpeechOutputKind.RISK)}}
             main {
                 assertEquals(0,reads.get());warning.assertCounts(0,0,0)
                 latest="거리 안내 순서 시험입니다. 이 숫자는 측정값이 아닙니다. 약 일 점 이 미터입니다."
@@ -165,13 +238,13 @@ class SpeechPriorityDeviceTest {
                         SystemClock.elapsedRealtime()+15_000){true}}).speech)
             }
             await("Native distance must be speaking",25_000){main{
-                warning.done.get()==1&&engine(a).isSpeaking&&events.count{it.kind==SpeechOutputKind.RISK&&it.outcome==SpeechOutputOutcome.STARTED}==2
+                warning.done.get()==1&&runtime.isSpeaking()&&events.count{it.kind==SpeechOutputKind.RISK&&it.outcome==SpeechOutputOutcome.STARTED}==2
             }}
             main {
                 assertEquals(NavigationSpeechDispatchResult.SUPPRESSED,interaction(a,"사용자 응답 시험",suppressed))
                 assertEquals(NavigationSpeechDispatchResult.SUPPRESSED,navigation(a,"경로 안내 시험",suppressed))
                 assertEquals(NavigationSpeechDispatchResult.ACCEPTED,a.emit(
-                    FeedbackAction("replacement","새 경고 우선순위 시험입니다. 실제 이동 지시가 아닙니다.",level,null,"replacement-fixture"),
+                    FeedbackAction("replacement","새 경고 우선순위 시험입니다. 실제 이동 지시가 아닙니다.",level,null,"replacement-fixture", validUntilMs = riskDeadline()),
                     replacement::complete,replacement::fail,{true},replacement::cancel).speech)
                 a.cancelCommandInteraction();assertFalse(a.cancelNavigationSpeech())
             }
@@ -218,7 +291,7 @@ class SpeechPriorityDeviceTest {
             main { assertEquals(NavigationSpeechDispatchResult.ACCEPTED,a.emit(
                 distanceTestWarning(),warning::complete,warning::fail,{true},warning::cancel,
                 distanceAfterWarning={reads.incrementAndGet();ObstacleDistanceSpeech("금지된 후속 시험",Long.MAX_VALUE){true}}).speech) }
-            await("Warning must actually start before owner closes"){main{engine(a).isSpeaking&&started(a,"risk")}}
+            await("Warning must actually start before owner closes"){main{speaking(SpeechOutputKind.RISK)}}
             main{a.close()};Thread.sleep(2_000)
             main{warning.assertCounts(0,0,0);assertEquals(0,reads.get());assertFalse(a.isAppSpeechActive())}
             report("native_warning_owner_closed=true distance_provider_calls=0 old_completion=0 observation_ms=2000")
@@ -227,7 +300,7 @@ class SpeechPriorityDeviceTest {
 
     private fun distanceTestWarning()=FeedbackAction("distance-test-stop",
         "멈추세요. 음성 순서를 확인하는 시험입니다. 실제 장애물 감지가 아닙니다.",
-        MessageLevel.STOP,null,"distance-test-fixture")
+        MessageLevel.STOP,null,"distance-test-fixture", validUntilMs = riskDeadline())
 
     private fun verifyNativeFocusLoss(gain:Int) {
         val a=ready();val interrupted=Terminal();val replay=Terminal()
@@ -245,10 +318,10 @@ class SpeechPriorityDeviceTest {
                 a.speechOutputListener={if(it.outcome==SpeechOutputOutcome.FOCUS_LOST) focusLost.incrementAndGet()}
                 assertEquals(NavigationSpeechDispatchResult.ACCEPTED,interaction(a,message,interrupted))
             }
-            await("Actual native TTS must start before focus changes"){main{engine(a).isSpeaking&&started(a,"interaction")}}
+            await("Actual native TTS must start before focus changes"){main{speaking(SpeechOutputKind.INTERACTION)}}
             assertEquals(android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED,main{manager.requestAudioFocus(competing)})
             await("Native focus loss must fail the unfinished utterance"){interrupted.failed.get()==1}
-            await("Interrupted native TTS must stop"){main{!engine(a).isSpeaking&&!a.isAppSpeechActive()}}
+            await("Interrupted native TTS must stop"){main{!runtime.isSpeaking()&&!a.isAppSpeechActive()}}
             main{interrupted.assertCounts(0,1,0);assertEquals(1,focusLost.get())}
             main{manager.abandonAudioFocusRequest(competing)}
             Thread.sleep(400)
