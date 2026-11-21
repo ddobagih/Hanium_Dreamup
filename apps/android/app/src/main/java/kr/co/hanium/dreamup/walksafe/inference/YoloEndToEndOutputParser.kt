@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.inference
 
 import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.RectNorm
+import kr.co.hanium.dreamup.walksafe.depth.bboxIoU
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -15,7 +16,7 @@ data class YoloEndToEndDetection(
 
 /**
  * Parses exported end-to-end YOLO rows `[x1, y1, x2, y2, score, classId]`. Boxes are returned in
- * normalized model-input space; suppression is assumed to have happened inside the exported graph.
+ * normalized model-input space. The exported graph can retain near-identical passenger-car rows.
  */
 class YoloEndToEndOutputParser(
     private val inputSize: Int,
@@ -30,7 +31,7 @@ class YoloEndToEndOutputParser(
         require(columns == DEFAULT_COLUMNS) { "YOLO end-to-end output must have 6 columns" }
         require(flatOutput.size >= rows * columns) { "output is smaller than rows*columns" }
 
-        return (0 until rows).mapNotNull { row ->
+        val detections = (0 until rows).mapNotNull { row ->
             val offset = row * columns
             val score = flatOutput[offset + 4]
             if (!score.isFinite() || score !in 0f..1f || score == 0f) return@mapNotNull null
@@ -55,6 +56,16 @@ class YoloEndToEndOutputParser(
                 bboxNorm = bbox,
             )
         }
+        val carRows = detections.indices.filter { detections[it].className == "passenger_car" }
+        if (carRows.size < 2) return detections
+        val retained = mutableListOf<RectNorm>()
+        val duplicates = HashSet<Int>()
+        for (index in carRows.sortedByDescending { detections[it].detectionConfidence }) {
+            val box = detections[index].bboxNorm
+            if (retained.any { bboxIoU(it, box) >= DUPLICATE_CAR_IOU }) duplicates.add(index)
+            else retained.add(box)
+        }
+        return if (duplicates.isEmpty()) detections else detections.filterIndexed { i, _ -> i !in duplicates }
     }
 
     fun parseRaw(flatOutput: FloatArray, rows: Int = DEFAULT_ROWS, columns: Int = DEFAULT_COLUMNS): List<YoloEndToEndDetection> {
@@ -106,6 +117,7 @@ class YoloEndToEndOutputParser(
     }
 
     private companion object {
+        const val DUPLICATE_CAR_IOU = .95f
         const val DEFAULT_ROWS = 300
         const val DEFAULT_COLUMNS = 6
         const val CLASS_ID_TOLERANCE = 1e-4f
