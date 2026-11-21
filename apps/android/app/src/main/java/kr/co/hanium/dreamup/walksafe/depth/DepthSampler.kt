@@ -125,14 +125,14 @@ class DepthSampler {
                 (confidenceImage.width != depthImage.width || confidenceImage.height != depthImage.height))
         ) return null
 
-        val centerX = (contactDepthNorm.x * (depthImage.width - 1)).roundToInt()
-        val centerY = (contactDepthNorm.y * (depthImage.height - 1)).roundToInt()
+        val centerX = (contactDepthNorm.x * depthImage.width).toInt()
+        val centerY = (contactDepthNorm.y * depthImage.height).toInt()
+        if (centerX !in 0 until depthImage.width || centerY !in 0 until depthImage.height) return null
         val depths = mutableListOf<Float>()
         var eligiblePixels = 0
         for (y in max(0, centerY - CONTACT_RADIUS_PX)..min(depthImage.height - 1, centerY + CONTACT_RADIUS_PX)) {
             for (x in max(0, centerX - CONTACT_RADIUS_PX)..min(depthImage.width - 1, centerX + CONTACT_RADIUS_PX)) {
-                val point = Point2(x / max(1f, (depthImage.width - 1).toFloat()),
-                    y / max(1f, (depthImage.height - 1).toFloat()))
+                val point = Point2((x + .5f) / depthImage.width, (y + .5f) / depthImage.height)
                 if (!pointInPolygon(point, polygonDepthNorm)) continue
                 eligiblePixels += 1
                 val depth = depthImage.depthMetersAt(x, y) ?: continue
@@ -167,10 +167,11 @@ class DepthSampler {
             (confidenceImage != null && (confidenceImage.width != depthImage.width || confidenceImage.height != depthImage.height)) ||
             polygonDepthNorm.size < 3 || !pointInPolygon(pointDepthNorm, polygonDepthNorm)
         ) return null
-        val x = (pointDepthNorm.x * (depthImage.width - 1)).roundToInt()
-        val y = (pointDepthNorm.y * (depthImage.height - 1)).roundToInt()
-        val pixel = Point2(x / max(1f, (depthImage.width - 1).toFloat()),
-            y / max(1f, (depthImage.height - 1).toFloat()))
+        // Frozen camera-to-texture mapping uses pixel edges. Recover the cell and test its center.
+        val x = (pointDepthNorm.x * depthImage.width).toInt()
+        val y = (pointDepthNorm.y * depthImage.height).toInt()
+        if (x !in 0 until depthImage.width || y !in 0 until depthImage.height) return null
+        val pixel = Point2((x + .5f) / depthImage.width, (y + .5f) / depthImage.height)
         if (!pointInPolygon(pixel, polygonDepthNorm)) return null
         val depth = depthImage.depthMetersAt(x, y)?.takeIf { it in motionSampleOptions.minDepthM..motionSampleOptions.maxDepthM } ?: return null
         if (minConfidence != null && (confidenceImage?.confidenceAt(x, y) ?: 0f) < minConfidence) return null

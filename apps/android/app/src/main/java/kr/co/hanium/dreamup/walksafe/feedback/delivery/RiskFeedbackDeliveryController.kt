@@ -246,9 +246,15 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     val text = source?.distanceBriefingFor(action, scheduler.nowMs())
                     if (!detailCurrent() || source == null || text == null) null
                     else ObstacleDistanceSpeech(text, source.toFeedbackCandidate()!!.validUntilMs) {
-                        detailCurrent() &&
-                            latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey] === source &&
-                            source.distanceBriefingFor(action, scheduler.nowMs()) != null
+                        val current = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey]
+                        val previousCapture = source.sourceObservedAtElapsedRealtimeMs
+                        val currentCapture = current?.sourceObservedAtElapsedRealtimeMs
+                        // A later frame may corroborate the exact prepared sentence before native START.
+                        // The original deadline and all walk, gate and action checks still apply.
+                        detailCurrent() && current != null &&
+                            (current === source || (current.source == source.source && current.frameId > source.frameId &&
+                                previousCapture != null && currentCapture != null && currentCapture >= previousCapture)) &&
+                            current.distanceBriefingFor(action, scheduler.nowMs()) == text
                     }
                 },
             )
