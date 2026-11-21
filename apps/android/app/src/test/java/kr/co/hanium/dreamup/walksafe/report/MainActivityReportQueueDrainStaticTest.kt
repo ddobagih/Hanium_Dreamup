@@ -42,7 +42,7 @@ class MainActivityReportQueueDrainStaticTest {
         assertTrue(builder.contains("GatewaySessionScope.GENERAL"))
         assertTrue(builder.contains("network.currentBinding()"))
         assertTrue(builder.contains("approvedOrigin(gatewaySession.gatewayBaseUrl)"))
-        assertTrue(builder.contains("AndroidNetworkTransferPolicy.isAllowed(networkPreference, networkTransport)"))
+        assertTrue(builder.contains("AndroidNetworkTransferPolicy.isAllowed(networkTransport)"))
     }
 
     @Test
@@ -63,16 +63,8 @@ class MainActivityReportQueueDrainStaticTest {
         assertTrue(context.contains("currentGateway.session === trigger.gatewaySession"))
         assertTrue(context.contains("currentTransport == trigger.networkTransport"))
         assertTrue(context.contains("trigger.networkBinding.isSameNetworkBinding(currentBinding)"))
-        assertTrue(
-            builder.contains(
-                "permissionSessionPolicy.snapshot().mobileNetworkPreference",
-            ),
-        )
-        assertTrue(
-            context.contains(
-                "permissionSessionPolicy.snapshot().mobileNetworkPreference",
-            ),
-        )
+        assertTrue(builder.contains("networkBinding.matches(networkTransport)"))
+        assertTrue(context.contains("AndroidNetworkTransferPolicy.isAllowed(currentTransport)"))
         assertFalse(
             context.contains(
                 "trigger.consentConfirmation.selections.mobileNetworkTransfer",

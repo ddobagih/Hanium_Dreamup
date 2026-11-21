@@ -3,11 +3,10 @@ package kr.co.hanium.dreamup.walksafe.network
 import java.util.concurrent.CancellationException
 
 internal class GatewaySpeechNetworkGate(
-    private val stateProvider: () -> Pair<MobileNetworkPreference, ActiveNetworkTransport>,
+    private val networkAvailable: () -> Boolean,
 ) {
     internal data class Ticket(
         val generation: Long,
-        val state: Pair<MobileNetworkPreference, ActiveNetworkTransport>,
     )
 
     private val lock = Any()
@@ -15,15 +14,11 @@ internal class GatewaySpeechNetworkGate(
     private val calls = mutableSetOf<CancellableNetworkCall<*>>()
 
     fun capture(): Ticket? = synchronized(lock) {
-        val state = stateProvider()
-        if (!AndroidNetworkTransferPolicy.isAllowed(state.first, state.second)) return@synchronized null
-        Ticket(generation, state)
+        if (networkAvailable()) Ticket(generation) else null
     }
 
     fun isCurrent(ticket: Ticket): Boolean = synchronized(lock) {
-        ticket.generation == generation &&
-            ticket.state == stateProvider() &&
-            AndroidNetworkTransferPolicy.isAllowed(ticket.state.first, ticket.state.second)
+        ticket.generation == generation && networkAvailable()
     }
 
     fun onNetworkPolicyChanged() = synchronized(lock) {

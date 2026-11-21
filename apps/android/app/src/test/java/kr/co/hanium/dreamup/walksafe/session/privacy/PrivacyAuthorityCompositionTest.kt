@@ -348,7 +348,7 @@ class PrivacyAuthorityCompositionTest {
             consent = graph.createIntegratedConsentController { reports, legacy, storage ->
                 queries += "consent-ports"
                 assertSame(ReportPrivacyConsentSession, reports()); assertSame(this.legacy, legacy()); assertSame(speech, storage())
-                PrivacyConsentParticipants(failPort(), { error("Consent permissions early") }, failPort(), failPort(), failPort(), failPort(), failPort(), Executor { worker += it })
+                PrivacyConsentParticipants(failPort(), { error("Consent permissions early") }, failPort(), failPort(), failPort(), failPort(), Executor { worker += it })
             }
             operation = graph.createAccountDeletionOperationAuthority()
             actor = graph.createAccountDeletionRecoveryActorController({ true }, { reporter }, object : AccountDeletionEnrollmentActorReader {

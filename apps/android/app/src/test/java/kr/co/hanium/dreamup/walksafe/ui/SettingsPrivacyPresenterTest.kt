@@ -14,39 +14,39 @@ import org.junit.Test
 
 class SettingsPrivacyPresenterTest {
     @Test
-    fun grantPendingNeverDisplaysActiveMobileTransferOrAnEnabledToggle() {
-        val result = consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.GRANT_PENDING)
-        assertEquals("모바일 데이터 사용: 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만", result.text)
+    fun grantPendingNeverDisplaysActiveAutomaticReportingOrAnEnabledToggle() {
+        val result = consent(IntegratedConsentItem.AUTOMATIC_REPORTING, PurposeConsentSyncState.GRANT_PENDING)
+        assertEquals("자동 신고 동의 확인 중 (아직 활성 아님)", result.text)
         assertFalse(result.enabled)
-        assertTrue(result.contentDescription!!.contains("계정 로그인·인증·동의 변경·계정 삭제·외부 개인정보 권리 요청"))
+        assertEquals(result.text, result.contentDescription)
     }
 
     @Test
-    fun pendingWithdrawalAndFailClosedKeepAllFourConsentChangesDisabled() {
+    fun pendingWithdrawalAndFailClosedKeepVisibleConsentChangesDisabled() {
         for (state in listOf(PurposeConsentSyncState.WITHDRAWAL_PENDING, PurposeConsentSyncState.WITHDRAWAL_RETRY, PurposeConsentSyncState.FAIL_CLOSED)) {
-            IntegratedConsentItem.entries.forEach { assertFalse(consent(it, state).enabled) }
+            IntegratedConsentItem.userChoices.forEach { assertFalse(consent(it, state).enabled) }
         }
-        assertEquals("서버 통신: 개인정보 처리 잠김", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.FAIL_CLOSED).text)
+        assertEquals("자동 신고 동의 변경 불가", consent(IntegratedConsentItem.AUTOMATIC_REPORTING, PurposeConsentSyncState.FAIL_CLOSED).text)
     }
 
     @Test
     fun confirmedAndDraftChoicesRemainDistinct() {
-        assertEquals("모바일 데이터 사용: 허용 · Wi-Fi와 이동통신", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.CONFIRMED_GRANTED).text)
+        assertEquals("자동 신고 동의 켜짐 · 끄기", consent(IntegratedConsentItem.AUTOMATIC_REPORTING, PurposeConsentSyncState.CONFIRMED_GRANTED).text)
         val facts = SettingsPrivacyPresenter.IntegratedConsentFacts(
-            states = IntegratedConsentItem.entries.associateWith { PurposeConsentSyncState.UNCONFIRMED },
-            selected = IntegratedConsentItem.entries.associateWith { true },
+            states = IntegratedConsentItem.userChoices.associateWith { PurposeConsentSyncState.UNCONFIRMED },
+            selected = IntegratedConsentItem.userChoices.associateWith { true },
             requestInFlight = false,
         )
-        val result = SettingsPrivacyPresenter.consentItemPresentation(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, facts)
-        assertEquals("이동통신망 전송: 허용 선택(서버 미확인·아직 활성 아님)", result.text)
+        val result = SettingsPrivacyPresenter.consentItemPresentation(IntegratedConsentItem.AUTOMATIC_REPORTING, facts)
+        assertEquals("자동신고: 허용 선택(서버 미확인·아직 활성 아님)", result.text)
         assertEquals(result.text, result.contentDescription)
         assertTrue(result.enabled)
-        assertEquals("모바일 데이터 사용: 꺼짐 · Wi-Fi만", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.UNCONFIRMED).text)
+        assertEquals("자동 신고 동의 꺼짐 · 켜기", consent(IntegratedConsentItem.AUTOMATIC_REPORTING, PurposeConsentSyncState.UNCONFIRMED).text)
     }
 
     @Test
     fun anInFlightRequestBlocksConfirmedTogglesAndSaveOutsideTheConsentStage() {
-        IntegratedConsentItem.entries.forEach {
+        IntegratedConsentItem.userChoices.forEach {
             val result = SettingsPrivacyPresenter.consentButtonPresentation(it, SettingsPrivacyPresenter.ConsentFacts(PurposeConsentSyncState.CONFIRMED_GRANTED, true))
             assertFalse(result.enabled)
         }
@@ -62,9 +62,9 @@ class SettingsPrivacyPresenterTest {
 
     @Test
     fun privacySummaryPreservesItemOrderAndConfirmedServerMeaning() {
-        val states = IntegratedConsentItem.entries.associateWith { PurposeConsentSyncState.CONFIRMED_DENIED }
+        val states = IntegratedConsentItem.userChoices.associateWith { PurposeConsentSyncState.CONFIRMED_DENIED }
             .toMutableMap().apply { this[IntegratedConsentItem.RAW_SOURCE_COLLECTION] = PurposeConsentSyncState.CONFIRMED_GRANTED }
-        assertEquals("개인정보 동의 서버 확인 상태\n진단 메타데이터 수집 허용 확인 · 자동신고 거부 확인 · 이동통신망 전송 거부 확인 · 학습 재사용 거부 확인", SettingsPrivacyPresenter.privacySummary(states))
+        assertEquals("개인정보 동의 서버 확인 상태\n진단 메타데이터 수집 허용 확인 · 자동신고 거부 확인 · 학습 재사용 거부 확인", SettingsPrivacyPresenter.privacySummary(states))
     }
 
     @Test

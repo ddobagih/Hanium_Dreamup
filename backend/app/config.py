@@ -1199,11 +1199,11 @@ class Settings:
             ),
             "raw_original": _parse_signup_document_version(
                 "WALKSAFE_SIGNUP_RAW_ORIGINAL_VERSION",
-                "FP-013-RAW-1.2.0",
+                "FP-013-RAW-1.3.0",
             ),
             "automatic_reporting": _parse_signup_document_version(
                 "WALKSAFE_SIGNUP_AUTOMATIC_REPORTING_VERSION",
-                "FP-013-AUTO-1.2.0",
+                "FP-013-AUTO-1.3.0",
             ),
             "training_reuse": _parse_signup_document_version(
                 "WALKSAFE_SIGNUP_TRAINING_REUSE_VERSION",

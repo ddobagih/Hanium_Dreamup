@@ -19,7 +19,6 @@ import kr.co.hanium.dreamup.walksafe.session.WalkSessionEvent
 import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckSnapshot
 import kr.co.hanium.dreamup.walksafe.network.ActiveNetworkTransport
 import kr.co.hanium.dreamup.walksafe.network.IntegratedConsentNetworkBinding
-import kr.co.hanium.dreamup.walksafe.network.IntegratedConsentNetworkTransport
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionProcessCoordinator
 import kr.co.hanium.dreamup.walksafe.session.IntegratedConsentSession
 import kr.co.hanium.dreamup.walksafe.session.IntegratedConsentItem
@@ -248,7 +247,7 @@ internal class RawCollectionTransferController(
 
     /**
      * Owner decision 3(b) / S1617-13: the RAW upload starts only after the walk (never ACTIVE or
-     * PAUSED), in the foreground, on Wi-Fi while charging (FP-035-DETAIL-04 interim) and with no
+     * PAUSED), in the foreground, online while charging (FP-035-DETAIL-04 interim) and with no
      * Gateway walk lease held. Each ended walk's segment keeps its own walk id and receipt.
      */
     fun scheduleRawCollectionPostWalkUpload() {
@@ -260,8 +259,7 @@ internal class RawCollectionTransferController(
                 !initial.walk.state.allowsPostWalkTransfer ||
                 !runtime.isForeground() ||
                 rawCollectionUploadWalkId != initial.walk.epoch.walkSessionId ||
-                initial.networkTransport != ActiveNetworkTransport.WIFI ||
-                initial.networkBinding?.transport != IntegratedConsentNetworkTransport.WIFI ||
+                initial.networkBinding?.matches(initial.networkTransport) != true ||
                 !initial.charging ||
                 initial.gatewayWalkLease != null
             ) return@executeRawCollectionTask
@@ -272,7 +270,7 @@ internal class RawCollectionTransferController(
                 rawCollectionRuntimeCoordinator.sealActiveSegment(initial)
                 // One task uploads a bounded batch so resume, withdrawal and metadata tasks queued on
                 // the same executor are not held behind a large backlog. Remaining items continue in a
-                // new task that revalidates the post-walk, Wi-Fi, charging and consent gates from scratch.
+                // new task that revalidates the post-walk, network, charging and consent gates from scratch.
                 repeat(RAW_COLLECTION_POST_WALK_UPLOADS_PER_TASK) {
                     val fallback = currentRawCollectionRuntimeContextOrNull()
                         ?: return@executeRawCollectionTask

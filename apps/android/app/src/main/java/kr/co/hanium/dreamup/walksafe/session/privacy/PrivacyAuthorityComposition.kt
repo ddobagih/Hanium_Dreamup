@@ -389,7 +389,6 @@ internal class PrivacyAuthorityComposition(
         },
             reports = ports.reports,
             raw = ports.raw,
-            network = ports.network,
             ui = ports.ui,
             executor = ports.executor,
             postToMain = { action -> runOnUi { action() } },
@@ -597,7 +596,6 @@ internal class PrivacyConsentParticipants(
     val actor: IntegratedConsentController.Actor,
     val reports: IntegratedConsentController.Reports,
     val raw: IntegratedConsentController.RawStorage,
-    val network: IntegratedConsentController.Network,
     val ui: IntegratedConsentController.Ui,
     val executor: Executor,
 )

@@ -332,7 +332,6 @@ class MainActivityIntegratedConsentStaticTest {
         listOf(
             "updateReportPrivacyConsentUi" to "RAW_SOURCE_COLLECTION",
             "updateAutomaticReportConsentUi" to "AUTOMATIC_REPORTING",
-            "updateMobileNetworkPreferenceUi" to "MOBILE_NETWORK_TRANSFER",
             "updateTrainingReuseConsentUi" to "TRAINING_REUSE",
         ).forEach { (name, item) ->
             val function = MainActivityRefactorSource.function(
@@ -358,7 +357,7 @@ class MainActivityIntegratedConsentStaticTest {
             "private fun updateIntegratedConsentUi",
         )
         assertTrue(integrated.contains("settingsPrivacyPresenter.renderConsentItems(SettingsPrivacyPresenter.IntegratedConsentFacts("))
-        assertTrue(integrated.contains("states = IntegratedConsentItem.entries.associateWith(integratedConsentSession::status)"))
+        assertTrue(integrated.contains("states = IntegratedConsentItem.userChoices.associateWith(integratedConsentSession::status)"))
         val itemPresentation = ReportStaticSourceInspector.functionBlock(
             settingsPresenterSource, "fun consentItemPresentation",
         )

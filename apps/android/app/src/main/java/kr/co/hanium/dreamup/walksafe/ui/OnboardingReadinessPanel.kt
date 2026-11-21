@@ -284,7 +284,7 @@ internal class OnboardingReadinessPanel(
                 bottomMargin = (WS_GROUP_GAP_DP * resources.displayMetrics.density).roundToInt()
             }
         }
-        IntegratedConsentItem.entries.forEach { item ->
+        IntegratedConsentItem.userChoices.forEach { item ->
             val button = style.accessiblePriorityUserButton(
                 label = item.name,
                 onClick = { actions.registration.onConsentToggle(item) },
@@ -335,7 +335,7 @@ internal class OnboardingReadinessPanel(
             onClick = actions.registration.onAllConsentsToggle,
         )
         firstRunIntegratedConsentSaveButton = style.accessiblePriorityUserButton(
-            label = "네 가지 선택을 서버에 저장하고 확인",
+            label = "선택을 서버에 저장하고 확인",
             emphasis = true,
             onClick = actions.registration.onConsentSave,
         )
@@ -724,7 +724,7 @@ internal class OnboardingReadinessPanel(
 
 
     private companion object {
-        const val INTEGRATED_CONSENT_ALL_LABEL = "네 항목 모두 허용"
+        const val INTEGRATED_CONSENT_ALL_LABEL = "세 항목 모두 허용"
         const val FIRST_RUN_WAITING_DOT_COUNT = 3
         const val FIRST_RUN_WAITING_DOT_MIN_ALPHA = 0.2f
     }

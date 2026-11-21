@@ -32,6 +32,7 @@ ADMIN_REPORT_INTEGRITY_COMPATIBLE_REVISIONS = frozenset(
         "202609300009",
         "202610080001",
         "202610110001",
+        "202611210001",
     }
 )
 
@@ -1630,6 +1631,14 @@ _DUPLICATE_REPRESENTATIVE_BOUNDARY_SQL = text(
 )
 
 
+# The current-internet consent revision changes the version checked by the ingest trigger.
+_CONSENT_V13_BOUNDARY_SQL = text(_replace_once(
+    _DUPLICATE_REPRESENTATIVE_BOUNDARY_SQL.text,
+    "bdb19747b1347dceccd00698dfb88c26e59dfb77b1cdcf4d53baf278bd56d3e2",
+    "902c52ca9daac0c240f7060787a87468ae2639b1d4f885f6adb1464f12646ba7",
+))
+
+
 def admin_report_integrity_boundary_state(
     executor,
     *,
@@ -1646,7 +1655,9 @@ def admin_report_integrity_boundary_state(
         return None
     if current_revision not in ADMIN_REPORT_INTEGRITY_COMPATIBLE_REVISIONS:
         return False
-    if current_revision in {"202609300009", "202610080001", "202610110001"}:
+    if current_revision == "202611210001":
+        boundary_sql = _CONSENT_V13_BOUNDARY_SQL
+    elif current_revision in {"202609300009", "202610080001", "202610110001"}:
         boundary_sql = _DUPLICATE_REPRESENTATIVE_BOUNDARY_SQL
     elif current_revision in ADMIN_REPORT_ACCOUNT_COPY_INVENTORY_REVISIONS:
         boundary_sql = _ACCOUNT_COPY_INVENTORY_BOUNDARY_SQL

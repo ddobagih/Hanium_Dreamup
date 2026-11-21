@@ -25,7 +25,6 @@ import kr.co.hanium.dreamup.walksafe.network.GatewayFieldSession
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionScope
 import kr.co.hanium.dreamup.walksafe.network.GatewayWalkLease
 import kr.co.hanium.dreamup.walksafe.network.IntegratedConsentNetworkBinding
-import kr.co.hanium.dreamup.walksafe.network.IntegratedConsentNetworkTransport
 import kr.co.hanium.dreamup.walksafe.session.INTEGRATED_CONSENT_POLICY_VERSION
 import kr.co.hanium.dreamup.walksafe.session.IntegratedConsentConfirmation
 import kr.co.hanium.dreamup.walksafe.session.IntegratedConsentItem
@@ -201,7 +200,7 @@ enum class RawCollectionUploadOutcome {
  * once sealing would use that budget, a model/detector boundary is merged and counted instead
  * (S1617-18-F2). Owner decision 3(b) (2026-09-29): upload never starts while a walk is ACTIVE or
  * PAUSED. After the walk (ENDED, SAFE_STOP, or READY with a fresh walk id) the ended walk's segment
- * is sealed and sent on Wi-Fi while charging (FP-035-DETAIL-04 interim), oldest first, under its
+ * is sealed and sent on the current internet connection while charging (FP-035-DETAIL-04 interim), oldest first, under its
  * original walk id and receipt (16-17 #13: never rewritten); a walk that becomes ACTIVE again
  * cancels the upload at its next boundary.
  */
@@ -1262,15 +1261,13 @@ class RawCollectionRuntimeCoordinator private constructor(
 
     /**
      * Owner decision 3(b) post-walk upload gate: no walk in progress, no Gateway walk lease held, a
-     * current owner and RAW consent, then Wi-Fi (RAW stays Wi-Fi only: FP-035-DETAIL-04 interim and
-     * the Gateway GENERAL_RAW contract) and charging (unknown = not charging).
+     * current owner and RAW consent, a bound internet connection and charging.
      */
     private fun uploadAdmission(context: RawCollectionRuntimeContext): AdmissionResult {
         val admitted = postWalkAdmission(context)
         if (admitted is AdmissionResult.Blocked) return admitted
         if (
-            context.networkTransport != ActiveNetworkTransport.WIFI ||
-            context.networkBinding?.transport != IntegratedConsentNetworkTransport.WIFI
+            context.networkBinding?.matches(context.networkTransport) != true
         ) return AdmissionResult.Blocked(RawCollectionGateReason.NETWORK)
         if (!context.charging) return AdmissionResult.Blocked(RawCollectionGateReason.CHARGING)
         return admitted
@@ -1396,8 +1393,7 @@ class RawCollectionRuntimeCoordinator private constructor(
         return context.walk.state.allowsPostWalkTransfer &&
             context.gatewayWalkLease == null &&
             context.charging &&
-            context.networkTransport == ActiveNetworkTransport.WIFI &&
-            binding.transport == IntegratedConsentNetworkTransport.WIFI &&
+            binding.matches(context.networkTransport) &&
             ownerOrNull(session, context.sessionGeneration, context.deviceCheck) == expected.owner &&
             session === expected.session &&
             session.lease.instanceId == expected.sessionInstanceId &&

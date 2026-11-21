@@ -233,7 +233,7 @@ def test_openapi_expresses_runtime_role_and_actor_security() -> None:
     }
     assert consent_versions["additionalProperties"] is False
     assert consent_versions["properties"]["raw_source_collection"]["const"] == (
-        "FP-013-RAW-1.2.0"
+        "FP-013-RAW-1.3.0"
     )
     consent_request = schema["components"]["schemas"]["PrivacyConsentEventV2"]
     assert "expected_previous_backend_receipt_sha256" in consent_request["required"]

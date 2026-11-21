@@ -27,6 +27,13 @@ enum class ActiveNetworkTransport {
     OTHER,
 }
 
+private fun ActiveNetworkTransport.forConsent(): IntegratedConsentNetworkTransport? = when (this) {
+    ActiveNetworkTransport.WIFI -> IntegratedConsentNetworkTransport.WIFI
+    ActiveNetworkTransport.CELLULAR -> IntegratedConsentNetworkTransport.CELLULAR
+    ActiveNetworkTransport.OTHER -> IntegratedConsentNetworkTransport.OTHER
+    ActiveNetworkTransport.OFFLINE -> null
+}
+
 enum class ActivityOriginalMotionState {
     UNKNOWN,
     WALKING,
@@ -41,8 +48,8 @@ data class ActivityOriginalStationarySnapshot(
 enum class ActivityOriginalUploadDecision(val uploadAllowed: Boolean) {
     BLOCKED_WHILE_WALKING(false),
     WIFI_ALLOWED(true),
-    APPROVED_CELLULAR_ALLOWED(true),
-    QUEUED_UNTIL_WIFI(false),
+    CELLULAR_ALLOWED(true),
+    OTHER_ALLOWED(true),
     /** FP-035-DETAIL-04 interim (owner decision 3(b)): after the walk, waits until charging. */
     QUEUED_UNTIL_CHARGING(false),
     FAIL_CLOSED(false),
@@ -141,7 +148,6 @@ object AndroidActivityOriginalUploadPolicy {
 
     fun decide(
         motionState: ActivityOriginalMotionState,
-        preference: MobileNetworkPreference,
         transport: ActiveNetworkTransport,
     ): ActivityOriginalUploadDecision {
         when (motionState) {
@@ -155,29 +161,21 @@ object AndroidActivityOriginalUploadPolicy {
             ActiveNetworkTransport.WIFI ->
                 ActivityOriginalUploadDecision.WIFI_ALLOWED
             ActiveNetworkTransport.CELLULAR ->
-                if (preference == MobileNetworkPreference.ALLOW_CELLULAR) {
-                    ActivityOriginalUploadDecision.APPROVED_CELLULAR_ALLOWED
-                } else {
-                    ActivityOriginalUploadDecision.QUEUED_UNTIL_WIFI
-                }
-            ActiveNetworkTransport.OFFLINE,
-            ActiveNetworkTransport.OTHER,
-            -> ActivityOriginalUploadDecision.FAIL_CLOSED
+                ActivityOriginalUploadDecision.CELLULAR_ALLOWED
+            ActiveNetworkTransport.OTHER -> ActivityOriginalUploadDecision.OTHER_ALLOWED
+            ActiveNetworkTransport.OFFLINE -> ActivityOriginalUploadDecision.FAIL_CLOSED
         }
     }
 
     /**
      * Owner decision 3(b): the admission rule for DEBUG activity originals. A walk in progress blocks
      * (FP-035-DETAIL-01 interim), then consent, charging (unknown = not charging) and the network:
-     * transfer-F4, originals and training material after the walk go on Wi-Fi only
-     * (FP-035-DETAIL-04 interim, same as RAW), so cellular waits for Wi-Fi even when the user
-     * allowed mobile data for other transfers.
+     * originals use the current internet connection after the walk while charging.
      */
     fun decideAfterWalk(
         walkState: WalkSessionState,
         consentAllowed: Boolean,
         charging: () -> Boolean,
-        preference: MobileNetworkPreference,
         transport: ActiveNetworkTransport,
     ): ActivityOriginalUploadDecision {
         if (!walkState.allowsPostWalkTransfer) return ActivityOriginalUploadDecision.BLOCKED_WHILE_WALKING
@@ -185,8 +183,7 @@ object AndroidActivityOriginalUploadPolicy {
         if (!runCatching(charging).getOrDefault(false)) {
             return ActivityOriginalUploadDecision.QUEUED_UNTIL_CHARGING
         }
-        if (transport == ActiveNetworkTransport.CELLULAR) return ActivityOriginalUploadDecision.QUEUED_UNTIL_WIFI
-        return decide(ActivityOriginalMotionState.STATIONARY, preference, transport)
+        return decide(ActivityOriginalMotionState.STATIONARY, transport)
     }
 
     fun shouldCancelInFlight(
@@ -202,7 +199,7 @@ object AndroidActivityOriginalUploadPolicy {
 /**
  * Owner decision 3(b) (2026-09-29) / ADD-MOTION-043: DEBUG activity originals (frame and metadata
  * captures) follow the RAW rule. A transfer is admitted only after the walk (ENDED or READY),
- * while charging (FP-035-DETAIL-04 interim; unknown = not charging), on Wi-Fi only (transfer-F4). Once the walk is over no
+ * while charging (FP-035-DETAIL-04 interim; unknown = not charging), on an internet connection. Once the walk is over no
  * stillness evidence is consulted: the positioning estimator has no input then, and the physical
  * stillness gate would fail every post-walk transfer closed. A walk that becomes ACTIVE or PAUSED
  * again closes admission and cancels what is in flight ([onWalkStateChanged]).
@@ -223,21 +220,19 @@ class ActivityOriginalUploadAdmissionController {
         walkState: WalkSessionState,
         consentAllowed: Boolean,
         charging: () -> Boolean,
-        preference: MobileNetworkPreference,
         transport: ActiveNetworkTransport,
     ): Boolean = synchronized(lock) {
-        decisionLocked(walkState, consentAllowed, charging, preference, transport).uploadAllowed
+        decisionLocked(walkState, consentAllowed, charging, transport).uploadAllowed
     }
 
     fun admit(
         walkState: WalkSessionState,
         consentAllowed: Boolean,
         charging: () -> Boolean,
-        preference: MobileNetworkPreference,
         transport: ActiveNetworkTransport,
         action: () -> Unit,
     ): Boolean = synchronized(lock) {
-        val decision = decisionLocked(walkState, consentAllowed, charging, preference, transport)
+        val decision = decisionLocked(walkState, consentAllowed, charging, transport)
         if (!decision.uploadAllowed) {
             admissionClosed = true
             return@synchronized false
@@ -252,14 +247,12 @@ class ActivityOriginalUploadAdmissionController {
         walkState: WalkSessionState,
         consentAllowed: Boolean,
         charging: () -> Boolean,
-        preference: MobileNetworkPreference,
         transport: ActiveNetworkTransport,
     ): ActivityOriginalUploadDecision = AndroidActivityOriginalUploadPolicy.decideAfterWalk(
         walkState = walkState,
         consentAllowed = consentAllowed,
         // Read only after the walk and consent gates passed (no battery query per walk frame).
         charging = charging,
-        preference = preference,
         transport = transport,
     )
 
@@ -271,17 +264,7 @@ class ActivityOriginalUploadAdmissionController {
 }
 
 object AndroidNetworkTransferPolicy {
-    fun isAllowed(
-        preference: MobileNetworkPreference,
-        transport: ActiveNetworkTransport,
-    ): Boolean = when (transport) {
-        ActiveNetworkTransport.OFFLINE -> false
-        ActiveNetworkTransport.CELLULAR ->
-            preference == MobileNetworkPreference.ALLOW_CELLULAR
-        ActiveNetworkTransport.WIFI,
-        ActiveNetworkTransport.OTHER,
-        -> true
-    }
+    fun isAllowed(transport: ActiveNetworkTransport): Boolean = transport != ActiveNetworkTransport.OFFLINE
 }
 
 class IntegratedConsentNetworkBinding private constructor(
@@ -291,15 +274,17 @@ class IntegratedConsentNetworkBinding private constructor(
 ) {
     internal fun openConnection(url: URL): URLConnection = connectionOpener(url)
 
+    fun matches(transport: ActiveNetworkTransport): Boolean = this.transport == transport.forConsent()
+
     internal fun isSameNetworkBinding(other: IntegratedConsentNetworkBinding): Boolean =
-        transport == other.transport && networkIdentity === other.networkIdentity
+        transport == other.transport && networkIdentity == other.networkIdentity
 
     companion object {
         internal fun fromNetwork(
             network: Network,
             transport: IntegratedConsentNetworkTransport,
         ): IntegratedConsentNetworkBinding =
-            IntegratedConsentNetworkBinding(transport, network, network::openConnection)
+            IntegratedConsentNetworkBinding(transport, network.networkHandle, network::openConnection)
 
         internal fun forTest(
             transport: IntegratedConsentNetworkTransport,
@@ -319,13 +304,7 @@ class AndroidNetworkStateProbe(context: Context) {
 
     fun currentIntegratedConsentBinding(): IntegratedConsentNetworkBinding? {
         val (network, transport) = currentNetwork() ?: return null
-        val consentTransport = when (transport) {
-            ActiveNetworkTransport.WIFI -> IntegratedConsentNetworkTransport.WIFI
-            ActiveNetworkTransport.CELLULAR -> IntegratedConsentNetworkTransport.CELLULAR
-            ActiveNetworkTransport.OFFLINE,
-            ActiveNetworkTransport.OTHER,
-            -> return null
-        }
+        val consentTransport = transport.forConsent() ?: return null
         return IntegratedConsentNetworkBinding.fromNetwork(network, consentTransport)
     }
 

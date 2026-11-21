@@ -19,8 +19,8 @@ internal val SIGNUP_DOCUMENT_VERSIONS: Map<String, String> = java.util.Collectio
     "terms_of_service" to "walksafe.terms-of-service.v1",
     "privacy_notice" to "walksafe.privacy-notice.v1",
     "location_terms" to "walksafe.location-terms.v1",
-    "raw_original" to "FP-013-RAW-1.2.0",
-    "automatic_reporting" to "FP-013-AUTO-1.2.0",
+    "raw_original" to "FP-013-RAW-1.3.0",
+    "automatic_reporting" to "FP-013-AUTO-1.3.0",
     "training_reuse" to "FP-013-TRAINING-1.1.0",
 ))
 

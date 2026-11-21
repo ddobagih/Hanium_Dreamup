@@ -65,7 +65,7 @@ def test_diagnostic_head_preserves_latest_report_integrity_guard(mutation):
     with engine.connect() as connection:
         transaction = connection.begin()
         try:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "202610110001"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "202611210001"
             assert admin_report_integrity_boundary_state(connection) is True
             connection.exec_driver_sql(mutation)
             assert admin_report_integrity_boundary_state(connection) is False

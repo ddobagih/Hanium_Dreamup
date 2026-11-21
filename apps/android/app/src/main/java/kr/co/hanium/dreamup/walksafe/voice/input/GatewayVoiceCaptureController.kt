@@ -18,7 +18,7 @@ internal class GatewayVoiceCaptureController(
     private val platform: GatewayVoicePlatform,
     private val scheduler: VoiceInputScheduler,
 ) {
-    private val gatewaySpeechNetworkGate = GatewaySpeechNetworkGate(gatewayEnvironment::networkState)
+    private val gatewaySpeechNetworkGate = GatewaySpeechNetworkGate(gatewayEnvironment::networkAvailable)
     private var gatewayVoiceRecorder: GatewayVoiceRecorder? = null
     private var gatewaySpeechPlayer: GatewayVoicePlayer? = null
     private var gatewaySpeechInteractionGeneration = 0L

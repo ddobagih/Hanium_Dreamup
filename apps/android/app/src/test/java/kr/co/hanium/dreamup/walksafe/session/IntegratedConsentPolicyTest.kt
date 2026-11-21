@@ -121,10 +121,10 @@ class IntegratedConsentPolicyTest {
               "current":true,
               "installation_id":"501e3ad4-e74f-4433-820f-72ac2fdd42ad",
               "request_id":"integrated_consent_request_0001",
-              "policy_version":"FP-013-1.2.0",
+              "policy_version":"FP-013-1.3.0",
               "item_versions":{
-                "raw_source_collection":"FP-013-RAW-1.2.0",
-                "automatic_reporting":"FP-013-AUTO-1.2.0",
+                "raw_source_collection":"FP-013-RAW-1.3.0",
+                "automatic_reporting":"FP-013-AUTO-1.3.0",
                 "mobile_network_transfer":"FP-013-MOBILE-1.0.0",
                 "training_reuse":"FP-013-TRAINING-1.1.0"
               },
@@ -155,7 +155,7 @@ class IntegratedConsentPolicyTest {
         assertTrue(parsed?.selections?.rawSourceCollection == true)
         assertNull(
             validatedIntegratedConsentConfirmationOrNull(
-                valid.replace("FP-013-1.2.0", "FP-013-0.9.0"),
+                valid.replace("FP-013-1.3.0", "FP-013-0.9.0"),
                 "501e3ad4-e74f-4433-820f-72ac2fdd42ad",
                 "b".repeat(64),
             ),

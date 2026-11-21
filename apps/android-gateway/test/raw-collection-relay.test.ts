@@ -444,15 +444,15 @@ test("write gates run before body read and only the Backend receipt has authorit
   assert.equal(preflightRequest.bodyUsed, false);
   assert.equal(calls, 1);
 
-  const cellularRequest = rawWriteRequest("/manifest", body, {
-    [CONSENT_NETWORK_TRANSPORT_HEADER]: "cellular"
+  const offlineRequest = rawWriteRequest("/manifest", body, {
+    [CONSENT_NETWORK_TRANSPORT_HEADER]: "offline"
   });
-  const cellularDenied = await handleGatewayRequest(cellularRequest, {
+  const offlineDenied = await handleGatewayRequest(offlineRequest, {
     fieldLongSessionBindingResolver: bindingResolver,
     fetchImpl: async () => { calls += 1; return assert.fail("must not fetch"); }
   });
-  assert.equal(cellularDenied.status, 422);
-  assert.equal(cellularRequest.bodyUsed, false);
+  assert.equal(offlineDenied.status, 422);
+  assert.equal(offlineRequest.bodyUsed, false);
 
   let resolutions = 0;
   const changesDuringConsent = rawWriteRequest("/manifest", body);

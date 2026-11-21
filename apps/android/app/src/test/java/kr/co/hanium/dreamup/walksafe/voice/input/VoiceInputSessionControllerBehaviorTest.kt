@@ -438,7 +438,7 @@ class VoiceInputSessionControllerBehaviorTest {
         private val session = GatewayFieldSession.verified("https://example.test", "actor", "walksafe_field_session=test", Long.MAX_VALUE)
         val controller = GatewayVoiceCaptureController(environment, object : GatewayVoiceEnvironment {
             override fun networkAllowed(reason: String) = true
-            override fun networkState() = MobileNetworkPreference.WIFI_ONLY to ActiveNetworkTransport.WIFI
+            override fun networkAvailable() = true
             override fun sessionPrerequisitesAllowed() = true
             override fun processSnapshot() = GatewaySessionProcessSnapshot(session, null, 3, false, null, false)
         }, input, output, Presentation(), platform, scheduler)
@@ -640,7 +640,7 @@ class VoiceInputSessionControllerBehaviorTest {
             override fun limitPersistentHandsFreeRecognition() = Unit
         }, output, scheduler, platform, platform, platform, object : GatewayVoiceEnvironment {
             override fun networkAllowed(reason: String) = false
-            override fun networkState() = MobileNetworkPreference.WIFI_ONLY to ActiveNetworkTransport.WIFI
+            override fun networkAvailable() = true
             override fun sessionPrerequisitesAllowed() = false
             override fun processSnapshot() = GatewaySessionProcessSnapshot(null, null, 0, false, null, false)
         }, NoDiagnostics).also { output.core = it }

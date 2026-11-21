@@ -56,7 +56,7 @@ class IntegratedConsentControllerTest {
         restarted.controller.restoreConsentState()
         assertTrue(restarted.controller.screenState().draft.mobileNetworkTransfer)
         assertNotNull(restarted.authority.cachedConfirmationOrNull())
-        assertFalse(restarted.networkController.isGatewayFeatureNetworkAllowed())
+        assertTrue(restarted.networkController.isGatewayFeatureNetworkAllowed())
         val observerOwner = Any()
         val lifecycle = restarted.lifecycle()
         GatewaySessionProcessCoordinator.attach(observerOwner, lifecycle::dispatchGatewayProcessSessionChanged)
@@ -66,7 +66,7 @@ class IntegratedConsentControllerTest {
             restarted.drain()
             assertEquals(0, restarted.fetchExecutions)
             restarted.publish(restarted.session, completedFirstRun())
-            assertFalse("No cellular feature traffic before the fresh server GET", restarted.networkController.isGatewayFeatureNetworkAllowed())
+            assertTrue("Connectivity for ordinary features is independent of purpose consent", restarted.networkController.isGatewayFeatureNetworkAllowed())
             restarted.drain()
             assertEquals("Verified restoration must execute the initial consent GET", 1, restarted.fetchExecutions)
             assertEquals(acknowledged, restarted.authority.currentConfirmationOrNull())
@@ -82,7 +82,7 @@ class IntegratedConsentControllerTest {
         f.controller.onActorBindingChanged(null)
         f.controller.reapplyActorBoundIntegratedConsent()
         assertNull("Logout after fresh GET/apply must retire even a receipt originally restored from disk", f.authority.cachedConfirmationOrNull())
-        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+        assertTrue(f.networkController.isGatewayFeatureNetworkAllowed())
     }
 
     @Test fun startupNullNeverOpensRestoredAuthorityAndDifferentActorStillRetiresIt() {
@@ -93,7 +93,7 @@ class IntegratedConsentControllerTest {
         repeat(2) { f.controller.onActorBindingChanged(null) }
         assertNotNull(f.authority.cachedConfirmationOrNull())
         assertNull(f.authority.currentConfirmationOrNull())
-        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+        assertTrue(f.networkController.isGatewayFeatureNetworkAllowed())
         assertNull(f.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
         val other = GatewayFieldSession.verified(ORIGIN, "123e4567-e89b-42d3-a456-426614174999",
             "walksafe_field_session=other-controller-test-token-00001", Long.MAX_VALUE)
@@ -101,7 +101,7 @@ class IntegratedConsentControllerTest {
         assertNull(f.authority.cachedConfirmationOrNull())
         assertFalse(f.controller.screenState().draft.mobileNetworkTransfer)
         assertEquals(bytes, f.store.values[PREF_INTEGRATED_CONSENT_SERVER_CONFIRMATION])
-        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+        assertTrue(f.networkController.isGatewayFeatureNetworkAllowed())
     }
 
     @Test fun startupNullPreservesPendingWithdrawalAndCorruptMarkerRemainsFailClosed() {
@@ -117,14 +117,14 @@ class IntegratedConsentControllerTest {
         restored.controller.onActorBindingChanged(null)
         assertEquals(pending, restored.controller.screenState().pendingMutation)
         assertFalse(restored.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
-        assertFalse(restored.networkController.isGatewayFeatureNetworkAllowed())
+        assertTrue(restored.networkController.isGatewayFeatureNetworkAllowed())
         val corrupt = Fixture().seedStoredConfirmation()
         corrupt.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED] = "corrupt"
         corrupt.controller.restoreConsentState()
         corrupt.controller.onActorBindingChanged(null)
         assertEquals("corrupt", corrupt.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
         assertEquals(PurposeConsentSyncState.FAIL_CLOSED, corrupt.authority.status(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
-        assertFalse(corrupt.networkController.isGatewayFeatureNetworkAllowed())
+        assertTrue(corrupt.networkController.isGatewayFeatureNetworkAllowed())
     }
 
     @Test fun mobileButtonRetriesSameIntentThroughFailedFetchAndDeniedBootstrapUntilExactAck() {
@@ -565,7 +565,7 @@ class IntegratedConsentControllerTest {
 
     private class Fixture(sensitiveSpec: SensitivePreferenceSpec? = null) : IntegratedConsentController.Remote, IntegratedConsentController.Gateway,
         IntegratedConsentController.Actor, IntegratedConsentController.Activity, IntegratedConsentController.SpeechStorage,
-        IntegratedConsentController.Reports, IntegratedConsentController.RawStorage, IntegratedConsentController.Network,
+        IntegratedConsentController.Reports, IntegratedConsentController.RawStorage,
         IntegratedConsentController.Ui {
         val events = mutableListOf<String>()
         val work = ArrayDeque<Runnable>()
@@ -589,12 +589,12 @@ class IntegratedConsentControllerTest {
         var automaticCleanupSucceeded = true
         val cleanupRetries = mutableListOf<Pair<() -> Unit, Long>>()
         var afterReportApply: (() -> Unit)? = null
-        val controller = IntegratedConsentController(authority, this, this, { events.add("policy-read"); policy }, this, this, this, this, this, this, this,
+        val controller = IntegratedConsentController(authority, this, this, { events.add("policy-read"); policy }, this, this, this, this, this, this,
             Executor { if (rejectExecutor) throw RejectedExecutionException(); work.add(it) }, { main.add(it) },
             wallClockMs = { 1_000L }, randomBytes = { events.add("random"); it.fill(1) }).also { it.initializePersistence(persistence) }
         fun newSession() = GatewayFieldSession.verified(ORIGIN, ACTOR, "walksafe_field_session=consent-controller-test-token-00001", Long.MAX_VALUE)
         var fetchExecutions = 0
-        val networkController = NetworkPreferenceController({ policy }, peer<NetworkPreferenceController.Ports> { name, _ -> when (name) {
+        val networkController = NetworkPreferenceController(peer<NetworkPreferenceController.Ports> { name, _ -> when (name) {
             "isNetworkProbeReady", "isSurfaceInitialized", "isMainThread" -> true
             "currentTransport" -> ActiveNetworkTransport.CELLULAR
             else -> null
@@ -719,7 +719,6 @@ class IntegratedConsentControllerTest {
         override fun automaticRevoked(receipt: String, reporterActorId: String, accountGeneration: Long?): Boolean { events.add("auto-revoked"); return automaticCleanupSucceeded }
         override fun cancelAutomaticCalls() { events.add("cancel-report-auto") }
         override fun scheduleLegacyPurge() { events.add("purge-legacy") }
-        override fun cancelAllCallsForMobileWithdrawal() { events.add("cancel-report-mobile") }
         override fun applyConfirmationAuthority(unchanged: Boolean, guard: IntegratedConsentAuthorityGuard) {
             if (!unchanged || !reportGranted) events.add("cancel-report-all")
             reportGranted = true
@@ -736,9 +735,6 @@ class IntegratedConsentControllerTest {
         override fun holdReceiptUntilDecidedIfReady(receipt: String) { events.add("hold-old:${authority.cachedConfirmationOrNull()?.backendConsentReceiptSha256 == receipt}") }
         override fun resetFieldLogAfterConfirmedConsentIfActive() { events.add("reset-field") }
         override fun confirmedReceiptChangedIfReady(previousReceipt: String?, previousConfirmation: IntegratedConsentConfirmation?, confirmation: IntegratedConsentConfirmation, rawEffective: Boolean) { events.add("raw-change:${confirmation.revision}") }
-        override fun refreshFeaturePolicy() { events.add("refresh-network") }
-        override fun isCellularIfReady() = false
-        override fun cancelGatewayCalls() { events.add("cancel-gateway") }
         override fun postRefresh() { main.add { refresh() } }
         override fun refresh() { events.add("refresh-ui") }
         override fun status(message: String) { events.add("status:$message") }

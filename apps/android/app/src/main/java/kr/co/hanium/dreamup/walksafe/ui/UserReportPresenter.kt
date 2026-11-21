@@ -173,7 +173,7 @@ internal class UserReportPresenter(
                 UserReportFailure.MALFORMED_RESPONSE ->
                     "내 신고 상태 오류: 서버 응답 형식을 확인할 수 없습니다."
                 UserReportFailure.NETWORK_RESTRICTED ->
-                    "내 신고: Wi-Fi에 연결하거나 모바일 데이터 사용을 허용한 뒤 다시 시도하세요."
+                    "내 신고: 인터넷 연결을 확인한 뒤 다시 시도하세요."
                 UserReportFailure.TEMPORARY,
                 null,
                 -> "내 신고 상태 오류: 연결을 확인한 뒤 다시 시도하세요."

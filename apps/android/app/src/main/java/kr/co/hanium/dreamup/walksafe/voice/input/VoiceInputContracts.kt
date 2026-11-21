@@ -252,8 +252,7 @@ internal interface GatewayVoicePlatform {
 }
 internal interface GatewayVoiceEnvironment {
     fun networkAllowed(reason: String): Boolean
-    fun networkState(): Pair<kr.co.hanium.dreamup.walksafe.network.MobileNetworkPreference,
-        kr.co.hanium.dreamup.walksafe.network.ActiveNetworkTransport>
+    fun networkAvailable(): Boolean
     fun sessionPrerequisitesAllowed(): Boolean
     fun processSnapshot(): GatewaySessionProcessSnapshot
 }

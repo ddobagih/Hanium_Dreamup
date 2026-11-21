@@ -25,7 +25,7 @@ class MainActivityPostWalkActivityOriginalStaticTest {
         for (block in listOf(allowed, admit)) {
             assertTrue(block.contains("walkState = currentActivityOriginalWalkState()"))
             assertTrue(block.contains("charging = chargingStateProbe::isCharging"))
-            assertTrue(block.contains("permissionSessionPolicy.snapshot().mobileNetworkPreference"))
+            assertTrue(block.contains("transport = networkStateProbe.currentTransport()"))
         }
         assertTrue(functionBlock("private fun currentActivityOriginalWalkState(").contains("else WalkSessionState.ACTIVE"))
         val transition = functionBlock("private fun transitionWalkSession(")

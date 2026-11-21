@@ -208,7 +208,7 @@ def create_router(settings: Settings) -> APIRouter:
     def consent_bootstrap(
         response: Response,
         installation_id: PrivacyEvidenceId,
-        policy_version: Literal["FP-013-1.2.0"],
+        policy_version: Literal["FP-013-1.3.0"],
         x_walksafe_actor_id: str = Header(alias="x-walksafe-actor-id"),
         x_walksafe_account_generation: str = Header(
             alias="x-walksafe-account-generation"

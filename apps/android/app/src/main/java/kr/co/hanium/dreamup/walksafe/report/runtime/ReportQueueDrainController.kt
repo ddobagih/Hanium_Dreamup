@@ -10,7 +10,6 @@ import kr.co.hanium.dreamup.walksafe.network.GatewayFieldSession
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionProcessSnapshot
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionScope
 import kr.co.hanium.dreamup.walksafe.network.IntegratedConsentNetworkBinding
-import kr.co.hanium.dreamup.walksafe.network.IntegratedConsentNetworkTransport
 import kr.co.hanium.dreamup.walksafe.report.AndroidReportAttemptResult
 import kr.co.hanium.dreamup.walksafe.report.AndroidReportAttemptStore
 import kr.co.hanium.dreamup.walksafe.report.AndroidReportCooldownPolicy
@@ -32,7 +31,6 @@ import kr.co.hanium.dreamup.walksafe.session.AccountDeletionActivityLease
 import kr.co.hanium.dreamup.walksafe.session.IntegratedConsentConfirmation
 import kr.co.hanium.dreamup.walksafe.session.IntegratedConsentItem
 import kr.co.hanium.dreamup.walksafe.session.IntegratedConsentSession
-import kr.co.hanium.dreamup.walksafe.session.PermissionSessionPolicy
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionSnapshot
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionState
@@ -65,7 +63,6 @@ internal class ReportQueueDrainController(
         val attemptStore: () -> AndroidReportAttemptStore,
         val integratedConsent: IntegratedConsentSession,
         val privacyConsent: ReportPrivacyConsentSession,
-        val permissionPolicy: () -> PermissionSessionPolicy,
         val gatewaySnapshot: () -> GatewaySessionProcessSnapshot,
         val walkSnapshot: () -> WalkSessionSnapshot,
         val reporterActorId: () -> String?,
@@ -127,7 +124,6 @@ internal class ReportQueueDrainController(
     private val reportAttemptStore get() = sources.attemptStore()
     private val reportPrivacyConsentSession get() = sources.privacyConsent
     private val integratedConsentSession get() = sources.integratedConsent
-    private val permissionSessionPolicy get() = sources.permissionPolicy()
     private val reportQueueDrainCoordinator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ReportQueueDrainCoordinator(reportQueueStore, cancellationExecutor = reportQueueDrainCancellationExecutor)
     }
@@ -182,8 +178,7 @@ internal class ReportQueueDrainController(
             return null
         }
         val networkTransport = network.currentTransport()
-        val networkPreference = permissionSessionPolicy.snapshot().mobileNetworkPreference
-        if (!AndroidNetworkTransferPolicy.isAllowed(networkPreference, networkTransport)) {
+        if (!AndroidNetworkTransferPolicy.isAllowed(networkTransport)) {
             return null
         }
         val networkBinding = network.currentBinding() ?: return null
@@ -329,23 +324,8 @@ internal class ReportQueueDrainController(
         val transport = network.currentTransport()
         val binding = network.currentBinding() ?: return false
         return binding.matches(transport) &&
-            AndroidNetworkTransferPolicy.isAllowed(
-                permissionSessionPolicy.snapshot().mobileNetworkPreference,
-                transport,
-            ) &&
+            AndroidNetworkTransferPolicy.isAllowed(transport) &&
             confirmation.backendConsentReceiptSha256.isNotEmpty()
-    }
-
-    private fun IntegratedConsentNetworkBinding.matches(
-        transport: ActiveNetworkTransport,
-    ): Boolean = when (transport) {
-        ActiveNetworkTransport.WIFI ->
-            this.transport == IntegratedConsentNetworkTransport.WIFI
-        ActiveNetworkTransport.CELLULAR ->
-            this.transport == IntegratedConsentNetworkTransport.CELLULAR
-        ActiveNetworkTransport.OFFLINE,
-        ActiveNetworkTransport.OTHER,
-        -> false
     }
 
     fun reportQueueDrainContext(
@@ -386,7 +366,6 @@ internal class ReportQueueDrainController(
         } else {
             null
         }
-        val preference = permissionSessionPolicy.snapshot().mobileNetworkPreference
         val networkAllowed =
             runtime.triggerCurrent &&
                 runtime.networkGeneration == trigger.networkGeneration &&
@@ -394,7 +373,7 @@ internal class ReportQueueDrainController(
                 currentBinding != null &&
                 currentBinding.matches(currentTransport) &&
                 trigger.networkBinding.isSameNetworkBinding(currentBinding) &&
-                AndroidNetworkTransferPolicy.isAllowed(preference, currentTransport)
+                AndroidNetworkTransferPolicy.isAllowed(currentTransport)
         return ReportQueueDrainContext(
             walkState = runtime.walkState ?: WalkSessionState.ACTIVE,
             appForeground = runtime.triggerCurrent && this.runtime.isForeground(),

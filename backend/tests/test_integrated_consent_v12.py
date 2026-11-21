@@ -45,12 +45,12 @@ V11_ITEMS = {
     "mobile_network_transfer": "FP-013-MOBILE-1.0.0",
     "training_reuse": "FP-013-TRAINING-1.1.0",
 }
-V12_SIGNUP_VERSIONS = {
+CURRENT_SIGNUP_VERSIONS = {
     "terms_of_service": "walksafe.terms-of-service.v1",
     "privacy_notice": "walksafe.privacy-notice.v1",
     "location_terms": "walksafe.location-terms.v1",
-    "raw_original": "FP-013-RAW-1.2.0",
-    "automatic_reporting": "FP-013-AUTO-1.2.0",
+    "raw_original": "FP-013-RAW-1.3.0",
+    "automatic_reporting": "FP-013-AUTO-1.3.0",
     "training_reuse": "FP-013-TRAINING-1.1.0",
 }
 OLD_INGEST_HASH = "37d67daddfca6121cc6cde66b0375561f49395b3f0c33a4afe757dfe7c2ff013"
@@ -112,10 +112,10 @@ def _v11_event(**updates: object):
 
 
 def test_r3_bumps_only_the_raw_and_automatic_items_and_the_document() -> None:
-    assert PRIVACY_CONSENT_POLICY_VERSION == "FP-013-1.2.0"
+    assert PRIVACY_CONSENT_POLICY_VERSION == "FP-013-1.3.0"
     assert PRIVACY_CONSENT_ITEM_VERSIONS == {
-        "raw_source_collection": "FP-013-RAW-1.2.0",
-        "automatic_reporting": "FP-013-AUTO-1.2.0",
+        "raw_source_collection": "FP-013-RAW-1.3.0",
+        "automatic_reporting": "FP-013-AUTO-1.3.0",
         "mobile_network_transfer": "FP-013-MOBILE-1.0.0",
         "training_reuse": "FP-013-TRAINING-1.1.0",
     }
@@ -149,7 +149,7 @@ def test_r3_bumps_only_the_raw_and_automatic_items_and_the_document() -> None:
             "policy_version": PRIVACY_CONSENT_POLICY_VERSION,
             "item_versions": PRIVACY_CONSENT_ITEM_VERSIONS,
         }
-    ).policy_version == "FP-013-1.2.0"
+    ).policy_version == "FP-013-1.3.0"
 
 
 def test_latest_v11_consent_requires_reconsent_and_keeps_only_the_cas_receipt(
@@ -162,7 +162,7 @@ def test_latest_v11_consent_requires_reconsent_and_keeps_only_the_cas_receipt(
         account_generation=1,
         installation_id="installation_0001",
         policy_version=PRIVACY_CONSENT_POLICY_VERSION,
-        signup_document_versions=V12_SIGNUP_VERSIONS,
+        signup_document_versions=CURRENT_SIGNUP_VERSIONS,
         secret=PRIVACY_SECRET,
     )
     assert response.status == "RECONSENT_REQUIRED"
@@ -171,7 +171,7 @@ def test_latest_v11_consent_requires_reconsent_and_keeps_only_the_cas_receipt(
     assert response.source_receipt_sha256 is None
     assert response.expected_previous_backend_receipt_sha256 == "c" * 64
     assert response.client_revision_floor == 3
-    assert response.policy_version == "FP-013-1.2.0"
+    assert response.policy_version == "FP-013-1.3.0"
 
 
 def test_v11_signup_optional_documents_require_reconsent(
@@ -182,7 +182,7 @@ def test_v11_signup_optional_documents_require_reconsent(
 
     receipt = SimpleNamespace(
         document_versions={
-            **V12_SIGNUP_VERSIONS,
+            **CURRENT_SIGNUP_VERSIONS,
             "raw_original": "FP-013-RAW-1.1.0",
             "automatic_reporting": "FP-013-AUTO-1.1.0",
         },
@@ -196,13 +196,13 @@ def test_v11_signup_optional_documents_require_reconsent(
         account_generation=1,
         installation_id="installation_0001",
         policy_version=PRIVACY_CONSENT_POLICY_VERSION,
-        signup_document_versions=V12_SIGNUP_VERSIONS,
+        signup_document_versions=CURRENT_SIGNUP_VERSIONS,
         secret=PRIVACY_SECRET,
     )
     assert response.status == "RECONSENT_REQUIRED"
     assert response.selections is None
     current = SimpleNamespace(
-        document_versions=dict(V12_SIGNUP_VERSIONS),
+        document_versions=dict(CURRENT_SIGNUP_VERSIONS),
         selections=receipt.selections,
         receipt_sha256="d" * 64,
     )
@@ -212,7 +212,7 @@ def test_v11_signup_optional_documents_require_reconsent(
         account_generation=1,
         installation_id="installation_0001",
         policy_version=PRIVACY_CONSENT_POLICY_VERSION,
-        signup_document_versions=V12_SIGNUP_VERSIONS,
+        signup_document_versions=CURRENT_SIGNUP_VERSIONS,
         secret=PRIVACY_SECRET,
     )
     assert ready.status == "READY" and ready.source == "SIGNUP_CONSENT"
@@ -245,7 +245,7 @@ def test_v11_event_and_v11_bootstrap_query_are_refused(
             account_generation=1,
             installation_id="installation_0001",
             policy_version=V11_POLICY,
-            signup_document_versions=V12_SIGNUP_VERSIONS,
+            signup_document_versions=CURRENT_SIGNUP_VERSIONS,
             secret=PRIVACY_SECRET,
         )
     assert bootstrap.value.status_code == 422
@@ -436,7 +436,7 @@ def test_v12_migration_round_trip_on_postgres(monkeypatch: pytest.MonkeyPatch) -
             assert _ingest_hash(connection) == OLD_INGEST_HASH
             assert _runtime_report_insert(connection, login_role) is None
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "202610110001")
         with disposable_engine.connect() as connection:
             assert connection.execute(
                 text("SELECT version_num FROM public.alembic_version")
@@ -454,12 +454,12 @@ def test_v12_migration_round_trip_on_postgres(monkeypatch: pytest.MonkeyPatch) -
         with disposable_engine.connect() as connection:
             assert _ingest_hash(connection) == OLD_INGEST_HASH
             assert integrity.admin_report_integrity_boundary_state(connection) is True
-        command.upgrade(config, "head")
+        command.upgrade(config, "202610110001")
 
         _insert_event(
             SessionFactory,
-            policy=PRIVACY_CONSENT_POLICY_VERSION,
-            items=PRIVACY_CONSENT_ITEM_VERSIONS,
+            policy="FP-013-1.2.0",
+            items={k: v.replace("1.3.0", "1.2.0") for k, v in PRIVACY_CONSENT_ITEM_VERSIONS.items()},
             revision=2,
         )
         with disposable_engine.connect() as connection:
@@ -489,17 +489,43 @@ def test_v12_migration_round_trip_on_postgres(monkeypatch: pytest.MonkeyPatch) -
         with pytest.raises(SQLAlchemyError) as predecessor_insert:
             _insert_event(
                 SessionFactory,
-                policy=PRIVACY_CONSENT_POLICY_VERSION,
-                items=PRIVACY_CONSENT_ITEM_VERSIONS,
+                policy="FP-013-1.2.0",
+                items={k: v.replace("1.3.0", "1.2.0") for k, v in PRIVACY_CONSENT_ITEM_VERSIONS.items()},
                 revision=3,
             )
         assert getattr(predecessor_insert.value.orig, "sqlstate", None) == "23514"
-        command.upgrade(config, "head")
+        command.upgrade(config, "202610110001")
         with disposable_engine.connect() as connection:
             assert connection.execute(
                 text("SELECT version_num FROM public.alembic_version")
             ).scalar_one() == "202610110001"
             assert _ingest_hash(connection) == NEW_INGEST_HASH
+            assert integrity.admin_report_integrity_boundary_state(connection) is True
+            assert _runtime_report_insert(connection, login_role) is None
+
+        # A v1.2 event never grants permission for the new cellular upload disclosure.
+        command.upgrade(config, "head")
+        with disposable_engine.connect() as connection:
+            assert integrity.admin_report_integrity_boundary_state(connection) is True
+            assert _runtime_report_insert(connection, login_role) == "23514"
+        _insert_event(
+            SessionFactory, policy=PRIVACY_CONSENT_POLICY_VERSION,
+            items=PRIVACY_CONSENT_ITEM_VERSIONS, revision=3,
+        )
+        with disposable_engine.connect() as connection:
+            assert _runtime_report_insert(connection, login_role) is None
+
+        with pytest.raises(RuntimeError, match="Cannot downgrade past consent v1.2"):
+            command.downgrade(config, "202609300005")
+        command.downgrade(config, "-1")
+        with disposable_engine.connect() as connection:
+            assert integrity.admin_report_integrity_boundary_state(connection) is True
+            assert _runtime_report_insert(connection, login_role) == "23514"
+            assert connection.scalar(text(
+                "SELECT count(*) FROM public.privacy_consent_events WHERE policy_version = 'FP-013-1.3.0'"
+            )) == 1
+        command.upgrade(config, "head")
+        with disposable_engine.connect() as connection:
             assert integrity.admin_report_integrity_boundary_state(connection) is True
             assert _runtime_report_insert(connection, login_role) is None
     finally:

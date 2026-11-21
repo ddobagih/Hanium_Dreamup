@@ -138,8 +138,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
                 else -> guidanceBinding().nativeGuidanceCancelButton
             }
             NativeUiPage.VOICE_COMMAND -> voiceBinding().voiceReportButton
-            NativeUiPage.SETTINGS -> if (settings().mobilePreferenceTarget().isShown)
-                settings().mobilePreferenceTarget() else settings().homeActionTarget()
+            NativeUiPage.SETTINGS -> settings().homeActionTarget()
         } ?: return null
         return object : NativeWorkflowController.FocusTarget {
             override val isShown: Boolean get() = target.isShown

@@ -67,16 +67,13 @@ internal class SettingsPrivacyPresenter(
         val passwordLogin: ButtonPresentation,
     )
 
-    private lateinit var publishedMobilePreference: SettingsPrivacyPanel
     private lateinit var publishedGatewayInput: SettingsPrivacyPanel
     private lateinit var publishedGatewayAction: SettingsPrivacyPanel
     private lateinit var publishedHomeAction: SettingsPrivacyPanel
 
-    fun publishMobilePreferenceTarget() { publishedMobilePreference = settings }
     fun publishGatewayInputTarget() { publishedGatewayInput = settings }
     fun publishGatewayActionTarget() { publishedGatewayAction = settings }
     fun publishHomeActionTarget() { publishedHomeAction = settings }
-    fun mobilePreferenceTarget(): android.widget.Button = publishedMobilePreference.mobileNetworkPreferenceButton
     fun gatewayInputTarget(): android.widget.EditText = publishedGatewayInput.backendFieldTokenInput
     fun gatewayActionTarget(): android.widget.Button = publishedGatewayAction.backendAuthApplyButton
     fun homeActionTarget(): android.widget.Button = publishedHomeAction.nativeSettingsHomeButton
@@ -111,7 +108,7 @@ internal class SettingsPrivacyPresenter(
         val button = when (item) {
             IntegratedConsentItem.RAW_SOURCE_COLLECTION -> settings.reportPrivacyConsentButton
             IntegratedConsentItem.AUTOMATIC_REPORTING -> settings.automaticReportConsentButton
-            IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> settings.mobileNetworkPreferenceButton
+            IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> return
             IntegratedConsentItem.TRAINING_REUSE -> settings.trainingReuseConsentButton
         }
         val presentation = consentButtonPresentation(item, facts)
@@ -128,7 +125,7 @@ internal class SettingsPrivacyPresenter(
     }
 
     fun renderConsentItems(facts: IntegratedConsentFacts) {
-        IntegratedConsentItem.entries.forEach { item ->
+        IntegratedConsentItem.userChoices.forEach { item ->
             val presentation = consentItemPresentation(item, facts)
             val button = onboarding.firstRunIntegratedConsentButtons.getValue(item)
             button.text = presentation.text
@@ -235,15 +232,7 @@ internal class SettingsPrivacyPresenter(
                     PurposeConsentSyncState.UNCONFIRMED,
                     PurposeConsentSyncState.CONFIRMED_DENIED -> "자동 신고 동의 꺼짐 · 켜기"
                 }
-                IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> when (state) {
-                    PurposeConsentSyncState.CONFIRMED_GRANTED -> "모바일 데이터 사용: 허용 · Wi-Fi와 이동통신"
-                    PurposeConsentSyncState.GRANT_PENDING -> "모바일 데이터 사용: 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만"
-                    PurposeConsentSyncState.WITHDRAWAL_PENDING,
-                    PurposeConsentSyncState.WITHDRAWAL_RETRY -> "모바일 데이터 사용: 끄는 중 · 현재 Wi-Fi만"
-                    PurposeConsentSyncState.FAIL_CLOSED -> "서버 통신: 개인정보 처리 잠김"
-                    PurposeConsentSyncState.UNCONFIRMED,
-                    PurposeConsentSyncState.CONFIRMED_DENIED -> "모바일 데이터 사용: 꺼짐 · Wi-Fi만"
-                }
+                IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> error("Legacy transport is not a user choice")
                 IntegratedConsentItem.TRAINING_REUSE -> when (state) {
                     PurposeConsentSyncState.CONFIRMED_GRANTED -> "학습 재사용 동의 철회"
                     PurposeConsentSyncState.GRANT_PENDING -> "학습 재사용 동의 서버 확인 중 (아직 활성 아님)"
@@ -255,9 +244,6 @@ internal class SettingsPrivacyPresenter(
                 }
             }
             val description = when (item) {
-                IntegratedConsentItem.MOBILE_NETWORK_TRANSFER ->
-                    "$text. 검색·경로·서버 음성·신고 통신에 적용됩니다. " +
-                        "계정 로그인·인증·동의 변경·계정 삭제·외부 개인정보 권리 요청에는 모바일 데이터가 사용될 수 있습니다."
                 IntegratedConsentItem.TRAINING_REUSE -> null
                 else -> text
             }
@@ -267,12 +253,12 @@ internal class SettingsPrivacyPresenter(
         private fun itemLabel(item: IntegratedConsentItem): String = when (item) {
             IntegratedConsentItem.RAW_SOURCE_COLLECTION -> "진단 메타데이터 수집"
             IntegratedConsentItem.AUTOMATIC_REPORTING -> "자동신고"
-            IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> "이동통신망 전송"
+            IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> error("Legacy transport is not a user choice")
             IntegratedConsentItem.TRAINING_REUSE -> "학습 재사용"
         }
 
         fun privacySummary(states: Map<IntegratedConsentItem, PurposeConsentSyncState>): String {
-            val summary = IntegratedConsentItem.entries.joinToString(separator = " · ") { item ->
+            val summary = IntegratedConsentItem.userChoices.joinToString(separator = " · ") { item ->
                 val state = when (states.getValue(item)) {
                     PurposeConsentSyncState.UNCONFIRMED -> "서버 미확인"
                     PurposeConsentSyncState.CONFIRMED_DENIED -> "거부 확인"
@@ -308,7 +294,7 @@ internal class SettingsPrivacyPresenter(
         }
 
         fun consentSavePresentation(requestInFlight: Boolean, stage: FirstRunOnboardingStage): ButtonPresentation {
-            val text = if (requestInFlight) "서버 저장 확인 중" else "네 가지 선택을 서버에 저장하고 확인"
+            val text = if (requestInFlight) "서버 저장 확인 중" else "선택을 서버에 저장하고 확인"
             return ButtonPresentation(text, !requestInFlight && stage == FirstRunOnboardingStage.INTEGRATED_CONSENT, text)
         }
 

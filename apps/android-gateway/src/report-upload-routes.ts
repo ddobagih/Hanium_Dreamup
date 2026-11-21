@@ -156,7 +156,7 @@ export async function reportV2(
   try {
     const networkTransport =
       request.headers.get(CONSENT_NETWORK_TRANSPORT_HEADER)?.trim() ?? "";
-    if (networkTransport !== "wifi" && networkTransport !== "cellular") {
+    if (networkTransport !== "wifi" && networkTransport !== "cellular" && networkTransport !== "other") {
       return Response.json(
         {
           detail: {
@@ -179,11 +179,7 @@ export async function reportV2(
         { status: 422, headers: { "cache-control": "no-store" } }
       );
     }
-    const initialRequired: Array<
-      "raw_source_collection" | "automatic_reporting" | "mobile_network_transfer"
-    > = [];
-    if (reportPurpose === "automatic") initialRequired.push("automatic_reporting");
-    if (networkTransport === "cellular") initialRequired.push("mobile_network_transfer");
+    const initialRequired: Array<"automatic_reporting"> = reportPurpose === "automatic" ? ["automatic_reporting"] : [];
     if (!privacyOperationIsCurrent(operation.lease)) return privacyOperationInactive();
     const consentBindingId = consentActorBindingId(operation.lease);
     const consent = await authorizeIntegratedConsentRequest(

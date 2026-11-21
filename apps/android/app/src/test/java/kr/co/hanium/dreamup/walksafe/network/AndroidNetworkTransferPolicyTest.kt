@@ -15,51 +15,10 @@ import org.junit.Test
 
 class AndroidNetworkTransferPolicyTest {
     @Test
-    fun wifiIsAllowedForBothPreferences() {
-        assertTrue(
-            AndroidNetworkTransferPolicy.isAllowed(
-                MobileNetworkPreference.WIFI_ONLY,
-                ActiveNetworkTransport.WIFI,
-            ),
-        )
-        assertTrue(
-            AndroidNetworkTransferPolicy.isAllowed(
-                MobileNetworkPreference.ALLOW_CELLULAR,
-                ActiveNetworkTransport.WIFI,
-            ),
-        )
-    }
-
-    @Test
-    fun cellularRequiresTheIndependentCellularPreference() {
-        assertFalse(
-            AndroidNetworkTransferPolicy.isAllowed(
-                MobileNetworkPreference.WIFI_ONLY,
-                ActiveNetworkTransport.CELLULAR,
-            ),
-        )
-        assertTrue(
-            AndroidNetworkTransferPolicy.isAllowed(
-                MobileNetworkPreference.ALLOW_CELLULAR,
-                ActiveNetworkTransport.CELLULAR,
-            ),
-        )
-    }
-
-    @Test
-    fun offlineIsAlwaysBlockedAndNonCellularTransportRemainsAvailable() {
-        assertFalse(
-            AndroidNetworkTransferPolicy.isAllowed(
-                MobileNetworkPreference.ALLOW_CELLULAR,
-                ActiveNetworkTransport.OFFLINE,
-            ),
-        )
-        assertTrue(
-            AndroidNetworkTransferPolicy.isAllowed(
-                MobileNetworkPreference.WIFI_ONLY,
-                ActiveNetworkTransport.OTHER,
-            ),
-        )
+    fun usableTransportsFollowThePhoneConnection() {
+        ActiveNetworkTransport.entries.forEach { transport ->
+            assertEquals(transport != ActiveNetworkTransport.OFFLINE, AndroidNetworkTransferPolicy.isAllowed(transport))
+        }
     }
 
     @Test
@@ -69,7 +28,6 @@ class AndroidNetworkTransferPolicyTest {
                 ActivityOriginalUploadDecision.BLOCKED_WHILE_WALKING,
                 AndroidActivityOriginalUploadPolicy.decide(
                     ActivityOriginalMotionState.WALKING,
-                    MobileNetworkPreference.ALLOW_CELLULAR,
                     transport,
                 ),
             )
@@ -101,71 +59,15 @@ class AndroidNetworkTransferPolicyTest {
     }
 
     @Test
-    fun stationaryWifiAllowsActivityOriginalUploadForBothPreferences() {
-        MobileNetworkPreference.entries.forEach { preference ->
-            assertEquals(
-                ActivityOriginalUploadDecision.WIFI_ALLOWED,
-                AndroidActivityOriginalUploadPolicy.decide(
-                    ActivityOriginalMotionState.STATIONARY,
-                    preference,
-                    ActiveNetworkTransport.WIFI,
-                ),
-            )
-        }
-    }
-
-    @Test
-    fun stationaryCellularRequiresExplicitOptInForActivityOriginalUpload() {
-        assertEquals(
-            ActivityOriginalUploadDecision.APPROVED_CELLULAR_ALLOWED,
-            AndroidActivityOriginalUploadPolicy.decide(
-                ActivityOriginalMotionState.STATIONARY,
-                MobileNetworkPreference.ALLOW_CELLULAR,
-                ActiveNetworkTransport.CELLULAR,
-            ),
+    fun stationaryTransferUsesTheCurrentTransport() {
+        val expected = mapOf(
+            ActiveNetworkTransport.WIFI to ActivityOriginalUploadDecision.WIFI_ALLOWED,
+            ActiveNetworkTransport.CELLULAR to ActivityOriginalUploadDecision.CELLULAR_ALLOWED,
+            ActiveNetworkTransport.OTHER to ActivityOriginalUploadDecision.OTHER_ALLOWED,
+            ActiveNetworkTransport.OFFLINE to ActivityOriginalUploadDecision.FAIL_CLOSED,
         )
-        assertEquals(
-            ActivityOriginalUploadDecision.QUEUED_UNTIL_WIFI,
-            AndroidActivityOriginalUploadPolicy.decide(
-                ActivityOriginalMotionState.STATIONARY,
-                MobileNetworkPreference.WIFI_ONLY,
-                ActiveNetworkTransport.CELLULAR,
-            ),
-        )
-    }
-
-    @Test
-    fun unspecifiedPreferenceFailsBackToWifiOnlyQueueing() {
-        val fallback = MobileNetworkPreference.fromWireValue(null)
-        assertEquals(MobileNetworkPreference.WIFI_ONLY, fallback)
-        assertEquals(
-            MobileNetworkPreference.WIFI_ONLY,
-            MobileNetworkPreference.fromWireValue("unexpected"),
-        )
-        assertEquals(
-            ActivityOriginalUploadDecision.QUEUED_UNTIL_WIFI,
-            AndroidActivityOriginalUploadPolicy.decide(
-                ActivityOriginalMotionState.STATIONARY,
-                fallback,
-                ActiveNetworkTransport.CELLULAR,
-            ),
-        )
-    }
-
-    @Test
-    fun stationaryOtherAndOfflineActivityOriginalTransfersFailClosed() {
-        listOf(
-            ActiveNetworkTransport.OTHER,
-            ActiveNetworkTransport.OFFLINE,
-        ).forEach { transport ->
-            assertEquals(
-                ActivityOriginalUploadDecision.FAIL_CLOSED,
-                AndroidActivityOriginalUploadPolicy.decide(
-                    ActivityOriginalMotionState.STATIONARY,
-                    MobileNetworkPreference.ALLOW_CELLULAR,
-                    transport,
-                ),
-            )
+        for ((transport, decision) in expected) {
+            assertEquals(decision, AndroidActivityOriginalUploadPolicy.decide(ActivityOriginalMotionState.STATIONARY, transport))
         }
     }
 
@@ -245,7 +147,6 @@ class AndroidNetworkTransferPolicyTest {
             ActivityOriginalUploadDecision.FAIL_CLOSED,
             AndroidActivityOriginalUploadPolicy.decide(
                 ActivityOriginalMotionState.UNKNOWN,
-                MobileNetworkPreference.ALLOW_CELLULAR,
                 ActiveNetworkTransport.WIFI,
             ),
         )
@@ -265,7 +166,6 @@ class AndroidNetworkTransferPolicyTest {
                     walkState = WalkSessionState.ENDED,
                     consentAllowed = true,
                     charging = { true },
-                    preference = MobileNetworkPreference.WIFI_ONLY,
                     transport = ActiveNetworkTransport.WIFI,
                 ) {
                     order.add("enqueue-start")
@@ -296,7 +196,6 @@ class AndroidNetworkTransferPolicyTest {
                     walkState = WalkSessionState.ACTIVE,
                     consentAllowed = true,
                     charging = { true },
-                    preference = MobileNetworkPreference.WIFI_ONLY,
                     transport = ActiveNetworkTransport.WIFI,
                     action = { error("an active walk must not re-enter") },
                 ),
@@ -318,7 +217,6 @@ class AndroidNetworkTransferPolicyTest {
                 walkState = WalkSessionState.PAUSED,
                 consentAllowed = true,
                 charging = { true },
-                preference = MobileNetworkPreference.ALLOW_CELLULAR,
                 transport = ActiveNetworkTransport.WIFI,
             ) { actionRan.set(true) },
         )
@@ -331,7 +229,6 @@ class AndroidNetworkTransferPolicyTest {
                 walkState = WalkSessionState.SAFE_STOP,
                 consentAllowed = true,
                 charging = { true },
-                preference = MobileNetworkPreference.WIFI_ONLY,
                 transport = ActiveNetworkTransport.WIFI,
                 action = {},
             ),
@@ -342,7 +239,6 @@ class AndroidNetworkTransferPolicyTest {
                     walkState = after,
                     consentAllowed = true,
                     charging = { true },
-                    preference = MobileNetworkPreference.WIFI_ONLY,
                     transport = ActiveNetworkTransport.WIFI,
                     action = {},
                 ),
@@ -351,43 +247,42 @@ class AndroidNetworkTransferPolicyTest {
     }
 
     @Test
-    fun postWalkAdmissionNeedsConsentChargingAndTheNetworkSettingButNoStillness() {
+    fun postWalkAdmissionNeedsConsentChargingAndConnectivity() {
         val decide = { state: WalkSessionState, consent: Boolean, charging: Boolean,
-            preference: MobileNetworkPreference, transport: ActiveNetworkTransport ->
-            AndroidActivityOriginalUploadPolicy.decideAfterWalk(state, consent, { charging }, preference, transport)
+            transport: ActiveNetworkTransport ->
+            AndroidActivityOriginalUploadPolicy.decideAfterWalk(state, consent, { charging }, transport)
         }
         assertEquals(
             ActivityOriginalUploadDecision.BLOCKED_WHILE_WALKING,
-            decide(WalkSessionState.ACTIVE, true, true, MobileNetworkPreference.WIFI_ONLY, ActiveNetworkTransport.WIFI),
+            decide(WalkSessionState.ACTIVE, true, true, ActiveNetworkTransport.WIFI),
         )
         assertEquals(
             ActivityOriginalUploadDecision.FAIL_CLOSED,
-            decide(WalkSessionState.ENDED, false, true, MobileNetworkPreference.WIFI_ONLY, ActiveNetworkTransport.WIFI),
+            decide(WalkSessionState.ENDED, false, true, ActiveNetworkTransport.WIFI),
         )
         assertEquals(
             ActivityOriginalUploadDecision.QUEUED_UNTIL_CHARGING,
-            decide(WalkSessionState.ENDED, true, false, MobileNetworkPreference.WIFI_ONLY, ActiveNetworkTransport.WIFI),
+            decide(WalkSessionState.ENDED, true, false, ActiveNetworkTransport.WIFI),
         )
         assertEquals(
             ActivityOriginalUploadDecision.WIFI_ALLOWED,
-            decide(WalkSessionState.ENDED, true, true, MobileNetworkPreference.WIFI_ONLY, ActiveNetworkTransport.WIFI),
+            decide(WalkSessionState.ENDED, true, true, ActiveNetworkTransport.WIFI),
         )
         assertEquals(
-            ActivityOriginalUploadDecision.QUEUED_UNTIL_WIFI,
-            decide(WalkSessionState.ENDED, true, true, MobileNetworkPreference.WIFI_ONLY, ActiveNetworkTransport.CELLULAR),
+            ActivityOriginalUploadDecision.CELLULAR_ALLOWED,
+            decide(WalkSessionState.ENDED, true, true, ActiveNetworkTransport.CELLULAR),
         )
-        // transfer-F4: after the walk originals follow the RAW rule (Wi-Fi only) even with mobile data allowed.
         assertEquals(
-            ActivityOriginalUploadDecision.QUEUED_UNTIL_WIFI,
-            decide(WalkSessionState.READY, true, true, MobileNetworkPreference.ALLOW_CELLULAR, ActiveNetworkTransport.CELLULAR),
+            ActivityOriginalUploadDecision.CELLULAR_ALLOWED,
+            decide(WalkSessionState.READY, true, true, ActiveNetworkTransport.CELLULAR),
         )
         assertEquals(
             ActivityOriginalUploadDecision.WIFI_ALLOWED,
-            decide(WalkSessionState.READY, true, true, MobileNetworkPreference.ALLOW_CELLULAR, ActiveNetworkTransport.WIFI),
+            decide(WalkSessionState.READY, true, true, ActiveNetworkTransport.WIFI),
         )
         assertEquals(
             ActivityOriginalUploadDecision.FAIL_CLOSED,
-            decide(WalkSessionState.ENDED, true, true, MobileNetworkPreference.ALLOW_CELLULAR, ActiveNetworkTransport.OFFLINE),
+            decide(WalkSessionState.ENDED, true, true, ActiveNetworkTransport.OFFLINE),
         )
     }
 
@@ -400,7 +295,6 @@ class AndroidNetworkTransferPolicyTest {
                 walkState = WalkSessionState.ACTIVE,
                 consentAllowed = true,
                 charging = { reads += 1; true },
-                preference = MobileNetworkPreference.WIFI_ONLY,
                 transport = ActiveNetworkTransport.WIFI,
             ),
         )
@@ -410,7 +304,6 @@ class AndroidNetworkTransferPolicyTest {
                 walkState = WalkSessionState.ENDED,
                 consentAllowed = true,
                 charging = { error("battery state unreadable") },
-                preference = MobileNetworkPreference.WIFI_ONLY,
                 transport = ActiveNetworkTransport.WIFI,
             ),
         )

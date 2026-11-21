@@ -126,7 +126,7 @@ type RawHeaderBinding = {
   consentReceiptSha256: string | null;
   chunkSha256: string | null;
   commitSha256: string | null;
-  networkTransport: "wifi" | "cellular" | null;
+  networkTransport: "wifi" | "cellular" | "other" | null;
 };
 
 type ExactBodyResult =
@@ -220,8 +220,7 @@ function rawHeaders(request: Request, route: RawCollectionRoute): RawHeaderBindi
       (!chunkSha256 || !LOWER_SHA256.test(chunkSha256))) ||
     (route.operation === "COMMIT" &&
       (!commitSha256 || !LOWER_SHA256.test(commitSha256))) ||
-    (write && networkTransport !== "wifi" && networkTransport !== "cellular") ||
-    (write && purpose === "GENERAL_RAW" && networkTransport !== "wifi") ||
+    (write && networkTransport !== "wifi" && networkTransport !== "cellular" && networkTransport !== "other") ||
     (route.operation !== "PUT_CHUNK" && request.headers.has(RAW_CHUNK_SHA256_HEADER)) ||
     (route.operation !== "COMMIT" && request.headers.has(RAW_COMMIT_SHA256_HEADER)) ||
     (!write && (
@@ -236,7 +235,7 @@ function rawHeaders(request: Request, route: RawCollectionRoute): RawHeaderBindi
     consentReceiptSha256,
     chunkSha256,
     commitSha256,
-    networkTransport: networkTransport as "wifi" | "cellular" | null
+    networkTransport: networkTransport as "wifi" | "cellular" | "other" | null
   };
 }
 
@@ -315,10 +314,9 @@ async function writeGate(
   const walkRefused = endedWalkGate(binding, headers.walkId, "initial");
   if (walkRefused) return walkRefused;
   const required: Array<
-    "raw_source_collection" | "automatic_reporting" | "mobile_network_transfer"
+    "raw_source_collection" | "automatic_reporting"
   > = ["raw_source_collection"];
   if (headers.purpose === "AUTO_REPORT") required.push("automatic_reporting");
-  if (headers.networkTransport === "cellular") required.push("mobile_network_transfer");
   const consent = await authorizeIntegratedConsentRequest(
     request,
     required,

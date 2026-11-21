@@ -15,87 +15,12 @@ class MainActivityMobileNetworkSettingsStaticTest {
         File("src/main/java/kr/co/hanium/dreamup/walksafe/ui/SettingsPrivacyPresenter.kt").readText()
 
     @Test
-    fun mobileDataControlIsAttachedToTheUserSettingsScreen() {
-        val settings = ReportStaticSourceInspector.blockAfter(
-            panelSource,
-            "val privacySettingsControls: LinearLayout = LinearLayout(context).apply",
-        )
-
-        assertTrue(settings.contains("addView(mobileNetworkPreferenceButton)"))
-        assertFalse(settings.contains("addView(TextView("))
-        val button = ReportStaticSourceInspector.blockAfter(
-            panelSource,
-            "val mobileNetworkPreferenceButton: Button = Button(context).apply",
-        )
-        assertTrue(button.contains("setOnClickListener { actions.onMobileNetworkPreference() }"))
-        assertTrue(source.contains("val settingsPanel = SettingsPrivacyPanel("))
-        assertTrue(source.contains("onMobileNetworkPreference = { onMobileNetworkPreferenceButtonClicked() }"))
-        assertTrue(source.contains("settingsPrivacyPresenter = SettingsPrivacyPresenter(settingsPanel, onboardingPanel)"))
-        assertTrue(
-            ReportStaticSourceInspector.appearsInOrder(
-                source,
-                "settingsPrivacyPresenter = SettingsPrivacyPresenter(settingsPanel, onboardingPanel)",
-                "updateMobileNetworkPreferenceUi()",
-            ),
-        )
-        val spoken = MainActivityRefactorSource.function(source, "private fun updateMobileNetworkPreferenceUi")
-        assertTrue(spoken.contains("settingsPrivacyPresenter.renderConsentButton("))
-        assertTrue(spoken.contains("IntegratedConsentItem.MOBILE_NETWORK_TRANSFER"))
-        val render = ReportStaticSourceInspector.functionBlock(presenterSource, "fun renderConsentButton")
-        val presentation = ReportStaticSourceInspector.functionBlock(presenterSource, "fun consentButtonPresentation")
-        assertTrue(render.contains("button.contentDescription = it"))
-        assertTrue(presentation.contains("계정 로그인·인증·동의 변경·계정 삭제·외부 개인정보 권리 요청"))
-    }
-
-    @Test
-    fun mobileDataChangeUsesTheExistingServerConfirmedConsentFlow() {
-        val click = MainActivityRefactorSource.function(
-            source,
-            "private fun onMobileNetworkPreferenceButtonClicked",
-        )
-        val display = MainActivityRefactorSource.function(
-            source,
-            "private fun updateMobileNetworkPreferenceUi",
-        )
-
-        assertTrue(click.contains("IntegratedConsentItem.MOBILE_NETWORK_TRANSFER"))
-        assertTrue(click.contains("persistIntegratedConsentDraft(announce = true)"))
-        assertFalse(click.contains("setMobileNetworkPreference("))
-        assertTrue(display.contains("integratedConsentSession.status("))
-        assertTrue(display.contains("settingsPrivacyPresenter.renderConsentButton("))
-        assertTrue(display.contains("SettingsPrivacyPresenter.ConsentFacts("))
-        val presentation = ReportStaticSourceInspector.functionBlock(presenterSource, "fun consentButtonPresentation")
-        val render = ReportStaticSourceInspector.functionBlock(presenterSource, "fun renderConsentButton")
-        assertTrue(presentation.contains("PurposeConsentSyncState.GRANT_PENDING"))
-        assertTrue(presentation.contains("아직 활성 아님"))
-        assertTrue(render.contains("button.contentDescription = it"))
-    }
-
-    @Test
-    fun mobileDataWithdrawalBlocksTransfersBeforeServerConfirmation() {
-        val withdrawal = MainActivityRefactorSource.function(
-            source,
-            "private fun applyImmediateConsentWithdrawals",
-        ).substringAfter("IntegratedConsentItem.MOBILE_NETWORK_TRANSFER ->")
-            .substringBefore("IntegratedConsentItem.TRAINING_REUSE ->")
-
-        assertTrue(withdrawal.contains("MobileNetworkPreference.WIFI_ONLY"))
-        assertTrue(withdrawal.contains("network.isCellularIfReady()"))
-        assertTrue(withdrawal.contains("network.cancelGatewayCalls()"))
-        assertTrue(withdrawal.contains("reports.cancelAllCallsForMobileWithdrawal()"))
-        assertTrue(withdrawal.contains("network.refreshFeaturePolicy()"))
-        val composition = MainActivityRefactorSource.composition(source, "integratedConsentController")
-        assertTrue(composition.contains("reports = ports.reports"))
-        assertTrue(composition.contains("network = ports.network"))
-        val participants = MainActivityRefactorSource.factory(source, "createPrivacyConsent")
-        assertTrue(participants.contains("privacyAuthority.createIntegratedConsentController"))
-        assertTrue(participants.contains("reports = object : IntegratedConsentController.Reports"))
-        assertTrue(participants.contains("network = object : IntegratedConsentController.Network"))
-        assertTrue(participants.contains("override fun isCellularIfReady() = ::networkStateProbe.isInitialized && networkStateProbe.currentTransport() == ActiveNetworkTransport.CELLULAR"))
-        assertTrue(participants.contains("override fun cancelGatewayCalls() = cancelGatewayNetworkCalls()"))
-        val cancellation = ReportStaticSourceInspector.functionBlock(participants, "override fun cancelAllCallsForMobileWithdrawal")
-        assertTrue(cancellation.contains("reportConsent().cancelActiveCalls()"))
-        assertTrue(participants.contains("override fun refreshFeaturePolicy() = refreshGatewayFeatureNetworkPolicy()"))
+    fun settingsExposesOnlyPurposeControls() {
+        assertFalse(panelSource.contains("mobileNetworkPreferenceButton"))
+        assertFalse(source.contains("onMobileNetworkPreferenceButtonClicked"))
+        assertTrue(panelSource.contains("addView(automaticReportConsentButton)"))
+        assertTrue(panelSource.contains("addView(reportPrivacyConsentButton)"))
+        assertTrue(panelSource.contains("addView(trainingReuseConsentButton)"))
     }
 
     @Test
@@ -119,9 +44,7 @@ class MainActivityMobileNetworkSettingsStaticTest {
         val voiceComposition = MainActivityRefactorSource.composition(source, "voiceInputController")
         assertTrue(voiceComposition.contains("override fun sessionPrerequisitesAllowed() ="))
         assertTrue(voiceComposition.contains("isGatewayFeatureNetworkAllowed() && isActivityForeground"))
-        val networkState = MainActivityRefactorSource.function(source, "fun gatewayFeatureNetworkState(")
-        assertTrue(networkState.contains("permissionSessionPolicy().snapshot().mobileNetworkPreference"))
-        assertFalse(networkState.contains("integratedConsentDraft"))
+        assertTrue(voiceComposition.contains("override fun networkAvailable() = isGatewayFeatureNetworkAllowed()"))
     }
 
     @Test

@@ -33,8 +33,8 @@ SIGNUP_VERSIONS = {
     "terms_of_service": "walksafe.terms-of-service.v1",
     "privacy_notice": "walksafe.privacy-notice.v1",
     "location_terms": "walksafe.location-terms.v1",
-    "raw_original": "FP-013-RAW-1.2.0",
-    "automatic_reporting": "FP-013-AUTO-1.2.0",
+    "raw_original": "FP-013-RAW-1.3.0",
+    "automatic_reporting": "FP-013-AUTO-1.3.0",
     "training_reuse": "FP-013-TRAINING-1.1.0",
 }
 
@@ -149,7 +149,7 @@ def test_v11_request_is_required_nullable_and_strict() -> None:
         "expected_previous_backend_receipt_sha256": None,
     }
     assert PrivacyConsentEventV2.model_validate(payload).policy_version == (
-        "FP-013-1.2.0"
+        "FP-013-1.3.0"
     )
     for invalid in (
         {key: value for key, value in payload.items() if key != "expected_previous_backend_receipt_sha256"},

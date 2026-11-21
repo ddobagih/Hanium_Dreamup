@@ -803,7 +803,7 @@ test("S19-54 real HTTP route matrix follows OpenAPI methods with concealed and q
     assert.equal(JSON.parse(bootstrap.body).detail.code,
       "integrated_consent_bootstrap_query_invalid");
     assert.equal(JSON.parse(bootstrap.body).detail.required_policy_version,
-      "FP-013-1.2.0");
+      "FP-013-1.3.0");
     const integrated = await rawBodyRequest(port, "POST",
       "/privacy/rights?control=integrated-consent", { cookie }, "");
     assert.equal(integrated.status, 405);

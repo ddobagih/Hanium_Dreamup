@@ -214,7 +214,7 @@ class PermissionSessionPolicyTest {
     }
 
     @Test
-    fun immediateLocalMobileWithdrawalBlocksCellularEvenBeforeServerReceiptRefresh() {
+    fun historicalPreferenceIsPreservedWithoutBlockingInternet() {
         val policy = PermissionSessionPolicy(
             PermissionSessionSnapshot(
                 actorId = "walker-1",
@@ -223,20 +223,9 @@ class PermissionSessionPolicyTest {
             ),
         )
         policy.setMobileNetworkPreference(MobileNetworkPreference.WIFI_ONLY)
-        val localPreference = policy.snapshot().mobileNetworkPreference
-
-        assertFalse(
-            AndroidNetworkTransferPolicy.isAllowed(
-                localPreference,
-                ActiveNetworkTransport.CELLULAR,
-            ),
-        )
-        assertTrue(
-            AndroidNetworkTransferPolicy.isAllowed(
-                localPreference,
-                ActiveNetworkTransport.WIFI,
-            ),
-        )
+        assertEquals(MobileNetworkPreference.WIFI_ONLY, policy.snapshot().mobileNetworkPreference)
+        assertTrue(AndroidNetworkTransferPolicy.isAllowed(ActiveNetworkTransport.CELLULAR))
+        assertTrue(AndroidNetworkTransferPolicy.isAllowed(ActiveNetworkTransport.WIFI))
     }
 
     @Test

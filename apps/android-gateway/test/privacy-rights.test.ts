@@ -532,6 +532,7 @@ test("tombstone rejects old access and refresh before replay retries revocation"
       method: "POST",
       headers: {
         ...reportHeaders,
+        [CONSENT_NETWORK_TRANSPORT_HEADER]: "cellular",
         "x-walksafe-report-purpose": "automatic"
       },
       body: reportForm(true)

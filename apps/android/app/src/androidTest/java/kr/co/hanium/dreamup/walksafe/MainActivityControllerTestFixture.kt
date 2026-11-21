@@ -664,7 +664,6 @@ internal object MainActivityControllerTestFixture {
         "accountPasswordConfirmationInput" to UiBinding("accountAccessPresenter", "publishedInputs", "accountPasswordConfirmationInput", NativeUiPublication.Target.ACCOUNT_PASSWORD_CONFIRMATION_INPUT),
         "accountOtpInput" to UiBinding("accountAccessPresenter", "publishedInputs", "accountOtpInput", NativeUiPublication.Target.ACCOUNT_OTP_INPUT),
         "accountAccessControls" to UiBinding("accountAccessPresenter", "publishedRoot", "accountAccessControls", NativeUiPublication.Target.ACCOUNT_ACCESS_CONTROLS),
-        "mobileNetworkPreferenceButton" to UiBinding("settingsPrivacyPresenter", "publishedMobilePreference", "mobileNetworkPreferenceButton", NativeUiPublication.Target.MOBILE_NETWORK_PREFERENCE_BUTTON),
         "backendFieldTokenInput" to UiBinding("settingsPrivacyPresenter", "publishedGatewayInput", "backendFieldTokenInput", NativeUiPublication.Target.BACKEND_FIELD_TOKEN_INPUT),
         "backendAuthApplyButton" to UiBinding("settingsPrivacyPresenter", "publishedGatewayAction", "backendAuthApplyButton", NativeUiPublication.Target.BACKEND_AUTH_APPLY_BUTTON),
         "nativeSettingsHomeButton" to UiBinding("settingsPrivacyPresenter", "publishedHomeAction", "nativeSettingsHomeButton", NativeUiPublication.Target.NATIVE_SETTINGS_HOME_BUTTON),

@@ -76,18 +76,18 @@ class RawPostWalkUploadTest {
     }
 
     @Test
-    fun mobileDataWithoutTheWifiConditionHoldsTheRawUpload() {
+    fun offlineHoldsTheSegmentAndCellularResumesWithTheOriginalReceipt() {
         val rig = PostWalkRawRig()
         assertEquals(RawMetadataCaptureResult.CAPTURED, rig.capture(NP_WALK_1))
         rig.coordinator.onWalkEnded(rig.after(NP_WALK_1))
-
-        assertNull(
-            rig.coordinator.startNextUpload {
-                rig.after(NP_WALK_1, transport = ActiveNetworkTransport.CELLULAR)
-            },
-        )
-        assertEquals(0, rig.client.calls)
+        assertNull(rig.coordinator.startNextUpload { rig.after(NP_WALK_1, transport = ActiveNetworkTransport.OFFLINE) })
         assertEquals(1, rig.storage.collectionCount)
+        val call = requireNotNull(rig.coordinator.startNextUpload {
+            rig.after(NP_WALK_1, transport = ActiveNetworkTransport.CELLULAR)
+        })
+        assertEquals(RawCollectionUploadOutcome.DELETED_AFTER_EXACT_RECEIPT, call.execute())
+        assertEquals(listOf(NP_WALK_1), rig.client.sentWalkIds)
+        assertEquals(listOf(NP_CONSENT_SHA), rig.client.sentConsentReceipts)
     }
 
     @Test

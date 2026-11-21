@@ -52,10 +52,8 @@ import {
   writeState
 } from "./integrated-consent-store.js";
 
-// Owner decision R3 (2026-09-29): RAW and automatic reports are sent after the walk ends, a
-// substantive change of both disclosures, so those items and the document are 1.2.0. A stored
-// 1.1.0 confirmation no longer authorizes any request; the app asks again through bootstrap.
-export const INTEGRATED_CONSENT_POLICY_VERSION = "FP-013-1.2.0";
+// v1.3 covers post-walk uploads on the current internet connection.
+export const INTEGRATED_CONSENT_POLICY_VERSION = "FP-013-1.3.0";
 
 export const INTEGRATED_CONSENT_CONTROL = "integrated-consent";
 

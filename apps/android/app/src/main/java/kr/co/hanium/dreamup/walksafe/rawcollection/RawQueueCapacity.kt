@@ -47,7 +47,7 @@ internal const val RAW_NO_PROFILE_WALK_SEGMENTS = 2
 
 /**
  * S1617-18 / owner decision 3(b) (2026-09-29): a sealed segment now waits until its walk has ended
- * and the post-walk upload (Wi-Fi while charging) sends it under its original walk id, so segments
+ * and the post-walk upload (connected while charging) sends it under its original walk id, so segments
  * of earlier walks are uploadable and count. Without an approved profile the phone keeps at most
  * this many uploadable segments of all walks together, the ACTIVE one included: the existing
  * conservative count [RAW_NO_PROFILE_WALK_SEGMENTS] is reused as the total until the

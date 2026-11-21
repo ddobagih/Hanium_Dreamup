@@ -291,7 +291,7 @@ internal class FirstRunOnboardingPresenter(
                     add(firstRunIntegratedConsentDisclosureText)
                     add(firstRunConsentCountText)
                     add(firstRunConsentAllButton)
-                    IntegratedConsentItem.entries.forEach { item ->
+                    IntegratedConsentItem.userChoices.forEach { item ->
                         add(firstRunConsentClauseTexts.getValue(item))
                         add(firstRunIntegratedConsentButtons.getValue(item))
                     }
@@ -501,7 +501,7 @@ internal class FirstRunOnboardingPresenter(
                     if (integratedConsentVisible) View.VISIBLE else View.GONE
                 val allGranted =
                     facts.allGranted
-                val label = if (allGranted) "네 항목 모두 거부" else facts.allConsentLabel
+                val label = if (allGranted) "세 항목 모두 거부" else facts.allConsentLabel
                 firstRunConsentAllButton.text = label
                 firstRunConsentAllButton.contentDescription = label
             }

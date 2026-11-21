@@ -1767,7 +1767,7 @@ test("older client revision cannot reverse a newer withdrawal", async () => {
   assert.equal(staleGrant.status, 409);
 });
 
-test("cellular authorization requires the independent mobile selection", async () => {
+test("purpose consent authorizes cellular and wifi with the historical mobile flag off", async () => {
   const installationId = "fcb23c5c-dd9b-487b-ad40-b839d7e2defa";
   const saved = await save(
     installationId,
@@ -1786,10 +1786,10 @@ test("cellular authorization requires the independent mobile selection", async (
     new Request("http://127.0.0.1:8081/api/reports/v2", {
       headers: cellularHeaders
     }),
-    ["raw_source_collection", "automatic_reporting", "mobile_network_transfer"],
+    ["raw_source_collection", "automatic_reporting"],
     PRIMARY_BINDING
   );
-  assert.equal(cellular.error?.status, 403);
+  assert.equal(cellular.error, undefined);
 
   const wifi = await authorizeIntegratedConsentRequest(
     new Request("http://127.0.0.1:8081/api/reports/v2", {

@@ -1352,14 +1352,24 @@ def test_s1617_52_completed_deletion_purges_installation_keys_and_keeps_fingerpr
         config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
 
         def assert_downgrade_refused(match: str) -> None:
-            with pytest.raises(RuntimeError, match=match):
+            # The v1.3 receipts are the first incompatible data on a full rollback.
+            with pytest.raises(RuntimeError, match="Cannot downgrade past consent v1.2"):
                 command.downgrade(config, "202609300003")
+            # Exercise the earlier, independent key/fingerprint guard on the same evidence.
+            from alembic.migration import MigrationContext
+            from alembic.operations import Operations
+            from alembic.script import ScriptDirectory
+
+            migration = ScriptDirectory.from_config(config).get_revision("202609300004").module
+            with pytest.raises(RuntimeError, match=match), engine.begin() as connection:
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration.downgrade()
             with engine.connect() as connection:
                 # The whole downgrade is one transaction, so a refusal keeps
-                # the repository head (202610110001 including opt-in diagnostic tables).
+                # the repository head with the receipts and verification records intact.
                 assert connection.execute(
                     text("SELECT version_num FROM alembic_version")
-                ).scalar_one() == "202610110001"
+                ).scalar_one() == "202611210001"
 
         assert_downgrade_refused("installation evidence keys are registered")
         bystander_accepted = _accept(

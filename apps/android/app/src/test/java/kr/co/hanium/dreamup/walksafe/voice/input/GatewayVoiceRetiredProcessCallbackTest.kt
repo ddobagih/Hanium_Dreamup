@@ -165,7 +165,7 @@ class GatewayVoiceRetiredProcessCallbackTest {
         var process = GatewaySessionProcessSnapshot(session, null, 3, false, null, false)
         val controller = GatewayVoiceCaptureController(environment, object : GatewayVoiceEnvironment {
             override fun networkAllowed(reason: String) = true
-            override fun networkState() = MobileNetworkPreference.WIFI_ONLY to ActiveNetworkTransport.WIFI
+            override fun networkAvailable() = true
             override fun sessionPrerequisitesAllowed() = true
             override fun processSnapshot() = process
         }, input, Output(), Presentation(), platform, scheduler)

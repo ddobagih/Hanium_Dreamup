@@ -15,20 +15,19 @@ import org.junit.Test
 
 class GatewaySpeechNetworkGateTest {
     @Test
-    fun cellularCaptureRequiresTheEffectiveConfirmedPreference() {
-        var preference = MobileNetworkPreference.WIFI_ONLY
-        val gate = GatewaySpeechNetworkGate { preference to ActiveNetworkTransport.CELLULAR }
-
-        // An unsaved or pending grant leaves the effective preference at WIFI_ONLY.
-        assertNull(gate.capture())
-        preference = MobileNetworkPreference.ALLOW_CELLULAR
-        assertNotNull(gate.capture())
+    fun switchingBetweenUsableNetworksKeepsTheSpeechTicket() {
+        var transport = ActiveNetworkTransport.WIFI
+        val gate = GatewaySpeechNetworkGate { AndroidNetworkTransferPolicy.isAllowed(transport) }
+        val ticket = checkNotNull(gate.capture())
+        transport = ActiveNetworkTransport.CELLULAR
+        assertEquals("response", gate.bind(ticket, CancellableNetworkCall.blocking { "response" }).execute())
+        assertTrue(gate.isCurrent(ticket))
     }
 
     @Test
     fun offlineIsBlockedAndWifiWorksWithCellularDisabled() {
         var transport = ActiveNetworkTransport.OFFLINE
-        val gate = GatewaySpeechNetworkGate { MobileNetworkPreference.WIFI_ONLY to transport }
+        val gate = GatewaySpeechNetworkGate { AndroidNetworkTransferPolicy.isAllowed(transport) }
 
         assertNull(gate.capture())
         transport = ActiveNetworkTransport.WIFI
@@ -38,13 +37,13 @@ class GatewaySpeechNetworkGateTest {
     @Test
     fun queuedExecutionRechecksTransportEvenBeforeTheObserverRuns() {
         var transport = ActiveNetworkTransport.WIFI
-        val gate = GatewaySpeechNetworkGate { MobileNetworkPreference.WIFI_ONLY to transport }
+        val gate = GatewaySpeechNetworkGate { AndroidNetworkTransferPolicy.isAllowed(transport) }
         val ticket = checkNotNull(gate.capture())
         val executed = AtomicBoolean(false)
         val underlying = CancellableNetworkCall.blocking { executed.set(true) }
         val call = gate.bind(ticket, underlying)
 
-        transport = ActiveNetworkTransport.CELLULAR
+        transport = ActiveNetworkTransport.OFFLINE
 
         assertThrows(CancellationException::class.java) { call.execute() }
         assertFalse(executed.get())
@@ -53,17 +52,16 @@ class GatewaySpeechNetworkGateTest {
     }
 
     @Test
-    fun revokedGrantCannotResumeAQueuedCallAfterPermissionReturns() {
-        var preference = MobileNetworkPreference.ALLOW_CELLULAR
-        val gate = GatewaySpeechNetworkGate { preference to ActiveNetworkTransport.CELLULAR }
+    fun disconnectionInvalidatesQueuedCallAcrossReconnection() {
+        var online = true
+        val gate = GatewaySpeechNetworkGate { online }
         val ticket = checkNotNull(gate.capture())
         val executed = AtomicBoolean(false)
         val call = gate.bind(ticket, CancellableNetworkCall.blocking { executed.set(true) })
 
-        preference = MobileNetworkPreference.WIFI_ONLY
+        online = false
         gate.onNetworkPolicyChanged()
-        preference = MobileNetworkPreference.ALLOW_CELLULAR
-        gate.onNetworkPolicyChanged()
+        online = true
 
         assertThrows(CancellationException::class.java) { call.execute() }
         assertFalse(executed.get())
@@ -74,7 +72,7 @@ class GatewaySpeechNetworkGateTest {
     @Test
     fun allowedCellularExecutesTheRequest() {
         val gate = GatewaySpeechNetworkGate {
-            MobileNetworkPreference.ALLOW_CELLULAR to ActiveNetworkTransport.CELLULAR
+            AndroidNetworkTransferPolicy.isAllowed(ActiveNetworkTransport.CELLULAR)
         }
         val ticket = checkNotNull(gate.capture())
 
@@ -83,9 +81,9 @@ class GatewaySpeechNetworkGateTest {
     }
 
     @Test
-    fun transportChangeCancelsInFlightAndInvalidatesEvenAnUncooperativeLateResult() {
+    fun disconnectionCancelsInFlightAndInvalidatesEvenAnUncooperativeLateResult() {
         var transport = ActiveNetworkTransport.CELLULAR
-        val gate = GatewaySpeechNetworkGate { MobileNetworkPreference.ALLOW_CELLULAR to transport }
+        val gate = GatewaySpeechNetworkGate { AndroidNetworkTransferPolicy.isAllowed(transport) }
         val ticket = checkNotNull(gate.capture())
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -105,7 +103,7 @@ class GatewaySpeechNetworkGateTest {
         try {
             val result = worker.submit<String> { call.execute() }
             assertTrue(entered.await(3, TimeUnit.SECONDS))
-            transport = ActiveNetworkTransport.WIFI
+            transport = ActiveNetworkTransport.OFFLINE
             gate.onNetworkPolicyChanged()
 
             assertTrue(cancelled.get())

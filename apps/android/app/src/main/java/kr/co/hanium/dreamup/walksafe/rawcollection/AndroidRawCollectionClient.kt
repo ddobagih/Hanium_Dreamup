@@ -15,7 +15,6 @@ import kr.co.hanium.dreamup.walksafe.network.CancellableNetworkCall
 import kr.co.hanium.dreamup.walksafe.network.GatewayFieldSession
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionScope
 import kr.co.hanium.dreamup.walksafe.network.IntegratedConsentNetworkBinding
-import kr.co.hanium.dreamup.walksafe.network.IntegratedConsentNetworkTransport
 import kr.co.hanium.dreamup.walksafe.network.cancellableHttpCall
 import kr.co.hanium.dreamup.walksafe.network.readBoundedResponse
 import kr.co.hanium.dreamup.walksafe.session.INTEGRATED_CONSENT_POLICY_VERSION
@@ -49,7 +48,6 @@ internal class AndroidRawCollectionClient : RawCollectionNetworkClient {
         requireValidUploadBindings(
             session,
             consent,
-            networkBinding,
             localManifest,
             backendManifest,
             chunks,
@@ -249,7 +247,7 @@ internal class AndroidRawCollectionClient : RawCollectionNetworkClient {
                     setRequestProperty(CONSENT_CONTROL_SECRET_HEADER, confirmed.controlSecret)
                     setRequestProperty(
                         CONSENT_NETWORK_TRANSPORT_HEADER,
-                        IntegratedConsentNetworkTransport.WIFI.wireValue,
+                        networkBinding.transport.wireValue,
                     )
                 }
             }
@@ -304,7 +302,6 @@ internal class AndroidRawCollectionClient : RawCollectionNetworkClient {
     private fun requireValidUploadBindings(
         session: GatewayFieldSession,
         consent: IntegratedConsentConfirmation,
-        networkBinding: IntegratedConsentNetworkBinding,
         localManifest: RawCollectionManifest,
         backendManifest: BackendRawManifest,
         chunks: List<RawPlaintextChunk>,
@@ -320,7 +317,6 @@ internal class AndroidRawCollectionClient : RawCollectionNetworkClient {
         require(consent.policyVersion == INTEGRATED_CONSENT_POLICY_VERSION)
         require(consent.selections.isGranted(IntegratedConsentItem.RAW_SOURCE_COLLECTION))
         require(consent.backendConsentReceiptSha256 == localManifest.consentReceiptSha256)
-        require(networkBinding.transport == IntegratedConsentNetworkTransport.WIFI)
         val rebuilt = requireNotNull(localManifest.toBackendManifest())
         require(rebuilt.manifestSha256 == backendManifest.manifestSha256)
         require(rebuilt.collectionId == backendManifest.collectionId)

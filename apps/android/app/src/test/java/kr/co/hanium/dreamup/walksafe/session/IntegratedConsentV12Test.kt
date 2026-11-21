@@ -24,19 +24,20 @@ class IntegratedConsentV12Test {
     ).first(File::isFile).readText()
 
     @Test
-    fun onlyTheRawAndAutomaticItemsAndTheDocumentMoveTo120() {
-        assertEquals("FP-013-1.2.0", INTEGRATED_CONSENT_POLICY_VERSION)
-        assertEquals("FP-013-RAW-1.2.0", INTEGRATED_CONSENT_RAW_ITEM_VERSION)
-        assertEquals("FP-013-AUTO-1.2.0", INTEGRATED_CONSENT_AUTOMATIC_ITEM_VERSION)
+    fun currentDisclosureCoversCellularUploadsAndKeepsEarlierVersionsForMigration() {
+        assertEquals("FP-013-1.3.0", INTEGRATED_CONSENT_POLICY_VERSION)
+        assertEquals("FP-013-RAW-1.3.0", INTEGRATED_CONSENT_RAW_ITEM_VERSION)
+        assertEquals("FP-013-AUTO-1.3.0", INTEGRATED_CONSENT_AUTOMATIC_ITEM_VERSION)
         assertEquals("FP-013-MOBILE-1.0.0", INTEGRATED_CONSENT_MOBILE_ITEM_VERSION)
         assertEquals("FP-013-TRAINING-1.1.0", INTEGRATED_CONSENT_TRAINING_ITEM_VERSION)
-        assertEquals("FP-013-1.1.0", PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSION)
-        assertEquals(setOf("FP-013-1.0.0", "FP-013-1.1.0"), KNOWN_PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSIONS)
-        assertTrue(INTEGRATED_CONSENT_DISCLOSURE_KO.startsWith("통합 동의 문서 FP-013-1.2.0."))
+        assertEquals("FP-013-1.2.0", PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSION)
+        assertEquals(setOf("FP-013-1.0.0", "FP-013-1.1.0", "FP-013-1.2.0"), KNOWN_PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSIONS)
+        assertTrue(INTEGRATED_CONSENT_DISCLOSURE_KO.startsWith("통합 동의 문서 FP-013-1.3.0."))
         assertTrue(INTEGRATED_CONSENT_DISCLOSURE_KO.contains("보행을 끝낸 뒤"))
-        assertEquals("FP-013-RAW-1.2.0", kr.co.hanium.dreamup.walksafe.account.SIGNUP_DOCUMENT_VERSIONS["raw_original"])
+        assertTrue(INTEGRATED_CONSENT_DISCLOSURE_KO.contains("모바일 데이터"))
+        assertEquals("FP-013-RAW-1.3.0", kr.co.hanium.dreamup.walksafe.account.SIGNUP_DOCUMENT_VERSIONS["raw_original"])
         assertEquals(
-            "FP-013-AUTO-1.2.0",
+            "FP-013-AUTO-1.3.0",
             kr.co.hanium.dreamup.walksafe.account.SIGNUP_DOCUMENT_VERSIONS["automatic_reporting"],
         )
         assertEquals(

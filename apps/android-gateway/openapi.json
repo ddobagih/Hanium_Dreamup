@@ -1230,12 +1230,13 @@
             "name": "x-walksafe-network-transport",
             "in": "header",
             "required": true,
-            "description": "Current transport; cellular independently requires mobile-network-transfer consent.",
+            "description": "Current internet transport used for this request.",
             "schema": {
               "type": "string",
               "enum": [
                 "wifi",
-                "cellular"
+                "cellular",
+                "other"
               ]
             }
           },
@@ -1272,7 +1273,7 @@
             "name": "x-walksafe-report-purpose",
             "in": "header",
             "required": true,
-            "description": "Authenticated first-party Android declaration. explicit does not require optional raw-source consent; automatic requires automatic-reporting consent, and cellular transfer separately requires mobile-network consent. Both require the current Backend consent receipt and actor binding.",
+            "description": "Authenticated first-party Android declaration. explicit does not require optional raw-source consent; automatic requires automatic-reporting consent, regardless of internet transport. Both require the current Backend consent receipt and actor binding.",
             "schema": {
               "type": "string",
               "enum": [
@@ -1963,7 +1964,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "const": "FP-013-1.2.0"
+              "const": "FP-013-1.3.0"
             }
           }
         ],
@@ -2391,7 +2392,7 @@
         "name": "x-walksafe-consent-policy-version",
         "in": "header",
         "required": true,
-        "schema": { "type": "string", "const": "FP-013-1.2.0" }
+        "schema": { "type": "string", "const": "FP-013-1.3.0" }
       },
       "ConsentRevision": {
         "name": "x-walksafe-consent-revision",
@@ -2409,8 +2410,8 @@
         "name": "x-walksafe-network-transport",
         "in": "header",
         "required": true,
-        "description": "GENERAL_RAW accepts wifi only. AUTO_REPORT on cellular additionally requires mobile-network consent.",
-        "schema": { "type": "string", "enum": ["wifi", "cellular"] }
+        "description": "The bound internet transport. RAW and automatic reporting retain their purpose-specific consent checks.",
+        "schema": { "type": "string", "enum": ["wifi", "cellular", "other"] }
       }
     },
     "headers": {
@@ -5734,11 +5735,11 @@
         "properties": {
           "raw_source_collection": {
             "type": "string",
-            "const": "FP-013-RAW-1.2.0"
+            "const": "FP-013-RAW-1.3.0"
           },
           "automatic_reporting": {
             "type": "string",
-            "const": "FP-013-AUTO-1.2.0"
+            "const": "FP-013-AUTO-1.3.0"
           },
           "mobile_network_transfer": {
             "type": "string",
@@ -5806,7 +5807,7 @@
           },
           "policy_version": {
             "type": "string",
-            "const": "FP-013-1.2.0"
+            "const": "FP-013-1.3.0"
           },
           "item_versions": {
             "$ref": "#/components/schemas/IntegratedConsentItemVersions"
@@ -5862,7 +5863,7 @@
           },
           "policy_version": {
             "type": "string",
-            "const": "FP-013-1.2.0"
+            "const": "FP-013-1.3.0"
           },
           "item_versions": {
             "$ref": "#/components/schemas/IntegratedConsentItemVersions"
@@ -5928,7 +5929,7 @@
           },
           "policy_version": {
             "type": "string",
-            "const": "FP-013-1.2.0"
+            "const": "FP-013-1.3.0"
           },
           "item_versions": {
             "$ref": "#/components/schemas/IntegratedConsentItemVersions"

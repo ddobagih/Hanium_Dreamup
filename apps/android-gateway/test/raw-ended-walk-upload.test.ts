@@ -105,7 +105,7 @@ function end(holder: GatewayFieldLongSessionBinding, walk: string, lease: { leas
   assert.equal(result.body.result, "ENDED");
 }
 
-function manifestRequest(walk: string): Request {
+function manifestRequest(walk: string, transport = "wifi"): Request {
   const body = "{}";
   return new Request(
     `https://gateway.invalid/api/raw-collections/${walkId(9_999)}/manifest`,
@@ -123,7 +123,7 @@ function manifestRequest(walk: string): Request {
         [CONSENT_CONTROL_SECRET_HEADER]: CONTROL_SECRET,
         [CONSENT_POLICY_HEADER]: confirmation.policy_version,
         [CONSENT_REVISION_HEADER]: String(confirmation.revision),
-        [CONSENT_NETWORK_TRANSPORT_HEADER]: "wifi"
+        [CONSENT_NETWORK_TRANSPORT_HEADER]: transport
       },
       body
     }
@@ -131,7 +131,7 @@ function manifestRequest(walk: string): Request {
 }
 
 /** Sends a manifest write; the upstream HEAD preflight answers 503 so no body is ever relayed. */
-async function manifestWrite(walk: string): Promise<{
+async function manifestWrite(walk: string, transport = "wifi"): Promise<{
   status: number;
   code: string | null;
   upstreamCalls: number;
@@ -139,7 +139,7 @@ async function manifestWrite(walk: string): Promise<{
 }> {
   resetRawCollectionRelayForTests();
   let upstreamCalls = 0;
-  const request = manifestRequest(walk);
+  const request = manifestRequest(walk, transport);
   const fetchImpl: GatewayFetch = async (input, init) => {
     if (new URL(String(input)).pathname === "/accounts/session-current") {
       return new Response(null, { status: 204 });
@@ -284,7 +284,9 @@ test("결정 3(b) a RAW write for the walk that is still active is refused befor
 });
 
 test("결정 3(b) the ended walk is admitted under its original walk id", async () => {
-  assertAdmitted(await manifestWrite(walkId(1)));
+  for (const transport of ["wifi", "cellular", "other"]) {
+    assertAdmitted(await manifestWrite(walkId(1), transport));
+  }
 });
 
 test("결정 3(b) while any walk of the account is active an earlier ended walk is refused", async () => {
@@ -487,7 +489,7 @@ test("R3 a 1.1.0 consent can neither authorize a RAW write nor be recorded again
   );
   assert.equal(upstreamCalls, 0, "a 1.1.0 decision never reaches the Backend");
   // The current (1.2.0) confirmation still authorizes the same ended walk.
-  assert.equal(confirmation.policy_version, "FP-013-1.2.0");
+  assert.equal(confirmation.policy_version, "FP-013-1.3.0");
   assertAdmitted(await manifestWrite(walk));
 });
 

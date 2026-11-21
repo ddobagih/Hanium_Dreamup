@@ -40,8 +40,8 @@ export type IntegratedConsentItemVersions = {
 
 export const INTEGRATED_CONSENT_ITEM_VERSIONS: IntegratedConsentItemVersions =
   Object.freeze({
-    raw_source_collection: "FP-013-RAW-1.2.0",
-    automatic_reporting: "FP-013-AUTO-1.2.0",
+    raw_source_collection: "FP-013-RAW-1.3.0",
+    automatic_reporting: "FP-013-AUTO-1.3.0",
     mobile_network_transfer: "FP-013-MOBILE-1.0.0",
     training_reuse: "FP-013-TRAINING-1.1.0"
   });

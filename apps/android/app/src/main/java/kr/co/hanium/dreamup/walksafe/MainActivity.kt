@@ -730,7 +730,6 @@ import kr.co.hanium.dreamup.walksafe.network.GatewaySessionVersion
 import kr.co.hanium.dreamup.walksafe.network.GatewayWalkAuthorityController
 import kr.co.hanium.dreamup.walksafe.network.GatewayWalkAuthorityOperation
 import kr.co.hanium.dreamup.walksafe.network.GatewayWalkSessionClient
-import kr.co.hanium.dreamup.walksafe.network.MobileNetworkPreference
 import kr.co.hanium.dreamup.walksafe.network.newNavigationRequestExecutor
 import kr.co.hanium.dreamup.walksafe.network.isGatewaySpeechCallbackCurrent
 import kr.co.hanium.dreamup.walksafe.report.AndroidReportCandidateInput
@@ -2013,7 +2012,7 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
             gatewayPlatform = platform,
             gatewayEnvironment = object : GatewayVoiceEnvironment {
                 override fun networkAllowed(reason: String) = isGatewayNetworkAllowed(reason)
-                override fun networkState() = gatewayFeatureNetworkState()
+                override fun networkAvailable() = isGatewayFeatureNetworkAllowed()
                 override fun sessionPrerequisitesAllowed() =
                     isGatewayFeatureNetworkAllowed() && isActivityForeground &&
                         firstRunOnboardingController.initialized &&
@@ -3532,12 +3531,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 }
             }
             override fun scheduleLegacyPurge() { legacyPurge().schedule() }
-            override fun cancelAllCallsForMobileWithdrawal() {
-                synchronized(reportUploadSafetyLock) {
-                    reportUploadSafetyGeneration += 1L
-                    reportConsent().cancelActiveCalls()
-                }
-            }
             override fun applyConfirmationAuthority(unchanged: Boolean, guard: IntegratedConsentAuthorityGuard) {
                 synchronized(reportUploadSafetyLock) {
                     if (!unchanged || !reportConsent().isGranted()) {
@@ -3597,11 +3590,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     }
                 }
             }
-        },
-            network = object : IntegratedConsentController.Network {
-            override fun refreshFeaturePolicy() = refreshGatewayFeatureNetworkPolicy()
-            override fun isCellularIfReady() = ::networkStateProbe.isInitialized && networkStateProbe.currentTransport() == ActiveNetworkTransport.CELLULAR
-            override fun cancelGatewayCalls() = cancelGatewayNetworkCalls()
         },
             ui = object : IntegratedConsentController.Ui {
             override fun postRefresh() = postIntegratedConsentUiRefresh()
@@ -7371,10 +7359,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         integratedConsentController.onAutomaticReportConsentButtonClicked()
     }
 
-    private fun onMobileNetworkPreferenceButtonClicked() {
-        integratedConsentController.onMobileNetworkPreferenceButtonClicked()
-    }
-
     private fun onTrainingReuseConsentButtonClicked() {
         integratedConsentController.onTrainingReuseConsentButtonClicked()
     }
@@ -7457,7 +7441,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             walkState = currentActivityOriginalWalkState(),
             consentAllowed = true,
             charging = chargingStateProbe::isCharging,
-            preference = permissionSessionPolicy.snapshot().mobileNetworkPreference,
             transport = networkStateProbe.currentTransport(),
         )
     }
@@ -7471,7 +7454,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     IntegratedConsentItem.RAW_SOURCE_COLLECTION,
                 ),
             charging = chargingStateProbe::isCharging,
-            preference = permissionSessionPolicy.snapshot().mobileNetworkPreference,
             transport = networkStateProbe.currentTransport(),
             action = action,
         )
@@ -7483,12 +7465,10 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         else WalkSessionState.ACTIVE
 
     private fun createNetworkPreferenceController() = NetworkPreferenceController(
-        permissionSessionPolicy = { permissionSessionPolicy },
         ports = object : NetworkPreferenceController.Ports {
             override fun isDestroyed() = privacyStartupInspectionDestroyed
             override fun isNetworkProbeReady() = ::networkStateProbe.isInitialized
             override fun currentTransport() = networkStateProbe.currentTransport()
-            override fun developmentGuidanceStartBypassEnabled() = developmentGuidanceStartBypassEnabled
             override fun isSurfaceInitialized() = ::surfaceView.isInitialized
             override fun isMainThread() = Looper.myLooper() == Looper.getMainLooper()
             override fun runOnUiThread(action: () -> Unit) { this@MainActivity.runOnUiThread { action() } }
@@ -7500,10 +7480,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             override fun speakInteraction(message: String) { this@MainActivity.speakInteraction(message) }
         },
     )
-
-    private fun gatewayFeatureNetworkState(): Pair<MobileNetworkPreference, ActiveNetworkTransport> {
-        return networkPreferenceController.gatewayFeatureNetworkState()
-    }
 
     private fun initializeGuidanceDiagnostics() {
         val buildId = BuildConfig.WALKSAFE_GUIDANCE_DIAGNOSTIC_BUILD_ID
@@ -10524,12 +10500,12 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 stageCount = firstRunStageCount(firstRunOnboardingSnapshot),
                 purposeNotice = "$WALKSAFE_PRODUCT_PURPOSE_NOTICE_KO\n앱 버전: ${BuildConfig.VERSION_NAME}",
                 integratedConsentDisclosure = INTEGRATED_CONSENT_DISCLOSURE_KO,
-                consentClauses = IntegratedConsentItem.entries.associateWith { item ->
+                consentClauses = IntegratedConsentItem.userChoices.associateWith { item ->
                     consentClauseOrNull(
                         when (item) {
-                            IntegratedConsentItem.RAW_SOURCE_COLLECTION -> "원본·진단수집 raw v2"
+                            IntegratedConsentItem.RAW_SOURCE_COLLECTION -> "진단·성능 정보 수집"
                             IntegratedConsentItem.AUTOMATIC_REPORTING -> "자동신고"
-                            IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> "이동통신 전송"
+                            IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> error("Legacy transport is not a user choice")
                             IntegratedConsentItem.TRAINING_REUSE -> "학습 재사용"
                         },
                     ) ?: INTEGRATED_CONSENT_DISCLOSURE_KO
@@ -10557,8 +10533,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     },
                     onAllConsentsToggle = {
                         val grantAll =
-                            !IntegratedConsentItem.entries.all(integratedConsentController.screenState().draft::isGranted)
-                        IntegratedConsentItem.entries.forEach { item ->
+                            !IntegratedConsentItem.userChoices.all(integratedConsentController.screenState().draft::isGranted)
+                        IntegratedConsentItem.userChoices.forEach { item ->
                             updateIntegratedConsentDraft(item, grantAll)
                         }
                     },
@@ -10787,7 +10763,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 onVoiceDataSettings = ::openVoiceDataInstallSettings,
                 onReportConsent = { onReportPrivacyConsentButtonClicked() },
                 onAutomaticConsent = { onAutomaticReportConsentButtonClicked() },
-                onMobileNetworkPreference = { onMobileNetworkPreferenceButtonClicked() },
                 onTrainingReuseConsent = { onTrainingReuseConsentButtonClicked() },
                 onPrivacyRights = { openPrivacyRightsPage() },
                 onDeletionRequest = ::onAccountDeletionPrimaryClicked,
@@ -10814,9 +10789,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         updateReportPrivacyConsentUi()
         nativeUiPublication.publish(NativeUiPublication.Target.AUTOMATIC_REPORT_CONSENT_BUTTON)
         updateAutomaticReportConsentUi()
-        settingsPrivacyPresenter.publishMobilePreferenceTarget()
-        nativeUiPublication.publish(NativeUiPublication.Target.MOBILE_NETWORK_PREFERENCE_BUTTON)
-        updateMobileNetworkPreferenceUi()
         nativeUiPublication.publish(NativeUiPublication.Target.TRAINING_REUSE_CONSENT_BUTTON)
         updateTrainingReuseConsentUi()
         val reportPanel = UserReportPanel(
@@ -11845,7 +11817,7 @@ private fun openPostLoginDeviceCheckSettings() = voiceDataSettingsRecovery.openP
             override fun snapshot() = firstRunOnboardingSnapshot
             override fun complete() = firstRunOnboardingComplete()
             override fun showPhonePosture() = shouldShowFirstRunPhonePosture()
-            override fun allConsentGranted() = IntegratedConsentItem.entries.all(integratedConsentController.screenState().draft::isGranted)
+            override fun allConsentGranted() = IntegratedConsentItem.userChoices.all(integratedConsentController.screenState().draft::isGranted)
             override fun animationsEnabled() = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
             override fun cameraAnalysisEnabled() = cameraAnalysisFeaturesEnabled()
             override fun hasCurrentDeviceBinding() = currentPostLoginDeviceCheckSessionBinding() != null
@@ -12762,7 +12734,7 @@ private fun confirmPhoneMounting(method: PhoneMountingMethod) = phoneMountingInt
 
     /**
      * Owner decision 3(b) / S1617-13: the RAW upload starts only after the walk (never ACTIVE or
-     * PAUSED), in the foreground, on Wi-Fi while charging (FP-035-DETAIL-04 interim) and with no
+     * PAUSED), in the foreground, on the active internet connection while charging and with no
      * Gateway walk lease held. Each ended walk's segment keeps its own walk id and receipt.
      */
     private fun scheduleRawCollectionPostWalkUpload() {
@@ -12883,7 +12855,6 @@ private fun transitionWalkSession(event: WalkSessionEvent): WalkSessionTransitio
             attemptStore = { reportAttemptStore },
             integratedConsent = integratedConsentSession,
             privacyConsent = reportPrivacyConsentSession,
-            permissionPolicy = { permissionSessionPolicy },
             gatewaySnapshot = GatewaySessionProcessCoordinator::snapshot,
             walkSnapshot = { walkSessionLifecycle.snapshot() },
             reporterActorId = ::currentReporterUserId,
@@ -18286,17 +18257,6 @@ private fun performWalkSessionSafetyStopCleanup(
         )
     }
 
-    private fun updateMobileNetworkPreferenceUi() {
-        if (!nativeUiPublication.isPublished(NativeUiPublication.Target.MOBILE_NETWORK_PREFERENCE_BUTTON)) return
-        settingsPrivacyPresenter.renderConsentButton(
-            IntegratedConsentItem.MOBILE_NETWORK_TRANSFER,
-            SettingsPrivacyPresenter.ConsentFacts(
-                integratedConsentSession.status(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER),
-                integratedConsentController.screenState().requestInFlight,
-            ),
-        )
-    }
-
     private fun updateTrainingReuseConsentUi() {
         if (!nativeUiPublication.isPublished(NativeUiPublication.Target.TRAINING_REUSE_CONSENT_BUTTON)) return
         settingsPrivacyPresenter.renderConsentButton(
@@ -18310,7 +18270,7 @@ private fun performWalkSessionSafetyStopCleanup(
 
     private fun updateFirstRunConsentSummaryUi() {
         if (!nativeUiPublication.isPublished(NativeUiPublication.Target.FIRST_RUN_CONSENT_COUNT_TEXT)) return
-        val items = IntegratedConsentItem.entries
+        val items = IntegratedConsentItem.userChoices
         val draftGranted = items.count(integratedConsentController.screenState().draft::isGranted)
         val states = items.map(integratedConsentSession::status)
         val serverSummary = when {
@@ -18375,17 +18335,16 @@ private fun performWalkSessionSafetyStopCleanup(
         refreshGatewayFeatureNetworkPolicy()
         updateReportPrivacyConsentUi()
         updateAutomaticReportConsentUi()
-        updateMobileNetworkPreferenceUi()
         updateTrainingReuseConsentUi()
         if (nativeUiPublication.isPublished(NativeUiPublication.Target.PRIVACY_CONSENT_STATUS_TEXT)) {
             settingsPrivacyPresenter.renderPrivacySummary(
-                IntegratedConsentItem.entries.associateWith(integratedConsentSession::status),
+                IntegratedConsentItem.userChoices.associateWith(integratedConsentSession::status),
             )
         }
         if (nativeUiPublication.isPublished(NativeUiPublication.Target.FIRST_RUN_INTEGRATED_CONSENT_DISCLOSURE_TEXT) && firstRunIntegratedConsentButtons.isNotEmpty()) {
             settingsPrivacyPresenter.renderConsentItems(SettingsPrivacyPresenter.IntegratedConsentFacts(
-                states = IntegratedConsentItem.entries.associateWith(integratedConsentSession::status),
-                selected = IntegratedConsentItem.entries.associateWith(integratedConsentController.screenState().draft::isGranted),
+                states = IntegratedConsentItem.userChoices.associateWith(integratedConsentSession::status),
+                selected = IntegratedConsentItem.userChoices.associateWith(integratedConsentController.screenState().draft::isGranted),
                 requestInFlight = integratedConsentController.screenState().requestInFlight,
             ))
         }
@@ -18892,7 +18851,7 @@ private fun performWalkSessionSafetyStopCleanup(
         private const val WALK_RESTART_NOTICE_KO =
             "기존 보행은 끝났습니다. 다시 보행하려면 준비 상태를 점검하고 시작을 확인하세요."
         const val ACCOUNT_CONSENT_ALL_LABEL = "필수 3개와 선택 3개에 모두 동의합니다"
-        const val INTEGRATED_CONSENT_ALL_LABEL = "네 항목 모두 허용"
+        const val INTEGRATED_CONSENT_ALL_LABEL = "세 항목 모두 허용"
         const val FIRST_RUN_STAGE_COUNT = 12
         const val FIRST_RUN_WAITING_DOT_COUNT = 3
         const val FIRST_RUN_WAITING_DOT_MIN_ALPHA = 0.2f

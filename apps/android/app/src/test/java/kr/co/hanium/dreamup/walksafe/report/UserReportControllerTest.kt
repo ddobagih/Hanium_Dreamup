@@ -22,13 +22,13 @@ import org.junit.Test
 
 class UserReportControllerTest {
     @Test
-    fun cellularNeedsConfirmedPreferenceAndRecoveryRequiresUserRetry() {
+    fun offlineReportListCanBeRetriedOverCellular() {
         val worker = QueuedExecutor()
         val client = FakeClient().apply {
             listResults += Result.success(page(REPORT_ID, null))
         }
         val stableAuthority = authority(session())
-        var confirmedPreference = MobileNetworkPreference.WIFI_ONLY
+        var transport = ActiveNetworkTransport.OFFLINE
         val controller = UserReportController(
             client = client,
             workerExecutor = worker,
@@ -36,10 +36,7 @@ class UserReportControllerTest {
             authorityProvider = { stableAuthority },
             observer = {},
             networkAllowedProvider = {
-                AndroidNetworkTransferPolicy.isAllowed(
-                    confirmedPreference,
-                    ActiveNetworkTransport.CELLULAR,
-                )
+                AndroidNetworkTransferPolicy.isAllowed(transport)
             },
         )
         controller.onAuthorityChanged()
@@ -50,12 +47,12 @@ class UserReportControllerTest {
         assertTrue(controller.snapshot().retryAvailable)
         assertTrue(client.listBindings.isEmpty())
 
-        // An open confirmation dialog has not changed the persisted preference.
+        // Retrying while disconnected must not open a request.
         controller.onNetworkPolicyChanged()
         assertFalse(controller.retry())
         assertTrue(client.listBindings.isEmpty())
 
-        confirmedPreference = MobileNetworkPreference.ALLOW_CELLULAR
+        transport = ActiveNetworkTransport.CELLULAR
         controller.onNetworkPolicyChanged()
         assertTrue(client.listBindings.isEmpty())
         assertTrue(controller.retry())
@@ -79,13 +76,13 @@ class UserReportControllerTest {
             authorityProvider = { stableAuthority },
             observer = {},
             networkAllowedProvider = {
-                AndroidNetworkTransferPolicy.isAllowed(MobileNetworkPreference.WIFI_ONLY, transport)
+                AndroidNetworkTransferPolicy.isAllowed(transport)
             },
         )
         controller.onAuthorityChanged()
         assertTrue(controller.loadReports())
 
-        transport = ActiveNetworkTransport.CELLULAR
+        transport = ActiveNetworkTransport.OFFLINE
         worker.runNext()
 
         assertEquals(0, client.listExecuteCalls)

@@ -404,7 +404,7 @@ class VoiceInputOutputJourneyBehaviorTest {
             }, VoiceInputSpeechPeerAdapter({ output }, { risk }, { clock.now }, { screenReader }),
                 clock, platform, platform, platform, object : GatewayVoiceEnvironment {
                     override fun networkAllowed(reason: String) = false
-                    override fun networkState() = MobileNetworkPreference.WIFI_ONLY to ActiveNetworkTransport.WIFI
+                    override fun networkAvailable() = true
                     override fun sessionPrerequisitesAllowed() = false
                     override fun processSnapshot() = GatewaySessionProcessSnapshot(null, null, 0, false, null, false)
                 }, NoDiagnostics)

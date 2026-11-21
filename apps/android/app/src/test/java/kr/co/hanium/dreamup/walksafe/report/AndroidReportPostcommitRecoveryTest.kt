@@ -124,12 +124,10 @@ class AndroidReportPostcommitRecoveryTest {
                     assertEquals(2, opened.get())
                     assertEquals(postUnknownDiskBytes, diskBytes(fixture.root))
                 }
-                val cellularAllowed = AndroidNetworkTransferPolicy.isAllowed(
-                    MobileNetworkPreference.WIFI_ONLY, ActiveNetworkTransport.CELLULAR,
-                )
-                assertFalse(cellularAllowed)
+                val offlineAllowed = AndroidNetworkTransferPolicy.isAllowed(ActiveNetworkTransport.OFFLINE)
+                assertFalse(offlineAllowed)
                 assertNull(blocked.startNext(
-                    { current.copy(networkAllowed = cellularAllowed, automaticReportingAllowed = false) },
+                    { current.copy(networkAllowed = offlineAllowed, automaticReportingAllowed = false) },
                     transport(binding(server, opened, IntegratedConsentNetworkTransport.CELLULAR),
                         fresh),
                 ))

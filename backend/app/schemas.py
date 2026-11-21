@@ -2032,13 +2032,11 @@ class AccountDeletionRequestV2(BaseModel):
     confirmation: Literal["DELETE_MY_ACCOUNT"]
 
 
-# Owner decision R3 (2026-09-29): the RAW and automatic-reporting disclosures now
-# send after the walk ends, a substantive change, so both items and the document
-# are 1.2.0; mobile-network and training texts are unchanged and keep theirs.
-PRIVACY_CONSENT_POLICY_VERSION = "FP-013-1.2.0"
+# v1.3 discloses post-walk uploads using the active internet connection.
+PRIVACY_CONSENT_POLICY_VERSION = "FP-013-1.3.0"
 PRIVACY_CONSENT_ITEM_VERSIONS = {
-    "raw_source_collection": "FP-013-RAW-1.2.0",
-    "automatic_reporting": "FP-013-AUTO-1.2.0",
+    "raw_source_collection": "FP-013-RAW-1.3.0",
+    "automatic_reporting": "FP-013-AUTO-1.3.0",
     "mobile_network_transfer": "FP-013-MOBILE-1.0.0",
     "training_reuse": "FP-013-TRAINING-1.1.0",
 }
@@ -2054,8 +2052,8 @@ class InstallationEvidenceKeyV1(BaseModel):
 class PrivacyConsentItemVersionsV2(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    raw_source_collection: Literal["FP-013-RAW-1.2.0"]
-    automatic_reporting: Literal["FP-013-AUTO-1.2.0"]
+    raw_source_collection: Literal["FP-013-RAW-1.3.0"]
+    automatic_reporting: Literal["FP-013-AUTO-1.3.0"]
     mobile_network_transfer: Literal["FP-013-MOBILE-1.0.0"]
     training_reuse: Literal["FP-013-TRAINING-1.1.0"]
 
@@ -2067,7 +2065,7 @@ class PrivacyConsentEventV2(BaseModel):
     installation_id: PrivacyEvidenceId
     request_id: AccountDeletionRequestId
     client_revision: int = Field(ge=1, le=9_223_372_036_854_775_807)
-    policy_version: Literal["FP-013-1.2.0"]
+    policy_version: Literal["FP-013-1.3.0"]
     item_versions: PrivacyConsentItemVersionsV2
     raw_source_collection: StrictBool
     automatic_reporting: StrictBool
@@ -2092,7 +2090,7 @@ class PrivacyConsentBootstrapV1(BaseModel):
     status: Literal["READY", "RECONSENT_REQUIRED"]
     source: Literal["CURRENT_CONSENT", "SIGNUP_CONSENT", "NONE"]
     installation_id: PrivacyEvidenceId
-    policy_version: Literal["FP-013-1.2.0"]
+    policy_version: Literal["FP-013-1.3.0"]
     item_versions: PrivacyConsentItemVersionsV2
     client_revision_floor: int = Field(ge=0, le=9_223_372_036_854_775_807)
     selections: Optional[PrivacyConsentSelectionsV2]

@@ -256,38 +256,32 @@ class ReportQueueDrainControllerTest {
         assertNotNull(f.trigger())
     }
 
-    @Test fun triggerReadsTransportBeforePreferenceAndThenBinding() {
+    @Test fun triggerRequiresMatchingTransportAndBinding() {
         val f = Fixture()
         assertNotNull(f.trigger())
-        assertEquals(listOf("transport", "preference", "binding"), f.networkReads())
+        assertEquals(listOf("transport", "binding"), f.networkReads())
         f.events.clear()
         f.transport = ActiveNetworkTransport.CELLULAR
         assertNull(f.trigger())
-        assertEquals(listOf("transport", "preference"), f.networkReads())
+        assertEquals(listOf("transport", "binding"), f.networkReads())
     }
 
-    @Test fun recoveryReadsBindingBeforePreferenceAndShortCircuitsWhenBindingDisagrees() {
+    @Test fun recoveryRejectsMismatchedBindings() {
         val f = Fixture()
         assertTrue(f.controller.reportQueueRecoveryBaseGatesAvailable())
-        assertEquals(listOf("transport", "binding", "preference"), f.networkReads())
+        assertEquals(listOf("transport", "binding"), f.networkReads())
         f.events.clear()
         f.binding = cellularBinding()
         assertFalse(f.controller.reportQueueRecoveryBaseGatesAvailable())
         assertEquals(listOf("transport", "binding"), f.networkReads())
     }
 
-    @Test fun replacementPermissionPolicyIsReadForCellularAdmission() {
+    @Test fun cellularBindingAdmitsReportAndRecovery() {
         val f = Fixture()
         f.transport = ActiveNetworkTransport.CELLULAR
         f.binding = cellularBinding()
-        assertNull(f.trigger())
-        f.policy = PermissionSessionPolicy().apply {
-            setMobileNetworkPreference(MobileNetworkPreference.ALLOW_CELLULAR)
-        }
         assertNotNull(f.trigger())
         assertTrue(f.controller.reportQueueRecoveryBaseGatesAvailable())
-        f.policy = PermissionSessionPolicy()
-        assertNull(f.trigger())
     }
 
     @Test fun offlineOtherMissingAndWrongTransportBindingsCannotOpenDrain() {
@@ -421,8 +415,8 @@ class ReportQueueDrainControllerTest {
         f.events.clear()
         val current = f.controller.reportQueueDrainContext(trigger)
         assertTrue(current.authorityAllowed && current.networkAllowed && current.consentAllowed)
-        assertEquals(listOf("gateway", "actor", "ready", "transport", "ready", "binding", "preference"),
-            f.events.filter { it in listOf("gateway", "actor", "ready", "transport", "binding", "preference") })
+        assertEquals(listOf("gateway", "actor", "ready", "transport", "ready", "binding"),
+            f.events.filter { it in listOf("gateway", "actor", "ready", "transport", "binding") })
         f.actor = "other-actor"
         assertFalse(f.controller.reportQueueDrainContext(trigger).authorityAllowed)
         f.actor = ACTOR
@@ -739,7 +733,6 @@ class ReportQueueDrainControllerTest {
                     attemptReads += attempt
                     attempt
                 }, integratedConsent = integrated, privacyConsent = ReportPrivacyConsentSession,
-                permissionPolicy = { events += "preference"; policy },
                 gatewaySnapshot = { events += "gateway"; GatewaySessionProcessSnapshot(session, null,
                     gatewayGeneration, storageBlocked, null, deletionOnly) },
                 walkSnapshot = { events += "walk"; walk }, reporterActorId = { events += "actor"; actor },
@@ -804,7 +797,7 @@ class ReportQueueDrainControllerTest {
             enqueue(priority); recordWalk(); val trigger = requireNotNull(trigger())
             assertTrue(controller.startBoundedReportQueueDrain(trigger)); return trigger
         }
-        fun networkReads() = events.filter { it in listOf("transport", "preference", "binding") }
+        fun networkReads() = events.filter { it in listOf("transport", "binding") }
         fun effectEvents() = events.filter { it in listOf("clear", "stop", "raw", "schedule", "retry", "speak", "show") }
         fun runUi() { mainThread = true; val actions = ui.toList(); ui.clear(); actions.forEach { it() } }
         fun runPosts() { val callbacks = posts.toList(); posts.clear(); callbacks.forEach { (lease, action) -> if (lease == activityLease) action() } }

@@ -194,7 +194,7 @@ internal class FirstRunOnboardingController(
             })
         if (!completed.accepted || snapshot !== before) return false
         snapshot = completed.current
-        onFirstRunOnboardingStateChanged("네 가지 동의 선택의 서버 저장을 확인했습니다. 가입 검증 단계로 이동합니다.")
+        onFirstRunOnboardingStateChanged("세 가지 동의 선택의 서버 저장을 확인했습니다. 가입 검증 단계로 이동합니다.")
         return true
     }
 
@@ -303,7 +303,7 @@ internal class FirstRunOnboardingController(
         ) {
             "만 14세 미만은 가입하거나 보행 기능을 사용할 수 없습니다."
         } else {
-            "연령 구간을 확인했습니다. 네 가지 동의 항목을 각각 선택하고 서버 저장을 확인하세요."
+            "연령 구간을 확인했습니다. 세 가지 동의 항목을 각각 선택하고 서버 저장을 확인하세요."
         }
         onFirstRunOnboardingStateChanged(announcement)
     }

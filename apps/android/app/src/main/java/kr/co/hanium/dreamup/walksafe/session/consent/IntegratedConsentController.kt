@@ -42,7 +42,6 @@ internal class IntegratedConsentController(
     private val speech: SpeechStorage,
     private val reports: Reports,
     private val raw: RawStorage,
-    private val network: Network,
     private val ui: Ui,
     private val executor: Executor,
     private val postToMain: (() -> Unit) -> Unit,
@@ -81,7 +80,6 @@ internal class IntegratedConsentController(
         fun automaticRevoked(receipt: String, reporterActorId: String, accountGeneration: Long?): Boolean
         fun cancelAutomaticCalls()
         fun scheduleLegacyPurge()
-        fun cancelAllCallsForMobileWithdrawal()
         fun applyConfirmationAuthority(unchanged: Boolean, guard: IntegratedConsentAuthorityGuard)
         fun invalidateExplicitReport()
     }
@@ -95,11 +93,6 @@ internal class IntegratedConsentController(
         fun holdReceiptUntilDecidedIfReady(receipt: String)
         fun resetFieldLogAfterConfirmedConsentIfActive()
         fun confirmedReceiptChangedIfReady(previousReceipt: String?, previousConfirmation: IntegratedConsentConfirmation?, confirmation: IntegratedConsentConfirmation, rawEffective: Boolean)
-    }
-    interface Network {
-        fun refreshFeaturePolicy()
-        fun isCellularIfReady(): Boolean
-        fun cancelGatewayCalls()
     }
     interface Ui {
         fun postRefresh()
@@ -633,11 +626,6 @@ internal class IntegratedConsentController(
                     permissionSessionPolicy.setMobileNetworkPreference(
                         MobileNetworkPreference.WIFI_ONLY,
                     )
-                    network.refreshFeaturePolicy()
-                    if (network.isCellularIfReady()) {
-                        network.cancelGatewayCalls()
-                        reports.cancelAllCallsForMobileWithdrawal()
-                    }
                 }
                 IntegratedConsentItem.TRAINING_REUSE ->
                     permissionSessionPolicy.setTrainingReuseConsent(false)
@@ -1459,7 +1447,7 @@ internal class IntegratedConsentController(
                                 "revision=${appliedConfirmation.revision}",
                         )
                         if (announce) {
-                            ui.speakInteraction("네 가지 동의 선택을 서버에 저장하고 확인했습니다.")
+                            ui.speakInteraction("세 가지 동의 선택을 서버에 저장하고 확인했습니다.")
                         }
                     }
                 } catch (_: CancellationException) {

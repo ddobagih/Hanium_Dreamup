@@ -24,6 +24,7 @@ const val CONSENT_NETWORK_TRANSPORT_HEADER = "x-walksafe-network-transport"
 enum class IntegratedConsentNetworkTransport(val wireValue: String) {
     WIFI("wifi"),
     CELLULAR("cellular"),
+    OTHER("other"),
 }
 
 enum class IntegratedConsentBootstrapStatus {

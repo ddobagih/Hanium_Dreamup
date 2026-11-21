@@ -163,6 +163,6 @@ class ConsentWithdrawalHttpDeviceTest {
     private companion object {
         const val INSTALLATION="consent_device_installation_0001"
         val SECRET="b".repeat(64)
-        val VERSIONS="""{"raw_source_collection":"FP-013-RAW-1.2.0","automatic_reporting":"FP-013-AUTO-1.2.0","mobile_network_transfer":"FP-013-MOBILE-1.0.0","training_reuse":"FP-013-TRAINING-1.1.0"}"""
+        val VERSIONS="""{"raw_source_collection":"FP-013-RAW-1.3.0","automatic_reporting":"FP-013-AUTO-1.3.0","mobile_network_transfer":"FP-013-MOBILE-1.0.0","training_reuse":"FP-013-TRAINING-1.1.0"}"""
     }
 }

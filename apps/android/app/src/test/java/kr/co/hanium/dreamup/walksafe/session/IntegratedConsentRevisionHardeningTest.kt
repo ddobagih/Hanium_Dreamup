@@ -694,6 +694,6 @@ class IntegratedConsentRevisionHardeningTest {
 
     private companion object {
         const val INSTALLATION_ID = "install-test-0001"
-        const val POLICY_VERSION = "FP-013-1.2.0"
+        const val POLICY_VERSION = "FP-013-1.3.0"
     }
 }

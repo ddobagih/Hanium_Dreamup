@@ -1820,6 +1820,11 @@ class PrivacyConsentEvent(Base):
             "'{\"automatic_reporting\": \"FP-013-AUTO-1.2.0\", "
             "\"mobile_network_transfer\": \"FP-013-MOBILE-1.0.0\", "
             "\"raw_source_collection\": \"FP-013-RAW-1.2.0\", "
+            "\"training_reuse\": \"FP-013-TRAINING-1.1.0\"}'::jsonb) OR "
+            "(policy_version = 'FP-013-1.3.0' AND item_versions = "
+            "'{\"automatic_reporting\": \"FP-013-AUTO-1.3.0\", "
+            "\"mobile_network_transfer\": \"FP-013-MOBILE-1.0.0\", "
+            "\"raw_source_collection\": \"FP-013-RAW-1.3.0\", "
             "\"training_reuse\": \"FP-013-TRAINING-1.1.0\"}'::jsonb)",
             name="ck_privacy_consent_approved_versions",
         ),

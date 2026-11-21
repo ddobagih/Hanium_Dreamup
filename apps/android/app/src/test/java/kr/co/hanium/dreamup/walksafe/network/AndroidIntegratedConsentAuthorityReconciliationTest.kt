@@ -31,7 +31,7 @@ class AndroidIntegratedConsentAuthorityReconciliationTest {
             }
             assertEquals(409, conflict.statusCode)
             assertEquals("integrated_consent_reconsent_required", conflict.serverCode)
-            assertEquals("FP-013-1.2.0", conflict.requiredPolicyVersion)
+            assertEquals("FP-013-1.3.0", conflict.requiredPolicyVersion)
 
             val bootstrap = client.fetchBootstrapCall(server.baseUrl, session, INSTALLATION_ID)
                 .execute()
@@ -142,7 +142,7 @@ class AndroidIntegratedConsentAuthorityReconciliationTest {
         {
           "schema_version":"walksafe.integrated-consent-bootstrap.v1",
           "status":"READY","source":"CURRENT_CONSENT",
-          "installation_id":"$INSTALLATION_ID","policy_version":"FP-013-1.2.0",
+          "installation_id":"$INSTALLATION_ID","policy_version":"FP-013-1.3.0",
           "item_versions":$ITEM_VERSIONS,
           "client_revision_floor":$floor,"selections":$SELECTIONS,
           "source_receipt_sha256":"$receipt",
@@ -154,7 +154,7 @@ class AndroidIntegratedConsentAuthorityReconciliationTest {
         {
           "schema_version":"walksafe.integrated-consent-bootstrap.v1",
           "status":"RECONSENT_REQUIRED","source":"NONE",
-          "installation_id":"$INSTALLATION_ID","policy_version":"FP-013-1.2.0",
+          "installation_id":"$INSTALLATION_ID","policy_version":"FP-013-1.3.0",
           "item_versions":$ITEM_VERSIONS,
           "client_revision_floor":2,"selections":null,
           "source_receipt_sha256":null,
@@ -166,7 +166,7 @@ class AndroidIntegratedConsentAuthorityReconciliationTest {
         {
           "schema_version":"walksafe.integrated-consent-confirmation.v2",
           "current":true,"installation_id":"$INSTALLATION_ID",
-          "request_id":"$REQUEST_ID","policy_version":"FP-013-1.2.0",
+          "request_id":"$REQUEST_ID","policy_version":"FP-013-1.3.0",
           "item_versions":$ITEM_VERSIONS,"client_revision":$clientRevision,
           "revision":$clientRevision,"selections":$SELECTIONS,
           "confirmed_at":"2026-09-30T00:00:00.000Z",
@@ -182,10 +182,10 @@ class AndroidIntegratedConsentAuthorityReconciliationTest {
         val NEW_BACKEND_RECEIPT = "c".repeat(64)
         val SAVED_RECEIPT = "d".repeat(64)
         const val RECONSENT_ERROR =
-            """{"detail":{"code":"integrated_consent_reconsent_required","required_policy_version":"FP-013-1.2.0"}}"""
+            """{"detail":{"code":"integrated_consent_reconsent_required","required_policy_version":"FP-013-1.3.0"}}"""
         const val ITEM_VERSIONS = """
-            {"raw_source_collection":"FP-013-RAW-1.2.0",
-             "automatic_reporting":"FP-013-AUTO-1.2.0",
+            {"raw_source_collection":"FP-013-RAW-1.3.0",
+             "automatic_reporting":"FP-013-AUTO-1.3.0",
              "mobile_network_transfer":"FP-013-MOBILE-1.0.0",
              "training_reuse":"FP-013-TRAINING-1.1.0"}
         """

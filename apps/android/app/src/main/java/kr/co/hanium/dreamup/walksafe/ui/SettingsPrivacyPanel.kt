@@ -28,7 +28,6 @@ internal class SettingsPrivacyPanel(
     data class Actions(
         val onReportConsent: () -> Unit,
         val onAutomaticConsent: () -> Unit,
-        val onMobileNetworkPreference: () -> Unit,
         val onTrainingReuseConsent: () -> Unit,
         val onPrivacyRights: () -> Unit,
         val onDeletionRequest: () -> Unit,
@@ -66,10 +65,6 @@ internal class SettingsPrivacyPanel(
 
     val automaticReportConsentButton: Button = Button(context).apply {
         setOnClickListener { actions.onAutomaticConsent() }
-    }
-
-    val mobileNetworkPreferenceButton: Button = Button(context).apply {
-        setOnClickListener { actions.onMobileNetworkPreference() }
     }
 
     val trainingReuseConsentButton: Button = Button(context).apply {
@@ -233,7 +228,6 @@ internal class SettingsPrivacyPanel(
         orientation = LinearLayout.VERTICAL
         addView(privacyConsentStatusText)
         addView(nativeSettingsVoiceDataButton)
-        addView(mobileNetworkPreferenceButton)
         addView(automaticReportConsentButton)
         addView(reportPrivacyConsentButton)
         addView(trainingReuseConsentButton)

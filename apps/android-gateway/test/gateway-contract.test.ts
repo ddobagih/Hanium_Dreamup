@@ -961,8 +961,8 @@ test("OpenAPI and router expose service, consent-control, and deletion paths", a
   assert.deepEqual(
     detailed.components.schemas.IntegratedConsentItemVersions!.properties,
     {
-      raw_source_collection: { type: "string", const: "FP-013-RAW-1.2.0" },
-      automatic_reporting: { type: "string", const: "FP-013-AUTO-1.2.0" },
+      raw_source_collection: { type: "string", const: "FP-013-RAW-1.3.0" },
+      automatic_reporting: { type: "string", const: "FP-013-AUTO-1.3.0" },
       mobile_network_transfer: { type: "string", const: "FP-013-MOBILE-1.0.0" },
       training_reuse: { type: "string", const: "FP-013-TRAINING-1.1.0" }
     }
@@ -2340,6 +2340,32 @@ test("report multipart is bounded and proxied only after field authentication", 
   );
   assert.equal(rejectedImage.status, 413);
   assert.equal(calls, 1);
+});
+
+test("automatic report over cellular with purpose consent and the legacy mobile flag off", async () => {
+  resetImageUploadAdmissionForTests();
+  const cookie = await login();
+  const consentHeaders = await reportConsentHeaders(cookie);
+  const form = new FormData();
+  form.set("metadata", JSON.stringify({ source: "android", auto_reported: true }));
+  form.set("image", new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: "image/jpeg" }), "report.jpg");
+  let relayed = 0;
+  const received = await handleGatewayRequest(new Request("http://127.0.0.1:8081/api/reports/v2", {
+    method: "POST",
+    headers: {
+      cookie, "cf-connecting-ip": nextClientIp(), ...consentHeaders, ...REPORT_TRANSPORT_HEADERS,
+      "x-walksafe-network-transport": "cellular", "x-walksafe-report-purpose": "automatic"
+    },
+    body: form
+  }), { fetchImpl: async (input, init) => {
+    assert.equal(String(input), "http://127.0.0.1:8000/reports/v2");
+    const forwarded = await upstreamFormData(init);
+    assert.equal(JSON.parse(String(forwarded.get("metadata"))).auto_reported, true);
+    relayed++;
+    return Response.json({ id: "report-id" }, { status: 201 });
+  }});
+  assert.equal(received.status, 201);
+  assert.equal(relayed, 1);
 });
 
 test("S19-49 multipart reader accepts a split near-limit valid body", async () => {

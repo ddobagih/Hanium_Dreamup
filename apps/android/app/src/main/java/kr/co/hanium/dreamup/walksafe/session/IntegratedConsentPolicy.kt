@@ -7,37 +7,31 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.util.Collections
 
-/**
- * Root decision R3 (2026-09-29, sweep/owner-decisions-20260929.md): RAW and automatic reports are
- * sent after the walk ends (owner decision 3(b)), a substantive change of both disclosures, so those
- * items and the document are 1.2.0; mobile-network and training texts are unchanged and keep
- * theirs. A stored earlier confirmation is migrated to a denied reconsent at startup (nothing is
- * deleted); data kept under it is not sent until the user consents to this version.
- */
-const val INTEGRATED_CONSENT_POLICY_VERSION = "FP-013-1.2.0"
-const val PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSION = "FP-013-1.1.0"
+/** v1.3 covers post-walk transfers on the active internet connection. Older receipts require reconsent. */
+const val INTEGRATED_CONSENT_POLICY_VERSION = "FP-013-1.3.0"
+const val PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSION = "FP-013-1.2.0"
 /** Every earlier published document version the startup migration recognizes (others fail closed). */
 val KNOWN_PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSIONS: Set<String> =
-    setOf("FP-013-1.0.0", PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSION)
+    setOf("FP-013-1.0.0", "FP-013-1.1.0", PREVIOUS_INTEGRATED_CONSENT_POLICY_VERSION)
 const val INTEGRATED_CONSENT_CONFIRMATION_SCHEMA_VERSION =
     "walksafe.integrated-consent-confirmation.v2"
-const val INTEGRATED_CONSENT_RAW_ITEM_VERSION = "FP-013-RAW-1.2.0"
-const val INTEGRATED_CONSENT_AUTOMATIC_ITEM_VERSION = "FP-013-AUTO-1.2.0"
+const val INTEGRATED_CONSENT_RAW_ITEM_VERSION = "FP-013-RAW-1.3.0"
+const val INTEGRATED_CONSENT_AUTOMATIC_ITEM_VERSION = "FP-013-AUTO-1.3.0"
 const val INTEGRATED_CONSENT_MOBILE_ITEM_VERSION = "FP-013-MOBILE-1.0.0"
 const val INTEGRATED_CONSENT_TRAINING_ITEM_VERSION = "FP-013-TRAINING-1.1.0"
 
 const val INTEGRATED_CONSENT_DISCLOSURE_KO =
-    "통합 동의 문서 $INTEGRATED_CONSENT_POLICY_VERSION. 네 항목을 각각 허용하거나 거부할 수 있습니다. " +
+    "통합 동의 문서 $INTEGRATED_CONSENT_POLICY_VERSION. 세 항목을 각각 허용하거나 거부할 수 있습니다. " +
         "1. 진단·성능 정보 수집: 물체 인식·앱 성능 통계와 기록 묶음의 시각·용량·무결성 확인값만 수집하며, 영상·음성·이미지·" +
         "정확한 위치·이동경로·개별 카메라 화면·물체의 화면상 영역은 제외합니다. 기기에 최대 30일 암호화 저장하고 보행을 끝낸 " +
-        "뒤 Wi-Fi에 연결되어 충전 중일 때만 원래 보행 기록 그대로 전송하며(보행 중·일시정지 중에는 전송하지 " +
+        "뒤 인터넷에 연결되어 충전 중일 때만 원래 보행 기록 그대로 전송하며(보행 중·일시정지 중에는 전송하지 " +
         "않음), 서버의 검증 대기 보관은 접수 확정일부터 최대 14일입니다. " +
         "거부해도 신고 사진과 정확한 위치를 건별 확인하는 직접 신고에는 영향이 없습니다. " +
         "2. 자동신고: JPEG 신고 사진과 정확한 위치·방향·물체 인식 부가 정보를 보행 중에는 보내지 않고 기기에 암호화해 " +
-        "보관했다가, 보행을 끝낸 뒤 동의와 허용된 연결을 다시 확인해 자동 전송합니다. 후보별 취소는 없으며 " +
+        "보관했다가, 보행을 끝낸 뒤 동의와 인터넷 연결을 다시 확인해 자동 전송합니다. 후보별 취소는 없으며 " +
         "설정에서 앞으로의 자동신고를 끌 수 있습니다. " +
-        "3. 이동통신 전송: Wi-Fi가 아닐 때 같은 서버 자료를 이동통신망으로 전송합니다. 거부하면 Wi-Fi만 사용합니다. " +
-        "4. 학습 재사용: 사람의 승인과 비식별 처리를 통과한 정제 이미지·라벨·부가 정보만 학습 자료 승인일부터 " +
+        "진단 자료와 신고 사진은 휴대전화의 인터넷 연결을 사용하므로 모바일 데이터가 사용될 수 있습니다. " +
+        "3. 학습 재사용: 사람의 승인과 비식별 처리를 통과한 정제 이미지·라벨·부가 정보만 학습 자료 승인일부터 " +
         "최대 3년간 모델 개선 후보로 사용하며, 정확한 위치·원본 음성·식별 가능한 얼굴은 제외합니다. " +
         "거부하면 신고 처리 외 학습에 쓰지 않습니다. " +
         "각 항목은 언제든 이 화면에서 철회할 수 있고, 철회 즉시 해당 경로를 중단한 뒤 서버에 새 선택을 저장합니다."
@@ -46,7 +40,12 @@ enum class IntegratedConsentItem(val wireValue: String) {
     RAW_SOURCE_COLLECTION("raw_source_collection"),
     AUTOMATIC_REPORTING("automatic_reporting"),
     MOBILE_NETWORK_TRANSFER("mobile_network_transfer"),
-    TRAINING_REUSE("training_reuse"),
+    TRAINING_REUSE("training_reuse");
+
+    companion object {
+        // The fourth legacy field remains part of stored and signed receipts.
+        val userChoices = listOf(RAW_SOURCE_COLLECTION, AUTOMATIC_REPORTING, TRAINING_REUSE)
+    }
 }
 
 data class IntegratedConsentSelections(
