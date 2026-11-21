@@ -203,6 +203,7 @@ def kitti_frames(cache, out):
             row = {"id": drive + "-" + col, "clip": seq, "dataset": "kitti",
                    "time_ms": round((int(times["image_02"][index])-int(times["image_02"][0]))/1e6)+1000,
                    "width": w, "height": h, "depth_width": raw.shape[1], "depth_height": raw.shape[0],
+                   "intrinsics": [float(cal[2][0,0]),float(cal[2][1,1]),float(cal[2][0,2]),float(cal[2][1,2])],
                    "refs": refs, "ignored": ignore, "stereo_skew_ms": stereo_dt, "laser_skew_ms": lidar_dt}
             row.update(frame_files(out, row["id"], png, raw, confidence))
             frames.append(row)

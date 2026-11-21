@@ -74,7 +74,10 @@ class RecordedRangeReplayAndroidTest {
                         if (policy.claimFeedbackDelivery(action, input.now, input.now)) policy.confirmFeedbackDelivery(action, input.now)
                     }
                     val predictions = JSONArray()
-                    detections.forEachIndexed { index, d -> predictions.put(input.result(d, byIndex[index])) }
+                    val optical = input.opticalRanges(detections)
+                    detections.forEachIndexed { index, d ->
+                        predictions.put(input.result(d, byIndex[index]).put("optical_surface_m", optical[index] ?: JSONObject.NULL))
+                    }
                     record.put("detections", predictions)
                     // Reference boxes only enter this independent diagnostic path after model inference.
                     val known = JSONArray()
@@ -88,7 +91,8 @@ class RecordedRangeReplayAndroidTest {
                             box.getDouble(2).toFloat(), box.getDouble(3).toFloat()))
                         val p = knownPipelines.getOrPut(id) { ObjectDepthRuntimePipeline(rawDepthMotionOnly = true) }
                         val output = input.measure(p, listOf(d)).singleOrNull()
-                        known.put(input.result(d, output).put("id", id))
+                        known.put(input.result(d, output).put("id", id)
+                            .put("optical_surface_m", input.opticalRanges(listOf(d))[0] ?: JSONObject.NULL))
                     }
                     record.put("known", known)
                     writer.appendLine(record.toString())
@@ -118,14 +122,28 @@ class RecordedRangeReplayAndroidTest {
                 cameraImageTimestampNs = key.cameraTimestampNs)
         }
 
-        fun measure(pipeline: ObjectDepthRuntimePipeline, detections: List<DetectionCandidate>): List<TrackedObjectDepth> {
+        // A per-frame optical coordinate basis leaves Euclidean range invariant. No inter-frame
+        // ego motion or body pose is available. Never use this separate path for warning decisions.
+        fun opticalRanges(detections: List<DetectionCandidate>): Map<Int?, Float?> {
+            val k = frame.optJSONArray("intrinsics") ?: return emptyMap()
+            if (detections.isEmpty()) return emptyMap()
+            val projection = CameraImageProjection(width, height, k.getDouble(0).toFloat(), k.getDouble(1).toFloat(),
+                k.getDouble(2).toFloat(), k.getDouble(3).toFloat(), 1f, 0f, 0f, 0f, 1f, 0f)
+            val opticalPose = CameraPoseEvidence(1L, now, 0f, 0f, 0f, 0f, 0f, -1f, projection)
+            val pipeline = ObjectDepthRuntimePipeline(rawDepthMotionOnly = true)
+            return measure(pipeline, detections, snapshot.copy(cameraPoseEvidence = opticalPose))
+                .associate { it.sourceDetectionIndex to it.measuredSurfaceRangeM }
+        }
+
+        fun measure(pipeline: ObjectDepthRuntimePipeline, detections: List<DetectionCandidate>,
+            source: DepthFrameSnapshot = snapshot): List<TrackedObjectDepth> {
             if (detections.isEmpty()) return emptyList()
             val observations = detections.mapIndexed { index, d ->
                 VisualTrackingObservation(index, key, key, VisualTrackingStatus.TRACKED, d, 1f, null, Point2(0f, 0f), 8, 8, 0f, false)
             }
             val tracking = VisualTrackingResult(key, key, observations, VisualTrackingMetrics(0L, observations.size, 0L, false, 2, 0))
             val input = requireNotNull(CurrentTrackedFrameObservation.fromTrackingResult(tracking, detections, true, now))
-            return pipeline.processTrackedObservation(snapshot, input, mapper, key.frameId, now)
+            return pipeline.processTrackedObservation(source, input, mapper, key.frameId, now)
         }
 
         fun result(d: DetectionCandidate, output: TrackedObjectDepth?): JSONObject {

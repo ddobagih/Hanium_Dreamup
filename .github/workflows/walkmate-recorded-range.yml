@@ -2,7 +2,7 @@ name: WalkMate calibrated recording replay on Android 15
 
 on:
   push:
-    branches: [codex/walkmate-recorded-distance-20261121]
+    branches: [codex/walkmate-calibrated-surface-20261121]
 permissions:
   contents: read
 
