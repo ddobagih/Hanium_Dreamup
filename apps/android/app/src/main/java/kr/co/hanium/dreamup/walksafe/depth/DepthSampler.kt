@@ -360,6 +360,7 @@ class DepthSampler {
             surfaceSamples = kept.map { sample -> DepthSurfaceSample(
                 Point2((sample.candidate.x + .5f) / width, (sample.candidate.y + .5f) / height),
                 sample.depthM, sample.confidence,
+                sample.candidate.row, sample.candidate.column,
             ) },
         )
     }

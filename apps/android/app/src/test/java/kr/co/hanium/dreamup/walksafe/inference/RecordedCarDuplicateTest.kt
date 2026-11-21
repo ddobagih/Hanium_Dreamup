@@ -4,7 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RecordedCarDuplicateTest {
-    private val parser = YoloEndToEndOutputParser(768, { if (it == 2) "passenger_car" else "person" }, { .1f })
+    private val parser = YoloEndToEndOutputParser(768, mapOf(1 to "person", 2 to "passenger_car", 3 to "truck")::get,
+        { .1f })
 
     @Test fun bothRecordedCarsKeepOnlyTheStrongerBox() {
         // The two pairs come from separate KITTI recordings. Put the weaker row first.
@@ -23,7 +24,36 @@ class RecordedCarDuplicateTest {
     @Test fun separateCarsAndOverlappingPeopleKeepTheirInputOrder() {
         val rows = floatArrayOf(.10f,.10f,.50f,.50f,.5f,2f,
             .11f,.10f,.52f,.50f,.7f,2f, .10f,.10f,.50f,.50f,.8f,1f,
-            .10f,.10f,.50f,.50f,.4f,1f)
+            .11f,.10f,.52f,.50f,.4f,1f)
         assertEquals(listOf(.5f,.7f,.8f,.4f), parser.parse(rows, rows=4).map { it.detectionConfidence })
+    }
+
+    @Test fun theRecordedCyclistRetainsOnePersonBox() {
+        // Same rider, KITTI drive 0005 frame 27. The bike is a separate class.
+        val rows = floatArrayOf(
+            .5700129f, .43289876f, .635256f, .82888067f, .57269627f, 1f,
+            .56978136f, .43288392f, .6363838f, .8274206f, .5934391f, 1f,
+        )
+        assertEquals(listOf(.5934391f), parser.parse(rows, rows = 2).map { it.detectionConfidence })
+        assertEquals(2, parser.parseRaw(rows, rows = 2).size)
+    }
+
+    @Test fun identicalVehicleRowsRetainBothPossibleClassifications() {
+        // The lower-score truck candidate is correct in COCO image 9769.
+        val rows = floatArrayOf(
+            .22985283f, .39133653f, .7250586f, .7638868f, .45978642f, 3f,
+            .22985283f, .39133653f, .7250586f, .7638868f, .5769887f, 2f,
+            .22985283f, .39133653f, .7250586f, .7638868f, .8f, 1f,
+        )
+        assertEquals(listOf("truck", "passenger_car", "person"), parser.parse(rows, rows = 3).map { it.className })
+        assertEquals(3, parser.parseRaw(rows, rows = 3).size)
+    }
+
+    @Test fun twoVehiclesThatBecomeIdenticalOnlyAfterClippingRemainSeparate() {
+        val rows = floatArrayOf(
+            -.01f, .38f, .34f, .55f, .4f, 3f,
+            -.02f, .38f, .34f, .55f, .6f, 2f,
+        )
+        assertEquals(listOf("truck", "passenger_car"), parser.parse(rows, rows = 2).map { it.className })
     }
 }

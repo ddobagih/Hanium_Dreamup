@@ -16,7 +16,7 @@ data class YoloEndToEndDetection(
 
 /**
  * Parses exported end-to-end YOLO rows `[x1, y1, x2, y2, score, classId]`. Boxes are returned in
- * normalized model-input space. The exported graph can retain near-identical passenger-car rows.
+ * normalized model-input space. The exported graph can retain multiple rows for one object.
  */
 class YoloEndToEndOutputParser(
     private val inputSize: Int,
@@ -50,22 +50,21 @@ class YoloEndToEndOutputParser(
                 y2 = flatOutput[offset + 3],
             ) ?: return@mapNotNull null
             if (bbox.width <= 0f || bbox.height <= 0f) return@mapNotNull null
-            DetectionCandidate(
-                className = className,
-                detectionConfidence = score,
-                bboxNorm = bbox,
-            )
+            DetectionCandidate(className = className, detectionConfidence = score, bboxNorm = bbox)
         }
-        val carRows = detections.indices.filter { detections[it].className == "passenger_car" }
-        if (carRows.size < 2) return detections
-        val retained = mutableListOf<RectNorm>()
-        val duplicates = HashSet<Int>()
-        for (index in carRows.sortedByDescending { detections[it].detectionConfidence }) {
-            val box = detections[index].bboxNorm
-            if (retained.any { bboxIoU(it, box) >= DUPLICATE_CAR_IOU }) duplicates.add(index)
-            else retained.add(box)
+        val discarded = BooleanArray(detections.size)
+        // Keep classes independent. For identical boxes the lower-scoring vehicle class can be correct.
+        for ((className, threshold) in NEAR_DUPLICATE_IOU) {
+            val indices = detections.indices.filter { detections[it].className == className }
+            if (indices.size < 2) continue
+            val retained = mutableListOf<RectNorm>()
+            for (index in indices.sortedByDescending { detections[it].detectionConfidence }) {
+                val box = detections[index].bboxNorm
+                if (retained.any { bboxIoU(it, box) >= threshold }) discarded[index] = true
+                else retained.add(box)
+            }
         }
-        return if (duplicates.isEmpty()) detections else detections.filterIndexed { i, _ -> i !in duplicates }
+        return if (discarded.any { it }) detections.filterIndexed { index, _ -> !discarded[index] } else detections
     }
 
     fun parseRaw(flatOutput: FloatArray, rows: Int = DEFAULT_ROWS, columns: Int = DEFAULT_COLUMNS): List<YoloEndToEndDetection> {
@@ -117,7 +116,7 @@ class YoloEndToEndOutputParser(
     }
 
     private companion object {
-        const val DUPLICATE_CAR_IOU = .95f
+        private val NEAR_DUPLICATE_IOU = mapOf("passenger_car" to .95f, "person" to .97f)
         const val DEFAULT_ROWS = 300
         const val DEFAULT_COLUMNS = 6
         const val CLASS_ID_TOLERANCE = 1e-4f

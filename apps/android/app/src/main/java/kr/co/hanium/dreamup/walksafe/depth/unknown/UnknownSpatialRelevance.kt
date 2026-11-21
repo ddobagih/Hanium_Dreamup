@@ -54,7 +54,7 @@ object UnknownSpatialRelevance {
             (it.pointInAnchor - origin).norm() in .1f..20f }
         if (valid.size < 3) return uncertain("insufficient_measured_spatial_support")
         val confidence = valid.map { it.confidence }.sorted()[valid.size / 2]
-        // Shared with named-object briefing; the original selection rule is unchanged.
+        // The spatial policy checks the masked surface below after choosing a coherent radial range.
         val range = nearestCoherentMeasuredRange(valid.map { (it.pointInAnchor - origin).norm() })
             ?: return uncertain("incoherent_spatial_range")
         val up = context.gravityUpInAnchor?.takeIf { finite(it) && abs(it.norm() - 1f) <= .01f }

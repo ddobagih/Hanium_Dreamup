@@ -130,7 +130,13 @@ data class DepthStats(
     val surfaceSamples: List<DepthSurfaceSample> = emptyList(),
 )
 
-data class DepthSurfaceSample(val depthUv: Point2, val zM: Float, val confidence: Float?)
+data class DepthSurfaceSample(
+    val depthUv: Point2,
+    val zM: Float,
+    val confidence: Float?,
+    internal val gridRow: Int,
+    internal val gridColumn: Int,
+)
 
 /**
  * Per-reason counts of in-region depth candidates removed before statistics. A zero pixel is a
