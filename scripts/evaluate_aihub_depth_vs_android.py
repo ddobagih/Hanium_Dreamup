@@ -45,6 +45,7 @@ CSV_OUTPUT_COLUMNS = [
     "pred_source_valid",
     "abs_relative_error_pct",
     "within_5pct",
+    "gt_distance_kind", "pred_distance_kind", "gt_range_reference", "pred_range_reference", "geometry_status",
 ]
 
 
@@ -225,7 +226,7 @@ def bbox_iou(left: list[float] | None, right: list[float] | None) -> float:
     return inter / union
 
 
-def extract_distance(location: Any, fallback_distance: Any) -> float | None:
+def extract_distance(location: Any, fallback_distance: Any, kind: str = "") -> float | None:
     fallback_distance_value = to_float(fallback_distance)
     if fallback_distance_value is not None:
         return fallback_distance_value if fallback_distance_value > 0 else None
@@ -236,6 +237,11 @@ def extract_distance(location: Any, fallback_distance: Any) -> float | None:
 
     loc = listify(loc)
     if len(loc) >= 3:
+        if kind == "CAMERA_Z":
+            z = to_float(loc[2])
+            return z if positive_distance(z) else None
+        if kind not in ("", "CAMERA_RAY_RANGE"):
+            return None
         point = [to_float(axis) for axis in loc[:3]]
         if None in point:
             return None
@@ -261,6 +267,8 @@ class GroundTruthObject:
     y: float | None
     z: float | None
     dataset_id: str
+    distance_kind: str = ""
+    range_reference: str = ""
 
 
 @dataclass
@@ -275,6 +283,8 @@ class PredObject:
     sample_count: int | None
     sample_ratio: float | None
     valid: bool
+    distance_kind: str = ""
+    range_reference: str = ""
 
 
 def find_frame_id_from_node(node: Any, fallback: Any = None) -> str:
@@ -335,7 +345,9 @@ def parse_gt_objects(obj: dict[str, Any], frame_id: str, source_file: str, datas
 
         canonical = canonicalize_class(cls, class_map)
         bbox = to_bbox(ci_get(candidate, "box", "bbox", "bboxes", "polygon"))
-        distance = extract_distance(ci_get(candidate, "location", "LOCATION", "Location"), ci_get(candidate, "distance", "DISTANCE"))
+        kind = str(ci_get(candidate, "distance_kind", "risk_distance_kind") or "").strip().upper()
+        reference = str(ci_get(candidate, "range_reference") or "").strip()
+        distance = extract_distance(ci_get(candidate, "location", "LOCATION", "Location"), ci_get(candidate, "distance", "DISTANCE"), kind)
         loc = ci_get(candidate, "location", "LOCATION", "Location")
         if isinstance(loc, dict):
             loc = [loc.get("x"), loc.get("y"), loc.get("z")]
@@ -358,6 +370,8 @@ def parse_gt_objects(obj: dict[str, Any], frame_id: str, source_file: str, datas
                 y=y,
                 z=z,
                 dataset_id=dataset_id,
+                distance_kind=kind,
+                range_reference=reference,
             )
         )
 
@@ -546,6 +560,8 @@ def load_predictions(path: Path, class_map: dict[str, str], min_conf: float) -> 
                 sample_count=sample_count,
                 sample_ratio=sample_ratio,
                 valid=source_valid,
+                distance_kind=(pick(row, ("distance_kind", "risk_distance_kind")) or "").strip().upper(),
+                range_reference=(pick(row, ("range_reference",)) or "").strip(),
             )
         )
 
@@ -629,12 +645,23 @@ def maybe_scale_bbox(
     return bbox
 
 
+def distance_geometry_status(gt: GroundTruthObject, pred: PredObject) -> str:
+    if not any((gt.distance_kind, pred.distance_kind, gt.range_reference, pred.range_reference)):
+        return "legacy_unspecified"
+    if not gt.distance_kind or not pred.distance_kind or not gt.range_reference or not pred.range_reference:
+        return "missing_geometry"
+    if gt.distance_kind != pred.distance_kind or gt.range_reference != pred.range_reference:
+        return "different_geometry"
+    return "same_geometry"
+
+
 def distance_goal_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     eligible = sum(positive_distance(row["gt_distance_m"]) for row in rows)
     outputs = sum(row.get("within_5pct") is not None for row in rows)
     within = sum(row.get("within_5pct") is True for row in rows)
     return {
         "eligible_gt": eligible,
+        "geometry_withheld": sum(row.get("geometry_status") in ("missing_geometry", "different_geometry") for row in rows),
         "metric_outputs": outputs,
         "within_5pct": within,
         "metric_output_rate": outputs / eligible if eligible else None,
@@ -700,8 +727,9 @@ def run_evaluation(
                 error = None
                 abs_relative_pct = None
                 within_goal = None
+                geometry = distance_geometry_status(gt_item, pred_item)
                 if (positive_distance(gt_item.distance_m) and positive_distance(pred_item.distance_m)
-                        and pred_item.valid):
+                        and pred_item.valid and geometry in ("legacy_unspecified", "same_geometry")):
                     error = pred_item.distance_m - gt_item.distance_m
                     overall_errors.append(error)
                     by_class_errors[cls].append(error)
@@ -715,6 +743,11 @@ def run_evaluation(
                     "frame_id": frame_id,
                     "class": cls,
                     "gt_distance_m": gt_item.distance_m,
+                    "gt_distance_kind": gt_item.distance_kind,
+                    "pred_distance_kind": pred_item.distance_kind,
+                    "gt_range_reference": gt_item.range_reference,
+                    "pred_range_reference": pred_item.range_reference,
+                    "geometry_status": geometry,
                     "pred_distance_m": pred_item.distance_m,
                     "abs_error_m": abs(error) if error is not None else None,
                     "signed_error_m": error,

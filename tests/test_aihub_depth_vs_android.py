@@ -21,7 +21,7 @@ class AndroidDistanceEvaluationTest(unittest.TestCase):
             pred = root / "predictions.csv"
             with pred.open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(stream, fieldnames=[
-                    "frame_id", "class", "bbox", "distance_m", "depth_source", "source_valid"
+                    "frame_id", "class", "bbox", "distance_m", "depth_source", "source_valid", "distance_kind", "range_reference"
                 ])
                 writer.writeheader()
                 writer.writerows(predictions)
@@ -86,6 +86,28 @@ class AndroidDistanceEvaluationTest(unittest.TestCase):
         self.assertIsNone(car["within_5pct_per_output"])
         self.assertEqual("False", detail["pixel"]["within_5pct"])
         self.assertEqual(1, summary["overall"]["within_05_m"])
+
+    def test_off_axis_distance_uses_the_declared_axis_and_point(self):
+        # The same point is 4 m deep and 5 m from the camera. A body or box-center reference differs.
+        cases = [("axial", "CAMERA_Z", "CAMERA_Z", "camera2/observed_surface", 4),
+                 ("radial", "CAMERA_RAY_RANGE", "CAMERA_RAY_RANGE", "camera2/observed_surface", 5),
+                 ("mixed", "CAMERA_RAY_RANGE", "CAMERA_Z", "camera2/observed_surface", 4),
+                 ("different_origin", "CAMERA_Z", "CAMERA_Z", "body/observed_surface", 4),
+                 ("missing_reference", "CAMERA_Z", "CAMERA_Z", "", 4)]
+        gt = [{"frame_id": name, "3d_list": [{"class": "person", "bbox": [10, 10, 60, 60],
+               "distance_kind": truth, "range_reference": "camera2/observed_surface", "location": [3, 0, 4]}]}
+              for name, truth, _, _, _ in cases]
+        pred = [{"frame_id": name, "class": "person", "bbox": "[10,10,60,60]", "depth_source": "raw",
+                 "distance_m": metres, "distance_kind": kind, "range_reference": reference}
+                for name, _, kind, reference, metres in cases]
+        summary, detail = self.evaluate(gt, pred, "--bbox-pixel")
+        self.assertEqual("True", detail["axial"]["within_5pct"])
+        self.assertEqual("True", detail["radial"]["within_5pct"])
+        for name in ("mixed", "different_origin", "missing_reference"):
+            self.assertEqual("", detail[name]["abs_error_m"], name)
+            self.assertEqual("", detail[name]["within_5pct"], name)
+        goal = summary["distance_goal"]["overall"]
+        self.assertEqual((5, 2, 2, 3), (goal["eligible_gt"], goal["metric_outputs"], goal["within_5pct"], goal["geometry_withheld"]))
 
     def test_unusable_box_preserves_the_miss_and_does_not_score_the_range(self):
         gt = [{"frame_id": "broken_box", "3d_list": [
