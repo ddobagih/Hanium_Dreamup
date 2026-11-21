@@ -29,6 +29,44 @@ class RiskFeedbackDeliveryBehaviorTest {
         }
     }
 
+    @Test fun sameSpokenRangeSurvivesAFreshFrameBeforeNativeStart() {
+        assertTrue(distanceStillPlayingAfterRefresh { it.copy(measuredSurfaceRangeM = 1.32f) })
+    }
+
+    @Test fun materiallyDifferentOrUnsupportedRangeRetiresThePreparedSentence() {
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(measuredSurfaceRangeM = 1.41f) })
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(measuredSurfaceRangeM = null) })
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(trackId = "different-track") })
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(sourceObservedAtElapsedRealtimeMs = 999L) })
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(sourceValidUntilElapsedRealtimeMs = 1_005L) })
+    }
+
+    private fun distanceStillPlayingAfterRefresh(refresh: (TrackedObjectDepth) -> TrackedObjectDepth): Boolean {
+        val f = RiskFixture()
+        f.runtime.ready()
+        val action = f.reserve(level = MessageLevel.STOP)
+        val source = deliveryRiskOutput().copy(
+            trackId = action.trackId, measuredSurfaceRangeM = 1.31f,
+            userFacing = UserFacingDepth(null, MessageLevel.STOP, action.message),
+        )
+        val dispatch = f.dispatch(action).copy(distanceOutputsByDeliveryKey = mapOf(action.deliveryKey to source))
+        f.controller.emitTactileFrameFeedback(dispatch)
+        val warning = f.runtime.spoken.single()
+        f.runtime.start(warning.id)
+        f.runtime.done(warning.id)
+        val detail = f.runtime.spoken.last()
+        assertEquals("카메라에서 감지된 표면까지 약 1.3미터입니다.", detail.message)
+        f.runtime.advanceBy(10L)
+        val current = refresh(source.copy(frameId = source.frameId + 10_000_000L,
+            timestampMs = source.timestampMs + 10L, sourceObservedAtElapsedRealtimeMs = f.runtime.now))
+        val candidate = requireNotNull(current.toFeedbackCandidate())
+        f.controller.emitTactileFrameFeedback(dispatch.copy(action = null, policyEvaluatedAtMs = f.runtime.now,
+            activeFeedbackDeliveryKeys = setOf(candidate.deliveryKey),
+            distanceOutputsByDeliveryKey = mapOf(candidate.deliveryKey to current)))
+        f.runtime.start(detail.id)
+        return f.actor.isAppSpeechActive()
+    }
+
     @Test fun controllerConstructionReadsNoAuthorityClockOrSdkAndSchedulesNothing() {
         val f=RiskFixture()
         assertTrue(f.events.isEmpty());assertEquals(0,f.clockReads);assertTrue(f.timers.isEmpty())
