@@ -64,7 +64,7 @@ class RecordedRangeReplayAndroidTest {
                     val detected = SystemClock.elapsedRealtimeNanos()
                     val measured = input.measure(modelPipeline, detections)
                     val byIndex = measured.associateBy { it.sourceDetectionIndex }
-                    val action = policy.evaluateCandidates(measured.map { it.toFeedbackCandidate() }, true, input.now)
+                    val action = policy.evaluateCandidates(measured.mapNotNull { it.toFeedbackCandidate() }, true, input.now)
                     record.put("decision_ms", (SystemClock.elapsedRealtimeNanos() - started) / 1e6)
                     record.put("rgb_to_detections_ms", (detected - started) / 1e6)
                     if (action != null) {
