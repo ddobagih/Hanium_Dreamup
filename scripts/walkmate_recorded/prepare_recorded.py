@@ -96,13 +96,24 @@ def calibration(cache):
 def stereo_depth(left, right, focal, baseline, center_shift, matcher):
     left_gray = cv2.cvtColor(left, cv2.COLOR_BGR2GRAY)
     right_gray = cv2.cvtColor(right, cv2.COLOR_BGR2GRAY)
-    disp = matcher.compute(left_gray, right_gray).astype("f4") / 16
-    reverse = matcher.compute(np.ascontiguousarray(right_gray[:, ::-1]),
-                              np.ascontiguousarray(left_gray[:, ::-1])).astype("f4")[:, ::-1] / 16
+    # OpenCV leaves a search-width border even when the actual correspondence is inside both
+    # physical camera images. Extend only the cost-volume search domain, then reject any candidate
+    # whose left or right matching window touches the extension.
+    border = matcher.getNumDisparities() + matcher.getBlockSize()
+    w = left_gray.shape[1]
+    def disparity(first, second):
+        a = cv2.copyMakeBorder(first, 0, 0, border, border, cv2.BORDER_CONSTANT, value=0)
+        b = cv2.copyMakeBorder(second, 0, 0, border, border, cv2.BORDER_CONSTANT, value=0)
+        return matcher.compute(a, b)[:,border:border+w].astype("f4") / 16
+    disp = disparity(left_gray, right_gray)
+    reverse = disparity(right_gray[:,::-1], left_gray[:,::-1])[:,::-1]
     y, x = np.indices(disp.shape)
     rx = np.rint(x - disp).astype(int)
     safe = rx.clip(0, disp.shape[1]-1)
     stable = (disp > center_shift) & (rx >= 0) & (rx < disp.shape[1]) & (reverse[y,safe] > 0)
+    half = matcher.getBlockSize() // 2
+    stable &= (x >= half) & (x < w-half) & (rx >= half) & (rx < w-half)
+    stable &= (y >= half) & (y < disp.shape[0]-half)
     stable &= np.abs(reverse[y,safe] - disp) <= 1.5
     mm = np.zeros(disp.shape, dtype=np.float32)
     np.divide(focal * baseline * 1000., disp - center_shift, out=mm, where=stable)
