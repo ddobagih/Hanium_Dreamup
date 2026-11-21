@@ -49,6 +49,13 @@ def main():
         f.flush()
         print(command("adb", "install", "-r", "-t", f.name))
     command("adb", "shell", "settings", "put", "secure", "tts_default_synth", "com.reecedunn.espeak")
+    print(command("adb", "shell", "am", "start", "-W", "-n", "com.reecedunn.espeak/.DownloadVoiceData"))
+    # The engine installs its bundled voices in app-private storage on first launch.
+    import time
+    time.sleep(5)
+    command("adb", "shell", "input", "keyevent", "KEYCODE_HOME")
+    command("adb", "shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    command("adb", "shell", "wm", "dismiss-keyguard")
     for n in range(3):
         output = instrument("voice.SpeechOutputNativeContinuityDeviceTest#actualStopRiskCancelsTheCommandAndItsWaitingStatusResumesAutomaticallyAfterRiskDone",
                             "-e", "allowSpeechOutputNativeContinuityTest", "true")

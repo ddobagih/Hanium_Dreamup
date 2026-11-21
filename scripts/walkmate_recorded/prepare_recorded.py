@@ -56,8 +56,9 @@ def regions_apple(cache, out):
                    "time_ms": round(float(key.split("_")[1]) * 1000), "width": w, "height": h,
                    "depth_width": depth.shape[1], "depth_height": depth.shape[0],
                    "refs": [], "ignored": []}
-            # Only the mobile sensor's depth and confidence are shipped to the estimator.
-            row.update(frame_files(out, row["id"], None, depth, confidence))
+            # All 20 RGB frames were reviewed for physical people, cars and trucks. One contains a printed photograph.
+            row["negative_classes"] = sorted(TARGET.values())
+            row.update(frame_files(out, row["id"], source.read(groups["wide"][key]), depth, confidence))
             for label, x, y in PATCHES:
                 left, top, right, bottom = x - .08, y - .10, x + .08, y + .10
                 patch = ref[round(h*top):round(h*bottom), round(w*left):round(w*right)]
@@ -203,6 +204,7 @@ def kitti_frames(cache, out):
             row = {"id": drive + "-" + col, "clip": seq, "dataset": "kitti",
                    "time_ms": round((int(times["image_02"][index])-int(times["image_02"][0]))/1e6)+1000,
                    "width": w, "height": h, "depth_width": raw.shape[1], "depth_height": raw.shape[0],
+                   "intrinsics": [float(cal[2][0,0]),float(cal[2][1,1]),float(cal[2][0,2]),float(cal[2][1,2])],
                    "refs": refs, "ignored": ignore, "stereo_skew_ms": stereo_dt, "laser_skew_ms": lidar_dt}
             row.update(frame_files(out, row["id"], png, raw, confidence))
             frames.append(row)
