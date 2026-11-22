@@ -1,6 +1,6 @@
 # 객체 인식·거리 측정 후속 검토
 
-2026-11-21 녹화 자료 비교와 69개 조건부 개선, 11개 모델·검증 과제의 최신 판정은 [Android 재생 결과](../testing/walkmate-recorded-validation-20261121.md)에 있다.
+2026-11-21의 [녹화 자료 비교](../testing/walkmate-recorded-validation-20261121.md)에서 이어서 실제 연속 보행·거리 화면·한국어 음성을 대조했다. [2026-11-22 보행 검증](../testing/walkmate-walking-validation-20261122.md) · [조건부 개선 69개와 모델·검증 11개 개별 판정](../testing/walkmate-followup-decisions-20261122.md)
 
 ## 2026-11-18 조건부 69개 검증 우선순위
 
