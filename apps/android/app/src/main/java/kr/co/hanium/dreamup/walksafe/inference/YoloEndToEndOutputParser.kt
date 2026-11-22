@@ -116,7 +116,12 @@ class YoloEndToEndOutputParser(
     }
 
     private companion object {
-        private val NEAR_DUPLICATE_IOU = mapOf("passenger_car" to .95f, "person" to .97f)
+        private val NEAR_DUPLICATE_IOU = mapOf(
+            "passenger_car" to .95f,
+            "person" to .97f,
+            "bus" to .97f,
+            "truck" to .97f,
+        )
         const val DEFAULT_ROWS = 300
         const val DEFAULT_COLUMNS = 6
         const val CLASS_ID_TOLERANCE = 1e-4f

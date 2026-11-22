@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RecordedCarDuplicateTest {
-    private val parser = YoloEndToEndOutputParser(768, mapOf(1 to "person", 2 to "passenger_car", 3 to "truck")::get,
+    private val parser = YoloEndToEndOutputParser(768, mapOf(1 to "person", 2 to "passenger_car", 3 to "truck", 4 to "bus")::get,
         { .1f })
 
     @Test fun bothRecordedCarsKeepOnlyTheStrongerBox() {
@@ -36,6 +36,21 @@ class RecordedCarDuplicateTest {
         )
         assertEquals(listOf(.5934391f), parser.parse(rows, rows = 2).map { it.detectionConfidence })
         assertEquals(2, parser.parseRaw(rows, rows = 2).size)
+    }
+
+    @Test fun oneTruckAndOneBusEachKeepTheirStrongerRecordedBox() {
+        // COCO 154000 and 226802, respectively. The first row in each pair has the lower score.
+        val truck = floatArrayOf(
+            .041440006f, .2022724f, .86742955f, .9068296f, .36689064f, 3f,
+            .03978439f, .20409288f, .8615021f, .90113187f, .90402025f, 3f,
+        )
+        val bus = floatArrayOf(
+            .37716073f, .48841885f, .5019508f, .57146525f, .16191465f, 4f,
+            .37707916f, .4883993f, .50197923f, .57109606f, .87223953f, 4f,
+        )
+        val rows = truck + bus
+        assertEquals(listOf(.90402025f, .87223953f), parser.parse(rows, rows = 4).map { it.detectionConfidence })
+        assertEquals(4, parser.parseRaw(rows, rows = 4).size)
     }
 
     @Test fun identicalVehicleRowsRetainBothPossibleClassifications() {
