@@ -3960,6 +3960,17 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             } },
         captureObserver = { object : UnknownCaptureObserver {
                 override fun observeCamera(observation: CameraFrameQualityObservation) { observeOfficialEnvironmentCameraFrame(observation) }
+                override fun evaluateCompletedRisk(batch: UnknownObjectFeedbackBatch, feedbackGeneration: Int,
+                    arGeneration: Long, sourceIsCurrent: () -> Boolean) {
+                    val measured = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(batch.outputs).firstOrNull {
+                        it.source.metric && it.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE
+                    } ?: return
+                    riskFeedbackComponents.delivery.reevaluateCompletedUnknownRisk(batch, feedbackGeneration,
+                        SystemClock.elapsedRealtime()) {
+                        sourceIsCurrent() && currentFeedbackDeviceGateAllowsAlerts(
+                            buildDeviceGateState(measured, null, arGeneration).alertsAllowed)
+                    }
+                }
                 override fun projectTactile(bundle: TactileMaskCaptureBundle, atElapsedRealtimeNs: Long) =
                     projectTactileMaskCaptureBundle(bundle, atElapsedRealtimeNs)
                 override fun publishTactile(bundle: TactileMaskCaptureBundle, surfaces: List<TactileMaskSurfaceResult>,
@@ -15627,7 +15638,7 @@ generation != cameraFallbackGeneration
                 (metricReady || visualGapReady)
         }
 
-    private fun currentFeedbackDeviceGateAllowsAlerts(): Boolean {
+    private fun currentFeedbackDeviceGateAllowsAlerts(currentFrameGate: Boolean? = null): Boolean {
         if (!firstRunOnboardingComplete()) return false
         val decision = startupCapabilityDecision
         val capabilityGate = when {
@@ -15650,7 +15661,7 @@ generation != cameraFallbackGeneration
             capabilityGate &&
             hasCameraPermission() &&
             runningDetectorVerifiedForOutput() &&
-            this@MainActivity.riskFeedbackComponents.delivery.latestDeviceGateAllowsAlerts()
+            (currentFrameGate ?: this@MainActivity.riskFeedbackComponents.delivery.latestDeviceGateAllowsAlerts())
     }
 
 

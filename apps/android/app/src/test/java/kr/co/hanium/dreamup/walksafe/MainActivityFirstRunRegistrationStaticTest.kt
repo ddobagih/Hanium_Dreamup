@@ -584,7 +584,7 @@ class MainActivityFirstRunRegistrationStaticTest {
         }
         listOf(
             "private fun currentStepTrackingCollectionAllowsWork()",
-            "private fun currentFeedbackDeviceGateAllowsAlerts()",
+            "private fun currentFeedbackDeviceGateAllowsAlerts(",
         ).forEach { marker ->
             assertTrue(
                 functionBlock(marker).contains("if (!firstRunOnboardingComplete()) return false"),

@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.runtime.camera
 
 import android.content.Context
 import android.os.Handler
+import android.os.SystemClock
 import android.util.Size
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -62,6 +63,7 @@ internal data class CameraFallbackFrameInput(
 
 internal interface CameraFallbackImageAccess {
     val timestampNs: Long
+    val analyzerQueuedAtElapsedMs: Long? get() = null
     val quarterTurns: Int
     val width: Int
     val height: Int
@@ -75,6 +77,7 @@ internal interface CameraFallbackImageAccess {
 internal class CameraFallbackFrameCapture(image: CameraFallbackImageAccess) {
     private var image: CameraFallbackImageAccess? = image
     val imageTimestampNs = image.timestampNs
+    val analyzerQueuedAtElapsedMs = image.analyzerQueuedAtElapsedMs
     val imageQuarterTurns = image.quarterTurns
     val width = image.width
     val height = image.height
@@ -142,13 +145,14 @@ internal class CameraFallbackController(
     @Volatile private var releaseBlocked = false
     @Volatile private var releaseAttempt: OwnedCameraReleaseAttempt? = null
     private val cleanupPending get() = releaseAttempt?.terminal?.get() == false
+    private val cameraReleaseBlocked get() = releaseBlocked || releaseAttempt?.terminal?.get() == true
     @Volatile private var frameAnalyzedGeneration = -1
     private var startReason: CameraFallbackStartReason? = null
     private var availability: ArCoreApk.Availability? = null
     private var resources: CameraFallbackResources? = null
 
     val state: CameraFallbackState get() = CameraFallbackState(requested, running, generation,
-        cleanupPending, releaseBlocked, resources?.hasCamera == true, releaseAttempt?.onReleased != null,
+        cleanupPending, cameraReleaseBlocked, resources?.hasCamera == true, releaseAttempt?.onReleased != null,
         frameAnalyzedGeneration)
 
     /** A failed attempt retains its uncertain native target; a later stop cannot invent close proof. */
@@ -162,6 +166,8 @@ internal class CameraFallbackController(
         val terminal = AtomicBoolean(false)
         @Volatile var barrierTimedOut = false
         @Volatile var preparationFailed = false
+        var analyzerDrained = false
+        var closedCleanly = false
         lateinit var deadline: Runnable
     }
 
@@ -186,7 +192,7 @@ internal class CameraFallbackController(
     fun beginRequestedSession() { requested = true }
 
     fun bind(epoch: WalkRuntimeEpoch, rotation: () -> Int) {
-        if (!requested || running || cleanupPending || releaseBlocked || !sourceMayBind()) return
+        if (!requested || running || cleanupPending || cameraReleaseBlocked || !sourceMayBind()) return
         val reason = startReason ?: return
         val available = availability ?: return
         val lease = CameraFallbackLease(epoch, ++generation)
@@ -261,7 +267,7 @@ internal class CameraFallbackController(
         onEvent(CameraFallbackEvent.Stopped(wasRequested, updateUi))
         if (owned?.hasResources != true) {
             if (!cleanupPending) {
-                if (releaseBlocked) {
+                if (cameraReleaseBlocked) {
                     if (onReleaseFailed != null) onReleaseFailed() else onEvent(CameraFallbackEvent.ReleaseFailed(stoppedEpoch))
                 } else onReleased?.invoke()
             }
@@ -278,16 +284,23 @@ internal class CameraFallbackController(
                 runCatching { moveLifecycle(Lifecycle.State.CREATED) }
                     .onFailure { attempt.preparationFailed = true }
                 owned.awaitClosed { closed ->
-                    finishRelease(attempt, closed && !attempt.barrierTimedOut && !attempt.preparationFailed)
+                    finishRelease(attempt, closed && !attempt.preparationFailed)
                 }
             } catch (_: RuntimeException) {
                 finishRelease(attempt, released = false)
             }
         }
         attempt.deadline = Runnable { attempt.barrierTimedOut = true; release.run() }
-        fun dispatchRelease() {
-            try { mainExecutor.execute(release) }
-            catch (_: RejectedExecutionException) { finishRelease(attempt, released = false) }
+        fun dispatchRelease(analyzerDrained: Boolean = false) {
+            try {
+                mainExecutor.execute {
+                    if (analyzerDrained) {
+                        attempt.analyzerDrained = true
+                        clearDrainedTimedOutAttempt(attempt)
+                    }
+                    release.run()
+                }
+            } catch (_: RejectedExecutionException) { finishRelease(attempt, released = false) }
         }
         if (!owned.hasAnalysis) {
             dispatchRelease()
@@ -296,7 +309,7 @@ internal class CameraFallbackController(
         try { scheduler.postDelayed(attempt.deadline, ANALYZER_RELEASE_BARRIER_TIMEOUT_MS) }
         catch (_: RuntimeException) { finishRelease(attempt, released = false); return }
         try {
-            detectorExecutor.execute { dispatchRelease() }
+            detectorExecutor.execute { dispatchRelease(analyzerDrained = true) }
         } catch (_: RejectedExecutionException) {
             attempt.barrierTimedOut = true
             dispatchRelease()
@@ -310,10 +323,18 @@ internal class CameraFallbackController(
         val failed = attempt.onFailed
         attempt.onReleased = null
         attempt.onFailed = null
-        if (released) releaseAttempt = null else releaseBlocked = true
+        attempt.closedCleanly = released
+        val completedInTime = released && !attempt.barrierTimedOut
+        if (completedInTime) releaseAttempt = null else clearDrainedTimedOutAttempt(attempt)
         // Publish terminal ownership before user code can reenter stop/start.
-        if (released) completed?.invoke()
+        if (completedInTime) completed?.invoke()
         else if (failed != null) failed() else onEvent(CameraFallbackEvent.ReleaseFailed(attempt.stoppedEpoch))
+    }
+
+    /** Late proof admits a future request without acknowledging the original timed-out stop. */
+    private fun clearDrainedTimedOutAttempt(attempt: OwnedCameraReleaseAttempt) {
+        if (releaseAttempt === attempt && attempt.barrierTimedOut && attempt.analyzerDrained &&
+            attempt.closedCleanly && attempt.terminal.get()) releaseAttempt = null
     }
 
     companion object {
@@ -362,8 +383,7 @@ private class CameraXFallbackResources(
     override val hasResources = true
     override fun clearAnalyzer() { analysis.clearAnalyzer() }
     override fun unbindOwned() {
-        runCatching { provider.unbind(analysis) }
-        preview?.let { runCatching { provider.unbind(it) } }
+        if (preview == null) provider.unbind(analysis) else provider.unbind(analysis, preview)
     }
     override fun awaitClosed(onComplete: (Boolean) -> Unit) { closed(camera, onComplete) }
 }
@@ -394,7 +414,19 @@ private class CameraXFallbackSource(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                 val preview = Preview.Builder().setResolutionSelector(resolution).setTargetRotation(rotation()).build()
                 preview.setSurfaceProvider(surfaceProvider())
-                analysis.setAnalyzer(detectorExecutor) { proxy -> onImage(ImageProxyFallbackAccess(proxy)) }
+                // CameraX submits its analyzer runnable after acquiring this image. This elapsed
+                // receipt includes lane wait even when the sensor timestamp uses an unknown clock.
+                val submittedAt = ThreadLocal<Long>()
+                val analyzerExecutor = Executor { action ->
+                    val availableAt = SystemClock.elapsedRealtime()
+                    detectorExecutor.execute {
+                        submittedAt.set(availableAt)
+                        try { action.run() } finally { submittedAt.remove() }
+                    }
+                }
+                analysis.setAnalyzer(analyzerExecutor) { proxy ->
+                    onImage(ImageProxyFallbackAccess(proxy, submittedAt.get()))
+                }
                 val camera = provider.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
                 onBound(CameraXFallbackResources(provider, camera, analysis, preview, awaitClosed))
             } catch (failure: Exception) { onFailure(failure) }
@@ -411,7 +443,10 @@ private class CameraXFallbackSource(
 }
 
 @androidx.annotation.OptIn(markerClass = [androidx.camera.core.ExperimentalGetImage::class])
-private class ImageProxyFallbackAccess(private val proxy: ImageProxy) : CameraFallbackImageAccess {
+private class ImageProxyFallbackAccess(
+    private val proxy: ImageProxy,
+    override val analyzerQueuedAtElapsedMs: Long?,
+) : CameraFallbackImageAccess {
     override val timestampNs get() = proxy.imageInfo.timestamp
     override val quarterTurns get() = (proxy.imageInfo.rotationDegrees / 90) % 4
     override val width get() = proxy.cropRect.width()

@@ -304,7 +304,7 @@ class RuntimeMetricMainActivityStaticTest {
             "observeRuntimeAr().allowsMetricLease(runtimePurpose, expectedGeneration)",
         ))
 
-        val queuedFeedbackGate = functionBlock("private fun currentFeedbackDeviceGateAllowsAlerts()")
+        val queuedFeedbackGate = functionBlock("private fun currentFeedbackDeviceGateAllowsAlerts(")
         assertTrue(
             "queued TTS/vibration must re-check current runtime metric evidence",
             queuedFeedbackGate.contains("runtimeMetricOutputAllowed"),

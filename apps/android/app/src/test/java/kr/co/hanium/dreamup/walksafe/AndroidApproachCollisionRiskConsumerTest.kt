@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe
 
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.feedback.FeedbackCandidate
+import kr.co.hanium.dreamup.walksafe.feedback.FeedbackRiskRegion
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.toFeedbackCandidate
 import kr.co.hanium.dreamup.walksafe.inference.tracking.*
@@ -108,7 +109,10 @@ class AndroidApproachCollisionRiskConsumerTest {
             original.confidence, original.timestampMs, original.trackAgeFrames, original.trackStableMs,
             original.stale, original.validUntilMs, original.timeToCollisionMs, original.riskDistanceM,
             original.observedAtElapsedRealtimeMs, original.observationMaxAgeMs)
-        assertEquals(original, legacy)
+        assertEquals(FeedbackRiskRegion(output.frameId, output.bboxNorm, RiskDistanceKind.CAMERA_Z),
+            original.capturedRiskRegion)
+        assertNull(legacy.capturedRiskRegion)
+        assertEquals(original.copy(capturedRiskRegion = null), legacy)
         assertEquals(CollisionAssessment.UNKNOWN, legacy.collisionAssessment)
         assertEquals(original.observationMaxAgeMs, legacy.component14())
         assertNull(legacy.copy(timeToCollisionMs = null).approachTimeMs)
@@ -118,11 +122,14 @@ class AndroidApproachCollisionRiskConsumerTest {
         val negativeTime = output.copy(timeToCollisionMs = -1L)
         assertNull(requireNotNull(noTime.toFeedbackCandidate()).approachTimeMs)
         assertSame(output, AndroidRiskSelectionPolicy.selectBestOutput(listOf(noTime, negativeTime, output)))
-        val policy = WalkSafeFeedbackPolicy()
-        assertNull(policy.evaluate(original, true, original.validUntilMs + 1L))
-        assertNull(WalkSafeFeedbackPolicy().evaluate(original.copy(
-            observedAtElapsedRealtimeMs = original.timestampMs), true,
-            requireNotNull(original.observedAtElapsedRealtimeMs)))
+        for (candidate in listOf(original, legacy)) {
+            assertEquals(MessageLevel.STOP,
+                WalkSafeFeedbackPolicy().evaluate(candidate, true, candidate.validUntilMs)?.level)
+            assertNull(WalkSafeFeedbackPolicy().evaluate(candidate, true, candidate.validUntilMs + 1L))
+            assertNull(WalkSafeFeedbackPolicy().evaluate(candidate.copy(
+                observedAtElapsedRealtimeMs = candidate.timestampMs), true,
+                requireNotNull(candidate.observedAtElapsedRealtimeMs)))
+        }
     }
 
 

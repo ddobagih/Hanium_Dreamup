@@ -55,6 +55,9 @@ class PrimaryDetectorWorkerBodiesTest {
         assertEquals(work.timestampMs, f.detector.timestamp)
         assertEquals(work.imageQuarterTurns, f.detector.rotation)
         assertSame(f.reportBytes, complete.reportImage)
+        assertSame(partial.reportImage, complete.reportImage)
+        assertEquals(1, f.events.count { it == "report-codec" })
+        assertTrue(f.events.indexOf("consume") < f.events.indexOf("report-codec"))
         assertEquals(20L, f.metadata.single().inferenceDurationMs)
         assertEquals(listOf("named", "metadata", "original", "release", "finish"), f.events.filter {
             it in setOf("named", "metadata", "original", "release", "finish")
@@ -132,6 +135,8 @@ class PrimaryDetectorWorkerBodiesTest {
         f.worker.submit(work); f.lane.runNext()
         assertEquals(0, f.detector.calls)
         assertFalse(f.events.contains("consume"))
+        assertFalse(f.events.contains("report-codec"))
+        assertFalse(f.events.contains("debug-codec"))
         assertTrue(f.publications.isEmpty())
         assertEquals(listOf(false), f.validCompletions)
         assertFalse(f.owner.projection().workInFlight)
@@ -143,6 +148,8 @@ class PrimaryDetectorWorkerBodiesTest {
         f.detector.partial = false
         f.worker.submit(f.work()); f.lane.runNext()
         assertTrue(f.publications.isEmpty())
+        assertFalse(f.events.contains("report-codec"))
+        assertFalse(f.events.contains("debug-codec"))
         assertTrue(f.metadata.isEmpty())
         assertEquals(listOf(false), f.validCompletions)
         assertFalse(f.owner.projection().workInFlight)
@@ -157,6 +164,47 @@ class PrimaryDetectorWorkerBodiesTest {
         assertTrue(f.publications.isEmpty())
         assertTrue(f.events.contains("release"))
         assertFalse(f.owner.projection().workInFlight)
+    }
+
+    @Test fun consentWithdrawnDuringInferenceCannotAuthorizeDeferredImageEncoding() {
+        val f = Fixture()
+        f.detector.beforeResult = { f.reportGranted = false; f.rawAllowed = false }
+        f.worker.submit(f.work()); f.lane.runNext()
+        assertEquals(2, f.publications.size)
+        assertTrue(f.publications.all { it.reportImage == null })
+        assertFalse(f.events.contains("report-codec"))
+        assertFalse(f.events.contains("debug-codec"))
+        assertFalse(f.events.contains("original"))
+    }
+
+    @Test fun sourceAndConsentAreRecheckedAfterTheCodecAndAtEachPublication() {
+        for (revoke in listOf<(Fixture) -> Unit>({ it.reportGranted = false }, { it.current = false })) {
+            val f = Fixture()
+            val work = f.work()
+            f.rawAllowed = false
+            f.afterReportEncoded = { frame -> assertSame(work.input.cameraFrame, frame); revoke(f) }
+            f.worker.submit(work); f.lane.runNext()
+            assertEquals(1, f.events.count { it == "report-codec" })
+            assertTrue(f.publications.none { it.reportImage != null })
+            assertTrue(f.uploads.isEmpty())
+        }
+        val f = Fixture()
+        f.rawAllowed = false
+        f.detector.afterPartial = { f.reportGranted = false }
+        f.worker.submit(f.work()); f.lane.runNext()
+        assertSame(f.reportBytes, f.publications.first().reportImage)
+        assertNull(f.publications.last().reportImage)
+        assertEquals(1, f.events.count { it == "report-codec" })
+    }
+
+    @Test fun revokedSensitiveCaptureDuringEncodingCannotBeDeliveredToTheOriginalRecorder() {
+        val f = Fixture()
+        val work = f.work()
+        f.afterDebugEncoded = { frame -> assertSame(work.input.cameraFrame, frame); f.rawAllowed = false }
+        f.worker.submit(work); f.lane.runNext()
+        assertTrue(f.events.contains("debug-codec"))
+        assertTrue(f.uploads.isEmpty())
+        assertEquals(2, f.publications.size)
     }
 
     @Test fun falseTimingReceiptSkipsBothPublicationsAndCompletedCaptureEffects() {
@@ -229,6 +277,9 @@ class PrimaryDetectorWorkerBodiesTest {
         var current = true
         var visualAllowed = true
         var rawAllowed = true
+        var reportGranted = true
+        var afterReportEncoded: ((OwnedYuvFrame) -> Unit)? = null
+        var afterDebugEncoded: ((OwnedYuvFrame) -> Unit)? = null
         var timingAllowed = true
         var acceptFinal = true
         var recordFailure: RuntimeException? = null
@@ -268,10 +319,18 @@ class PrimaryDetectorWorkerBodiesTest {
                 override fun approvedProfile() = profile
             }, object : PrimaryCaptureImages {
                 override fun rawCollectionAllowed(): Boolean { events += "raw"; return rawAllowed }
-                override fun reportCollectionGranted() = true
+                override fun reportCollectionGranted() = reportGranted
                 override fun sensitiveDebugTransferAllowed(): Boolean { events += "debug-authority"; return true }
-                override fun encodeReport(frame: OwnedYuvFrame): ByteArray { events += "report-codec"; return reportBytes }
-                override fun encodeDebug(frame: OwnedYuvFrame): ByteArray? { events += "debug-codec"; return null }
+                override fun encodeReport(frame: OwnedYuvFrame): ByteArray {
+                    events += "report-codec"
+                    afterReportEncoded?.invoke(frame)
+                    return reportBytes
+                }
+                override fun encodeDebug(frame: OwnedYuvFrame): ByteArray? {
+                    events += "debug-codec"
+                    afterDebugEncoded?.invoke(frame)
+                    return null
+                }
             }, supervisor, object : PrimaryDetectorTimingEffects {
                 override fun observe(epoch: WalkRuntimeEpoch, capturedAtElapsedRealtimeMs: Long,
                     observedAtElapsedRealtimeMs: Long, inferenceLatencyMs: Long) = timingAllowed
@@ -315,12 +374,16 @@ class PrimaryDetectorWorkerBodiesTest {
         var partial = true
         var result = AndroidDetectionResult(emptyList(), timing = AndroidDetectorTiming(totalMs = 20L))
         var failure: RuntimeException? = null
+        var beforeResult: (() -> Unit)? = null
+        var afterPartial: (() -> Unit)? = null
         override fun detectOriented(cameraFrame: OwnedYuvFrame, timestampMs: Long, quarterTurns: Int,
             onPartialResult: (AndroidDetectionResult) -> Unit): AndroidDetectionResult {
             calls += 1; pixels = cameraFrame; timestamp = timestampMs; rotation = quarterTurns
             failure?.let { throw it }
+            beforeResult?.invoke()
             f.now = 110L
             if (partial) onPartialResult(AndroidDetectionResult(emptyList(), partial = true))
+            afterPartial?.invoke()
             f.now = 130L
             return result
         }

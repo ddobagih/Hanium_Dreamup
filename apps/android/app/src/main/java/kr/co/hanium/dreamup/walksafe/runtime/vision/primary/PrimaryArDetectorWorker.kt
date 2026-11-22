@@ -177,10 +177,16 @@ internal class PrimaryArDetectorWorker<L>(
             if (!FrameRecognitionAdmission.allowsVisualWork(work.input.cameraTimestampNs,
                     work.frameEvidence.frameId, work.depthSnapshot) { authority.visualLeaseAllowsWork(work.lease) }) return
             val rawAllowed = images.rawCollectionAllowed()
-            val reportImage = if (images.reportCollectionGranted()) images.encodeReport(work.input.cameraFrame) else null
-            val captureImage = if (work.captureRequested && rawAllowed && images.sensitiveDebugTransferAllowed()) {
-                images.encodeDebug(work.input.cameraFrame) ?: reportImage
-            } else null
+            val reportAllowed = images.reportCollectionGranted()
+            val debugAllowed = work.captureRequested && rawAllowed && images.sensitiveDebugTransferAllowed()
+            // Partial and final publications share one encoding of these owned pixels.
+            val reportImage by lazy(LazyThreadSafetyMode.NONE) { images.encodeReport(work.input.cameraFrame) }
+            fun reportAuthorized() = reportAllowed && authority.frameIsCurrent(work.generation, work.epoch) &&
+                images.reportCollectionGranted()
+            fun currentReportImage(): ByteArray? {
+                if (!reportAuthorized()) return null
+                return reportImage?.takeIf { reportAuthorized() }
+            }
             val startedAt = wallTimeMs()
             val initialDetectorAt = elapsedRealtimeMs()
             val admittedAt = elapsedRealtimeMs()
@@ -193,7 +199,7 @@ internal class PrimaryArDetectorWorker<L>(
                 onPartial = { partial ->
                     if (timing.observe(work.epoch, work.capturedAtElapsedRealtimeMs,
                             partial.observedAtElapsedRealtimeMs, partial.inferenceLatencyMs)) {
-                        publisher.publish(publication(work, partial.result, startedAt, wallTimeMs(), reportImage,
+                        publisher.publish(publication(work, partial.result, startedAt, wallTimeMs(), currentReportImage(),
                             flight = partial.flight))
                     }
                 },
@@ -220,13 +226,17 @@ internal class PrimaryArDetectorWorker<L>(
             if (!observed.result.inferenceCompleted) return
             val completedAt = requireNotNull(observed.completedAtWallTimeMs)
             val published = publisher.publish(publication(work, observed.result, startedAt, completedAt,
-                reportImage, sourceLease = work.visualSourceLease))
+                currentReportImage(), sourceLease = work.visualSourceLease))
             if (published != null) {
                 recording.namedCapture(work.input, published, observed.result)
                 recording.completed(PrimaryCompletedInference(work.epoch, observed.result, observed.result.timing.totalMs ?: (completedAt - startedAt)))
+                fun debugAuthorized() = debugAllowed && images.rawCollectionAllowed() && images.sensitiveDebugTransferAllowed()
+                val captureImage = if (authority.frameIsCurrent(work.generation, work.epoch) && debugAuthorized()) {
+                    images.encodeDebug(work.input.cameraFrame) ?: currentReportImage()
+                } else null
                 synchronized(frameStateLock) {
                     if (!authority.frameIsCurrent(work.generation, work.epoch)) return@synchronized
-                    if (captureImage != null) recording.originalCapture(PrimaryOriginalCapture(captureImage,
+                    if (captureImage != null && debugAuthorized()) recording.originalCapture(PrimaryOriginalCapture(captureImage,
                         work.timestampMs, work.imageWidth, work.imageHeight, completedAt - startedAt,
                         observed.result, work.captureRequested))
                 }

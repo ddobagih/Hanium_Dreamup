@@ -4,6 +4,7 @@ import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.depth.FrozenImageToTextureCoordinateMapper
 import kr.co.hanium.dreamup.walksafe.depth.MotionContext
 import kr.co.hanium.dreamup.walksafe.depth.TactileMaskSurfaceResult
+import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackBatch
 import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
 import kr.co.hanium.dreamup.walksafe.device.ApprovedCameraFrameQualityProfile
 import kr.co.hanium.dreamup.walksafe.depth.CameraImageTimestampEvidence
@@ -108,6 +109,8 @@ internal data class UnknownTactilePublication(
 /** Domain output transactions. UI, route, report and speech owners remain outside this component. */
 internal interface UnknownCaptureObserver {
     fun observeCamera(observation: CameraFrameQualityObservation)
+    fun evaluateCompletedRisk(batch: UnknownObjectFeedbackBatch, feedbackGeneration: Int,
+        arGeneration: Long, sourceIsCurrent: () -> Boolean)
     fun projectTactile(bundle: TactileMaskCaptureBundle, atElapsedRealtimeNs: Long): List<TactileMaskSurfaceResult>
     fun publishTactile(bundle: TactileMaskCaptureBundle, surfaces: List<TactileMaskSurfaceResult>,
         publication: UnknownTactilePublication, decisionNs: Long,

@@ -4,6 +4,7 @@ import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.feedback.*
 import kr.co.hanium.dreamup.walksafe.navigation.*
 import kr.co.hanium.dreamup.walksafe.feedback.shouldSuppressFeedbackDuringVoiceRecognition
+import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
 /** Owns delivery claims, terminal timers and the READY slot; never collects sensor observations. */
 internal class RiskFeedbackDeliveryController<Receipt>(
@@ -35,6 +36,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         val deviceGateAllowsAlerts: Boolean = false,
         val observedAtMs: Long = 0L,
         val distanceOutputsByDeliveryKey: Map<String, TrackedObjectDepth> = emptyMap(),
+        val producerScope: FeedbackRejectionProducerScope? = null,
+        val producerIsCurrent: (() -> Boolean)? = null,
     )
 
     private data class PendingFeedbackTerminalResolution(
@@ -86,6 +89,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 deviceGateAllowsAlerts = dispatch.deviceGateAllowsAlerts,
                 observedAtMs = dispatch.policyEvaluatedAtMs,
                 distanceOutputsByDeliveryKey = dispatch.distanceOutputsByDeliveryKey,
+                producerScope = producerScope,
+                producerIsCurrent = producerIsCurrent.takeIf { dispatch.distanceOutputsByDeliveryKey.isNotEmpty() },
             )
             val outputEvaluation = dispatch.outputEvaluation
             if (
@@ -200,6 +205,9 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         }
         val actuator = output.ensureActor()
         if (isRisk) {
+            val warningState = latestFeedbackDeliveryState
+            val warningSource = warningState.distanceOutputsByDeliveryKey[action.deliveryKey]
+            val warningScope = warningState.producerScope
             val feedbackStartedAtMs = scheduler.nowMs()
             var vibrationAccepted = false
             val dispatch = actuator.emit(
@@ -234,26 +242,34 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     }
                 },
                 onSpeechCancelled = cancelDelivery,
-                distanceAfterWarning = {
-                    val source = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey]
-                    val refreshed = source?.sourceValidUntilElapsedRealtimeMs?.let { action.copy(validUntilMs = it) }
-                    val detailCurrent = {
-                        !cancelled && expectedWalkEpoch != null &&
-                            admission.lifecycleCurrent(generation) &&
-                            admission.runtimeEpochOrNull() == expectedWalkEpoch &&
-                            startIsCurrent?.invoke() != false && refreshed != null && isFeedbackActionStillDeliverable(refreshed)
+                distanceAfterWarning = distance@{
+                    val source = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey] ?: return@distance null
+                    val refreshed = action.copy(validUntilMs = source.sourceValidUntilElapsedRealtimeMs ?: return@distance null)
+                    val text = source.distanceBriefingFor(action, scheduler.nowMs()) ?: return@distance null
+                    fun detailCurrent(): Boolean {
+                        if (cancelled || expectedWalkEpoch == null ||
+                            !admission.lifecycleCurrent(generation) || admission.runtimeEpochOrNull() != expectedWalkEpoch) return false
+                        val currentState = latestFeedbackDeliveryState
+                        val currentSource = currentState.distanceOutputsByDeliveryKey[action.deliveryKey]
+                        if (warningScope != null && currentState.producerScope != null && currentState.producerScope != warningScope) return false
+                        val originalCurrent = startIsCurrent?.invoke() != false
+                        // A later measurement may own the numeric sentence after the original warning started.
+                        val currentProducer = currentState.producerIsCurrent?.invoke()
+                        val corroborated = currentProducer == true && currentState.producerScope != null &&
+                            currentState.producerScope == warningScope &&
+                            currentState.producerScope.epoch == expectedWalkEpoch && currentSource != null &&
+                            warningSource != null && currentSource.isSubsequentMeasurementOf(warningSource)
+                        return currentProducer != false && (originalCurrent || corroborated) &&
+                            isFeedbackActionStillDeliverable(refreshed) &&
+                            currentUnknownSupportsDistance(source, action, text, expectedWalkEpoch) &&
+                            latestFeedbackDeliveryState === currentState
                     }
-                    val text = source?.distanceBriefingFor(action, scheduler.nowMs())
-                    if (!detailCurrent() || source == null || text == null) null
+                    if (!detailCurrent()) null
                     else ObstacleDistanceSpeech(text, source.toFeedbackCandidate()!!.validUntilMs) {
                         val current = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey]
-                        val previousCapture = source.sourceObservedAtElapsedRealtimeMs
-                        val currentCapture = current?.sourceObservedAtElapsedRealtimeMs
                         // A later frame may corroborate the exact prepared sentence before native START.
-                        // The original deadline and all walk, gate and action checks still apply.
                         detailCurrent() && current != null &&
-                            (current === source || (current.source == source.source && current.frameId > source.frameId &&
-                                previousCapture != null && currentCapture != null && currentCapture >= previousCapture)) &&
+                            (current === source || current.isSubsequentMeasurementOf(source)) &&
                             current.distanceBriefingFor(action, scheduler.nowMs()) == text
                     }
                 },
@@ -291,6 +307,28 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 onCancelled = cancelDelivery,
             )
             if (speech != NavigationSpeechDispatchResult.ACCEPTED) cancelDelivery()
+        }
+    }
+
+    private fun TrackedObjectDepth.isSubsequentMeasurementOf(original: TrackedObjectDepth): Boolean {
+        val previousAt = original.sourceObservedAtElapsedRealtimeMs ?: return false
+        val currentAt = sourceObservedAtElapsedRealtimeMs ?: return false
+        return trackId == original.trackId && source == original.source &&
+            frameId > original.frameId && currentAt >= previousAt
+    }
+
+    private fun currentUnknownSupportsDistance(source: TrackedObjectDepth, action: FeedbackAction,
+        text: String, epoch: WalkRuntimeEpoch): Boolean {
+        if (!action.trackId.startsWith("unknown:")) return true
+        val now = scheduler.nowMs()
+        return admission.freshUnknownFeedbackBatches(now).any { batch ->
+            batch.sourceEpoch == epoch && batch.isFreshAt(now) && batch.outputs.any { candidate ->
+                candidate.trackId == source.trackId && candidate.source == source.source &&
+                    candidate.userFacing.messageLevel == action.level && candidate.userFacing.message == action.message &&
+                    ((candidate.frameId == source.frameId &&
+                        candidate.sourceObservedAtElapsedRealtimeMs == source.sourceObservedAtElapsedRealtimeMs) ||
+                        candidate.isSubsequentMeasurementOf(source)) && candidate.distanceBriefingFor(action, now) == text
+            }
         }
     }
 
@@ -417,33 +455,65 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         expectedActuator: AndroidFeedbackActuator,
         expectedLifecycleGeneration: Int,
         nowMs: Long,
+    ) = reevaluateRisk(expectedActuator, expectedLifecycleGeneration, nowMs, null, null)
+
+    fun reevaluateCompletedUnknownRisk(batch: UnknownObjectFeedbackBatch, feedbackGeneration: Int,
+        nowMs: Long, currentCaptureGate: () -> Boolean) =
+        reevaluateRisk(null, feedbackGeneration, nowMs, batch, currentCaptureGate)
+
+    private fun reevaluateRisk(
+        expectedActuator: AndroidFeedbackActuator?,
+        expectedLifecycleGeneration: Int,
+        nowMs: Long,
+        completedBatch: UnknownObjectFeedbackBatch?,
+        currentCaptureGate: (() -> Boolean)?,
     ) {
         val input = synchronized(frameStateLock) { latestSpeechReadyRiskInput } ?: return
+        if (completedBatch != null && (input.qualitativeMode || input.sourceReceipt == null ||
+                completedBatch.outputs.none { it.userFacing.messageLevel >= MessageLevel.CAUTION })) return
+        fun actorIsCurrent() = expectedActuator == null || output.currentActor() === expectedActuator
         fun inputCurrent(atMs: Long): Boolean {
             if (input.feedbackGeneration != expectedLifecycleGeneration ||
                 !admission.lifecycleCurrent(expectedLifecycleGeneration) ||
-                output.currentActor() !== expectedActuator || input.stale ||
+                !actorIsCurrent() || (completedBatch == null && input.stale) ||
                 synchronized(frameStateLock) { latestSpeechReadyRiskInput !== input }) return false
             // Source and capability checks can take other locks; the slot lock protects only identity.
-            if (!input.producerIsCurrent() || !input.currentGateAllowsAlerts(atMs)) return false
+            if (!input.producerIsCurrent()) return false
+            if (completedBatch != null && (completedBatch.sourceEpoch != admission.runtimeEpochOrNull() ||
+                    !completedBatch.isFreshAt(atMs))) return false
+            if (!(currentCaptureGate?.invoke() ?: input.currentGateAllowsAlerts(atMs))) return false
             return admission.lifecycleCurrent(expectedLifecycleGeneration) &&
-                output.currentActor() === expectedActuator &&
+                actorIsCurrent() &&
                 synchronized(frameStateLock) { latestSpeechReadyRiskInput === input }
         }
         if (!inputCurrent(nowMs)) return
-        // Keep the complete original capture for warning-region continuity. Only risk actions
-        // may leave this READY evaluation; INFO/AWARE are never replayed as deferred speech.
+        // The original receipt and both source deadlines still govern shared warning selection.
         val independentRisk = if (input.qualitativeMode) emptyList() else admission.freshUnknownFeedbackBatches(nowMs)
+        if (completedBatch != null && independentRisk.none { current -> current.sharesCaptureWith(completedBatch) &&
+                current.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION } }) return
         if (input.frame.guidance.outputs.none { it.userFacing.messageLevel >= MessageLevel.CAUTION } &&
             independentRisk.none { batch -> batch.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION } }) return
         if (!inputCurrent(nowMs)) return
         val delivery = TactileFrameFeedbackActuator { dispatch ->
-            if (!inputCurrent(nowMs) || dispatch.action?.level?.let { it < MessageLevel.CAUTION } == true) {
+            val action = dispatch.action
+            fun actionCurrent(atMs: Long): Boolean {
+                if (!inputCurrent(atMs)) return false
+                if (completedBatch == null || action == null || !action.trackId.startsWith("unknown:")) return true
+                return admission.freshUnknownFeedbackBatches(atMs).any { current ->
+                    current.isFreshAt(atMs) && current.sharesCaptureWith(completedBatch) && current.outputs.any {
+                        it.trackId == action.trackId && it.userFacing.messageLevel == action.level &&
+                            it.userFacing.message == action.message
+                    }
+                }
+            }
+            if (!actionCurrent(nowMs) || action?.level?.let { it < MessageLevel.CAUTION } == true) {
                 dispatch.action?.let { feedbackPolicy.rejectUndeliveredFeedback(it, dispatch.policyEvaluatedAtMs) }
             } else {
-                val stillCurrent = { inputCurrent(input.nowElapsedRealtimeMs()) }
+                val stillCurrent = { actionCurrent(input.nowElapsedRealtimeMs()) }
                 val guarded = input.guardedFeedbackDelivery
                 if (guarded != null) guarded(dispatch, stillCurrent)
+                else if (completedBatch != null) emitTactileFrameFeedback(dispatch,
+                    startIsCurrent = stillCurrent, producerIsCurrent = stillCurrent)
                 else (input.feedbackActuatorOverride ?: TactileFrameFeedbackActuator {
                     frames.deliver(it)
                 }).emit(dispatch)
@@ -453,7 +523,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         if (receipt != null) frames.dispatchConsumedTactileFrameFeedback(
             receipt = receipt,
             frame = input.frame,
-            stale = false,
+            stale = input.stale,
             deviceGateAllowsAlerts = true,
             nowMs = nowMs,
             feedbackActuatorOverride = delivery,
