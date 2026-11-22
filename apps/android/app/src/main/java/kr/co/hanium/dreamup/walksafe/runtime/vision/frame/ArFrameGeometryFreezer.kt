@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.frame
 
+import kr.co.hanium.dreamup.walksafe.runtime.vision.advisory.*
 import kr.co.hanium.dreamup.walksafe.depth.FrozenImageToTextureCoordinateMapper
 import android.graphics.RectF
 import com.google.ar.core.Coordinates2d
@@ -148,13 +149,16 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
     /** Map already computed outputs on the owning GL callback; no extra inference or depth sampling. */
     fun recognitionFrame(frame: Frame, detections: List<DetectionCandidate>, outputs: List<TrackedObjectDepth>,
         imageWidth: Int?, imageHeight: Int?, capturedAtMs: Long, depthCapturedAtMs: Long,
-        completed: Boolean, note: String,
+        count: Int, note: String,
     ): GuidanceRecognitionDisplay.Frame {
         val items = mutableListOf<GuidanceRecognitionDisplay.Item>()
         fun mapped(rect: RectNorm): RectNorm? {
             val width = imageWidth ?: return null
             val height = imageHeight ?: return null
+            if (!rect.x.isFinite() || !rect.y.isFinite() || !rect.width.isFinite() || !rect.height.isFinite() ||
+                rect.width <= 0f || rect.height <= 0f) return null
             val view = rect.toViewRect(frame, width, height) ?: return null
+            if (view.width() <= 0f || view.height() <= 0f) return null
             return RectNorm(view.left, view.top, view.width(), view.height())
         }
         // Every distance uses its own output geometry. Never attach a distance by class name alone.
@@ -172,8 +176,23 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
                 items += GuidanceRecognitionDisplay.item(detection.className, detection.detectionConfidence,
                     mapped(detection.bboxNorm), capturedAtMs)
             }
-        return GuidanceRecognitionDisplay.Frame(capturedAtMs, if (completed) detections.size else null,
-            items.toList(), note)
+        return GuidanceRecognitionDisplay.Frame(capturedAtMs, count, items.toList(), note)
+    }
+
+    /** Source-frame boxes with optional display-only surface ranges, never tracked objects. */
+    fun appendAdvisory(primary: GuidanceRecognitionDisplay.Frame, frame: Frame, result: AdvisoryResult): GuidanceRecognitionDisplay.Frame {
+        val capture = result.capture
+        val w = capture.sensorWidth
+        val h = capture.sensorHeight
+        val turns = capture.owner.turns
+        val items = result.boxes.asSequence().mapNotNull { box ->
+            val rect = box.sensorRect(if (turns % 2 == 0) w else h, if (turns % 2 == 0) h else w, turns)
+            val view = rect.toViewRect(frame, w, h) ?: return@mapNotNull null
+            if (!view.width().isFinite() || !view.height().isFinite() || view.width() <= 0f || view.height() <= 0f) return@mapNotNull null
+            DonorAdvisory.displayItem(box, RectNorm(view.left, view.top, view.width(), view.height()),
+                capture.capturedAt, result.surfaceRanges[box])
+        }.take(GuidanceRecognitionDisplay.MAX_BOXES).toList()
+        return primary.withAdvisory(items)
     }
 
     private companion object { const val MAX_OVERLAY_DETECTION_BOXES = 5 }

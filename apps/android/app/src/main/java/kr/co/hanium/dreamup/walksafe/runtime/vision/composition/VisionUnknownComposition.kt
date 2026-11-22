@@ -1,10 +1,17 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.composition
 
+import kr.co.hanium.dreamup.walksafe.runtime.vision.CausalVisionTrace
+import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionCause
+import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionResetOrigin
+
+import kr.co.hanium.dreamup.walksafe.runtime.vision.advisory.GroupedSamPanel
+import kr.co.hanium.dreamup.walksafe.runtime.vision.advisory.DisplayDistanceProbe
 import android.app.Activity
 import android.content.Context
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryDetectorExecutionOwner
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryRuntimeCalibrationOwner
 import kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.*
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageDiagnostics
 
 /** Activity interaction at the existing auxiliary preparation event; no retained UI or lifetime facts. */
 internal interface VisionUnknownPreparationInteraction {
@@ -30,6 +37,10 @@ internal class VisionUnknownComposition<S : Any>(
     private val onMain: (() -> Unit) -> Unit,
     private val invalidateObservations: () -> Unit,
     private val interaction: VisionUnknownPreparationInteraction,
+    private val distanceCut: () -> DisplayDistanceProbe? = { null },
+    private val groupedSamPanel: () -> GroupedSamPanel? = { null },
+    private val diagnostics: () -> RecognitionStageDiagnostics = { RecognitionStageDiagnostics.NONE },
+    private val causal: () -> CausalVisionTrace? = { null },
 ) {
     val services: Lazy<UnknownRuntimeServiceOwner> = lazy {
         UnknownRuntimeServiceOwner(
@@ -55,6 +66,10 @@ internal class VisionUnknownComposition<S : Any>(
             clock = clock(),
             observer = captureObserver(),
             services = services.value,
+            diagnostics = diagnostics(),
+            causal = causal(),
+            distanceCut = distanceCut(),
+            groupedSamPanel = groupedSamPanel,
             detectionInFlight = { primary().projection().workInFlight },
         )
     }

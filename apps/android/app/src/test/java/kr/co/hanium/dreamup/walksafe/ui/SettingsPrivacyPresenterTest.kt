@@ -14,11 +14,22 @@ import org.junit.Test
 
 class SettingsPrivacyPresenterTest {
     @Test
-    fun grantPendingNeverDisplaysActiveMobileTransferOrAnEnabledToggle() {
-        val result = consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.GRANT_PENDING)
-        assertEquals("모바일 데이터 사용: 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만", result.text)
-        assertFalse(result.enabled)
-        assertTrue(result.contentDescription!!.contains("계정 로그인·인증·동의 변경·계정 삭제·외부 개인정보 권리 요청"))
+    fun grantPendingNeverDisplaysActiveMobileTransferAndOnlyIdleSettingsOffersRetry() {
+        val idle = consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.GRANT_PENDING)
+        assertEquals("별도 동의 통신: 모바일 데이터 허용 확인 다시 시도 · 현재 Wi-Fi만", idle.text)
+        assertTrue(idle.enabled)
+        assertTrue(idle.contentDescription!!.contains("계정 로그인·인증·동의 변경·계정 삭제·외부 개인정보 권리 요청"))
+        val busy = SettingsPrivacyPresenter.consentButtonPresentation(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER,
+            SettingsPrivacyPresenter.ConsentFacts(PurposeConsentSyncState.GRANT_PENDING, true))
+        assertEquals("별도 동의 통신: 모바일 데이터 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만", busy.text)
+        assertFalse(busy.enabled)
+        IntegratedConsentItem.entries.filter { it != IntegratedConsentItem.MOBILE_NETWORK_TRANSFER }
+            .forEach { assertFalse(consent(it, PurposeConsentSyncState.GRANT_PENDING).enabled) }
+        val onboarding = SettingsPrivacyPresenter.IntegratedConsentFacts(
+            IntegratedConsentItem.entries.associateWith { PurposeConsentSyncState.GRANT_PENDING },
+            IntegratedConsentItem.entries.associateWith { true }, requestInFlight = false,
+        )
+        assertFalse(SettingsPrivacyPresenter.consentItemPresentation(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, onboarding).enabled)
     }
 
     @Test
@@ -26,12 +37,12 @@ class SettingsPrivacyPresenterTest {
         for (state in listOf(PurposeConsentSyncState.WITHDRAWAL_PENDING, PurposeConsentSyncState.WITHDRAWAL_RETRY, PurposeConsentSyncState.FAIL_CLOSED)) {
             IntegratedConsentItem.entries.forEach { assertFalse(consent(it, state).enabled) }
         }
-        assertEquals("서버 통신: 개인정보 처리 잠김", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.FAIL_CLOSED).text)
+        assertEquals("동의가 필요한 서버 통신: 개인정보 처리 잠김", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.FAIL_CLOSED).text)
     }
 
     @Test
     fun confirmedAndDraftChoicesRemainDistinct() {
-        assertEquals("모바일 데이터 사용: 허용 · Wi-Fi와 이동통신", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.CONFIRMED_GRANTED).text)
+        assertEquals("별도 동의 통신: 모바일 데이터 허용 · Wi-Fi와 이동통신", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.CONFIRMED_GRANTED).text)
         val facts = SettingsPrivacyPresenter.IntegratedConsentFacts(
             states = IntegratedConsentItem.entries.associateWith { PurposeConsentSyncState.UNCONFIRMED },
             selected = IntegratedConsentItem.entries.associateWith { true },
@@ -41,7 +52,7 @@ class SettingsPrivacyPresenterTest {
         assertEquals("이동통신망 전송: 허용 선택(서버 미확인·아직 활성 아님)", result.text)
         assertEquals(result.text, result.contentDescription)
         assertTrue(result.enabled)
-        assertEquals("모바일 데이터 사용: 꺼짐 · Wi-Fi만", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.UNCONFIRMED).text)
+        assertEquals("별도 동의 통신: 모바일 데이터 꺼짐 · Wi-Fi만", consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.UNCONFIRMED).text)
     }
 
     @Test

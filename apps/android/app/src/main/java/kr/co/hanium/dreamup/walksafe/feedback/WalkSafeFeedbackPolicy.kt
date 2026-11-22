@@ -271,7 +271,7 @@ class WalkSafeFeedbackPolicy(
         val freshCandidates = candidates.filter { isFreshAt(it, nowMs) }
         pruneCompletedHistory(nowMs, freshCandidates)
         if (freshCandidates.isEmpty()) {
-            reconcilePendingDelivery(emptyList())
+            reconcilePendingDelivery(emptyList(), nowMs)
             markMissing(nowMs)
             return null
         }
@@ -281,10 +281,11 @@ class WalkSafeFeedbackPolicy(
             isStable(candidate) || isEmergencyStop(candidate, nowMs)
         }.sortedByDescending { it.level.ordinal }
             .distinctBy(FeedbackCandidate::trackId)
-        reconcilePendingDelivery(stableEligible)
+        reconcilePendingDelivery(stableEligible, nowMs)
         // FP-020: the same continuously visible CAUTION is not repeated. It still keeps the scene
         // from counting as safe, but it neither queues nor renews the navigation cooldown.
-        refreshQueuedFeedback(stableEligible.filterNot(::isRepeatedCaution), nowMs)
+        val currentByTrack = stableEligible.filterNot(::isRepeatedCaution).associateBy(FeedbackCandidate::trackId)
+        refreshQueuedFeedback(currentByTrack, nowMs)
         if (eligible.isEmpty()) {
             markSafe()
             return null
@@ -300,23 +301,15 @@ class WalkSafeFeedbackPolicy(
             }
         }
         if (pending != null && replacementCandidate == null) return null
-        val lastGlobalAt = lastGlobalEmitAt
-        val currentTrackIds = stableEligible.mapTo(hashSetOf(), FeedbackCandidate::trackId)
         val available = replacementCandidate?.let { listOf(QueuedFeedback(it, nextQueueSequence, nowMs)) }
             ?: queuedFeedback
         val queued = available.firstOrNull { queued ->
             val candidate = queued.candidate
-            if (candidate.trackId !in currentTrackIds) return@firstOrNull false
+            // A track can stay visible while its previously queued alert is no longer eligible.
+            if (currentByTrack[candidate.trackId]?.deliveryKey != candidate.deliveryKey) return@firstOrNull false
             if (nowMs - queued.lastSeenAtMs > config.pendingQueueTtlMs) return@firstOrNull false
-            val lastTrackAt = lastTrackEmitAt[candidate.trackId]
-            val trackRateLimited = lastTrackAt != null && nowMs - lastTrackAt < config.perTrackIntervalMs
-            val sameLevelWorsening = candidate === replacementCandidate ||
-                (trackRateLimited && isSameLevelRiskWorsening(candidate, nowMs))
-            if (lastGlobalAt != null && nowMs - lastGlobalAt < config.globalIntervalMs &&
-                (sameLevelWorsening || !isUrgentEscalation(candidate.level, lastGlobalDeliveredLevel))
-            ) return@firstOrNull false
-            !trackRateLimited ||
-                isUrgentEscalation(candidate.level, completedTrackHistory[candidate.trackId]?.level) || sameLevelWorsening
+            cooldownAllows(candidate, nowMs, lastTrackEmitAt[candidate.trackId], lastGlobalEmitAt,
+                replacingWorsenedRisk = candidate === replacementCandidate)
         } ?: return null
         val candidate = queued.candidate
         val lastTrackAt = lastTrackEmitAt[candidate.trackId]
@@ -362,6 +355,22 @@ class WalkSafeFeedbackPolicy(
             validUntilMs = validUntilMs,
             deliveryOwner = owner,
         )
+    }
+
+    private fun cooldownAllows(
+        candidate: FeedbackCandidate,
+        nowMs: Long,
+        lastTrackAt: Long?,
+        lastGlobalAt: Long?,
+        replacingWorsenedRisk: Boolean = false,
+    ): Boolean {
+        val trackRateLimited = lastTrackAt != null && nowMs - lastTrackAt < config.perTrackIntervalMs
+        val sameLevelWorsening = replacingWorsenedRisk || (trackRateLimited && isSameLevelRiskWorsening(candidate, nowMs))
+        if (lastGlobalAt != null && nowMs - lastGlobalAt < config.globalIntervalMs &&
+            (sameLevelWorsening || !isUrgentEscalation(candidate.level, lastGlobalDeliveredLevel))
+        ) return false
+        return !trackRateLimited || sameLevelWorsening ||
+            isUrgentEscalation(candidate.level, completedTrackHistory[candidate.trackId]?.level)
     }
 
     private fun isUrgentEscalation(level: MessageLevel, deliveredLevel: MessageLevel?): Boolean =
@@ -515,8 +524,7 @@ class WalkSafeFeedbackPolicy(
     private fun isEmergencyStop(candidate: FeedbackCandidate, nowMs: Long): Boolean =
         hasEmergencyStopEvidence(candidate) && observationDeadlineMs(candidate) - nowMs > 400L
 
-    private fun refreshQueuedFeedback(candidates: List<FeedbackCandidate>, nowMs: Long) {
-        val currentByTrack = candidates.associateBy(FeedbackCandidate::trackId)
+    private fun refreshQueuedFeedback(currentByTrack: Map<String, FeedbackCandidate>, nowMs: Long) {
         val pendingTrackId = pendingDeliverySnapshots.keys.firstOrNull()?.trackId
         queuedFeedback.removeAll { queued ->
             nowMs - queued.lastSeenAtMs > config.pendingQueueTtlMs ||
@@ -546,7 +554,7 @@ class WalkSafeFeedbackPolicy(
             .thenBy { it.candidate.riskDistanceM?.takeIf { value -> value.isFinite() && value > 0f } ?: Float.MAX_VALUE }
             .thenBy { completedTrackHistory[it.candidate.trackId]?.deliveryOrder ?: Long.MIN_VALUE }
             .thenBy(QueuedFeedback::sequence)
-        candidates.forEach { candidate ->
+        currentByTrack.values.forEach { candidate ->
             if (candidate.trackId == pendingTrackId) return@forEach
             if (queuedFeedback.any { it.candidate.trackId == candidate.trackId }) return@forEach
             val incoming = QueuedFeedback(candidate, nextQueueSequence, nowMs)
@@ -788,7 +796,7 @@ class WalkSafeFeedbackPolicy(
         }
     }
 
-    private fun reconcilePendingDelivery(candidates: List<FeedbackCandidate>) {
+    private fun reconcilePendingDelivery(candidates: List<FeedbackCandidate>, nowMs: Long) {
         val pending = pendingDeliverySnapshots.entries.firstOrNull() ?: return
         // An unstarted reservation belongs to its issued level. A lower current level must
         // release it before queue selection, rather than waiting for the old capture to expire.
@@ -796,7 +804,14 @@ class WalkSafeFeedbackPolicy(
         val sameTrackAndLevelStillDeliverable = candidates.any {
             it.trackId == pending.key.trackId && it.level == pending.value.level
         }
-        val higherSeverityAvailable = candidates.any { it.level.ordinal > pending.value.level.ordinal }
+        // Use the cooldowns that would remain after releasing this reservation. An already
+        // delivered STOP still in its repeat interval must not restart another object's warning.
+        val higherSeverityAvailable = candidates.any { candidate ->
+            candidate.level.ordinal > pending.value.level.ordinal && !isRepeatedCaution(candidate) &&
+                cooldownAllows(candidate, nowMs,
+                    if (candidate.trackId == pending.key.trackId) pending.value.previousTrackEmitAt else lastTrackEmitAt[candidate.trackId],
+                    pending.value.previousGlobalEmitAt)
+        }
         if (!higherSeverityAvailable &&
             (pending.value.state == DeliveryState.CLAIMED || sameTrackAndLevelStillDeliverable)
         ) return

@@ -1,6 +1,8 @@
 package kr.co.hanium.dreamup.walksafe.voice
 
 import android.app.Application
+import android.content.Context
+import android.system.Os
 import kr.co.hanium.dreamup.walksafe.report.ReportQueueCleanupJobService
 
 internal class WalkSafeApplication : Application(), WalkVoiceSessionControllerProvider {
@@ -17,6 +19,13 @@ internal class WalkSafeApplication : Application(), WalkVoiceSessionControllerPr
     /** The notification's "음성 입력 중지": tells the app owner before the service stops the controller. */
     fun reportWalkVoiceUserStop(stopped: WalkVoiceSessionController?): Boolean =
         voiceUserStopRelay.report(stopped, walkVoiceSessionController)
+
+    override fun attachBaseContext(base: Context) {
+        // Set the native process opt-out before providers and before any ORT/JNI load.
+        // Apply in every process, before the main-process-only work in onCreate.
+        Os.setenv("ORT_DISABLE_TELEMETRY", "1", true)
+        super.attachBaseContext(base)
+    }
 
     override fun onCreate() {
         super.onCreate()

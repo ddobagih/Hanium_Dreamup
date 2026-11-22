@@ -46,7 +46,7 @@ class PermissionSessionLifecycleStaticTest {
     }
 
     @Test
-    fun protectedNetworkEntryPointsApplyTheIndependentNetworkPreference() {
+    fun networkEntryPointsUseNavigationTransportOrTheirExistingProtectedGate() {
         fun navigationInput(startMarker: String, endMarker: String): String {
             val factory = MainActivityRefactorSource.factory(source, "createNavigationSessions")
             assertTrue(Regex(Regex.escape(startMarker)).findAll(factory).count() == 1)
@@ -63,16 +63,26 @@ class PermissionSessionLifecycleStaticTest {
                 .contains("runtime.gatewayNetworkAllowed(reason = \"gateway_login\")"),
         )
         val search = MainActivityRefactorSource.member(MainActivityRefactorSource.destination, "search")
-        assertTrue(MainActivityRefactorSource.composition(source, "destinationSearchController").contains("DestinationSearchController("))
+        val destinationBinding = MainActivityRefactorSource.composition(source, "destinationSearchController")
+        assertTrue(destinationBinding.contains("DestinationSearchController("))
         assertTrue(MainActivityRefactorSource.member(source, "buildContentView").contains("destinationSearchController.search(reset = true)"))
         assertTrue(search.contains("if (!actions.networkAllowed()) return false"))
-        assertTrue(source.contains("override fun networkAllowed() = isGatewayNetworkAllowed(reason = \"destination_search\")"))
+        assertTrue(destinationBinding.contains("override fun networkAllowed() = networkPreferenceController.isNavigationRequestAllowed(NavigationNetworkRequest.DESTINATION_SEARCH)"))
         assertTrue(
             MainActivityRefactorSource.function(source, "private fun requestRoute(")
                 .contains("effects.networkAllowed(reason = \"walking_route\")"),
         )
         assertTrue(MainActivityRefactorSource.composition(source, "gatewaySessionController").contains("isGatewayNetworkAllowed(reason = reason)"))
-        assertTrue(navigationInput("routes = AcquisitionAssemblyBindings(", "resources = NavigationAssemblyResources(").contains("isGatewayNetworkAllowed(reason = reason)"))
+        val routeBinding = navigationInput("routes = AcquisitionAssemblyBindings(", "resources = NavigationAssemblyResources(")
+        val routeNetworkGate = """
+            override fun networkAllowed(reason: String) = when (reason) {
+                "walking_route" -> networkPreferenceController.isNavigationRequestAllowed(NavigationNetworkRequest.WALKING_ROUTE)
+                else -> false
+            }
+        """.trimIndent()
+        assertTrue(routeBinding.lineSequence().map(String::trim).joinToString("\n").contains(
+            routeNetworkGate.lineSequence().map(String::trim).joinToString("\n"),
+        ))
         assertTrue(MainActivityRefactorSource.composition(source, "routeAcquisitionController").contains("override fun networkAllowed(reason: String): Boolean = activityEffects.networkAllowed(reason)"))
         assertTrue(MainActivityRefactorSource.composition(source, "reportQueueDrainController").contains("override fun currentBinding() = networkStateProbe.currentIntegratedConsentBinding()"))
         val process = MainActivityRefactorSource.function(source, "private fun processReportCandidate(")

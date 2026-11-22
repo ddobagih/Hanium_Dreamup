@@ -222,6 +222,7 @@ class AndroidIntegratedConsentClient(
             session = session,
             requestBody = requestBody,
             authenticationRequest = authenticationRequest,
+            expectedRequestId = requestId,
         ))
     }
 
@@ -313,6 +314,7 @@ class AndroidIntegratedConsentClient(
         session: GatewayFieldSession? = null,
         requestBody: String?,
         authenticationRequest: GatewaySessionProcessSnapshot? = null,
+        expectedRequestId: String? = null,
     ): CancellableNetworkCall<IntegratedConsentConfirmation?> =
         cancellableHttpCall { cancellation ->
             withJsonHttpExchange(
@@ -345,7 +347,8 @@ class AndroidIntegratedConsentClient(
                     body = response.body,
                     expectedInstallationId = installationId,
                     expectedControlSecret = controlSecret,
-                ) ?: throw IntegratedConsentProtocolException()
+                )?.takeIf { expectedRequestId == null || it.requestId == expectedRequestId }
+                    ?: throw IntegratedConsentProtocolException()
             }
         }
 }

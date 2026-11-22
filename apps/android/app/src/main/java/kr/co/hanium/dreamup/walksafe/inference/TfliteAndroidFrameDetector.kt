@@ -874,6 +874,7 @@ internal class TfliteSingleModelDetector(
         classNameForId = config::classNameForId, thresholdForClass = config::thresholdForClass,
         thresholdForClassId = config::thresholdForClassId,
         pixelCoordinates = config.outputFormat == YoloOutputFormat.END_TO_END_XYXY_PIXELS,
+        requireOrderedXyxy = config.key == TwoModelRuntimeConfig.UNIFIED_MODEL_KEY,
         allowClass = config::isAllowedClass)
     private val rawParser = if (config.outputFormat.isRaw) {
         YoloRawOutputParser(inputSize, config.classes.size, config::classNameForId, config::thresholdForClass,

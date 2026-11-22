@@ -274,6 +274,7 @@ class AndroidRiskSelectionPolicyTest {
         assertEquals(moving.timeToCollisionMs, scooter.timeToCollisionMs)
         assertEquals(moving.riskDistanceM, scooter.riskDistanceM)
         assertEquals(MessageLevel.STOP, scooter.userFacing.messageLevel)
+        assertTrue(requireNotNull(scooter.userFacing.message).startsWith("멈추세요."))
         assertTrue(requireNotNull(scooter.userFacing.message).contains("상태가 불확실"))
         assertFalse(requireNotNull(scooter.userFacing.message).contains("정지해 있는"))
         assertFalse(requireNotNull(scooter.userFacing.message).contains("이동하는"))

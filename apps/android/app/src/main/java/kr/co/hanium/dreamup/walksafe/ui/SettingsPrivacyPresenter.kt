@@ -236,13 +236,17 @@ internal class SettingsPrivacyPresenter(
                     PurposeConsentSyncState.CONFIRMED_DENIED -> "자동 신고 동의 꺼짐 · 켜기"
                 }
                 IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> when (state) {
-                    PurposeConsentSyncState.CONFIRMED_GRANTED -> "모바일 데이터 사용: 허용 · Wi-Fi와 이동통신"
-                    PurposeConsentSyncState.GRANT_PENDING -> "모바일 데이터 사용: 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만"
+                    PurposeConsentSyncState.CONFIRMED_GRANTED -> "별도 동의 통신: 모바일 데이터 허용 · Wi-Fi와 이동통신"
+                    PurposeConsentSyncState.GRANT_PENDING -> if (facts.requestInFlight) {
+                        "별도 동의 통신: 모바일 데이터 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만"
+                    } else {
+                        "별도 동의 통신: 모바일 데이터 허용 확인 다시 시도 · 현재 Wi-Fi만"
+                    }
                     PurposeConsentSyncState.WITHDRAWAL_PENDING,
-                    PurposeConsentSyncState.WITHDRAWAL_RETRY -> "모바일 데이터 사용: 끄는 중 · 현재 Wi-Fi만"
-                    PurposeConsentSyncState.FAIL_CLOSED -> "서버 통신: 개인정보 처리 잠김"
+                    PurposeConsentSyncState.WITHDRAWAL_RETRY -> "별도 동의 통신: 모바일 데이터 끄는 중 · 현재 Wi-Fi만"
+                    PurposeConsentSyncState.FAIL_CLOSED -> "동의가 필요한 서버 통신: 개인정보 처리 잠김"
                     PurposeConsentSyncState.UNCONFIRMED,
-                    PurposeConsentSyncState.CONFIRMED_DENIED -> "모바일 데이터 사용: 꺼짐 · Wi-Fi만"
+                    PurposeConsentSyncState.CONFIRMED_DENIED -> "별도 동의 통신: 모바일 데이터 꺼짐 · Wi-Fi만"
                 }
                 IntegratedConsentItem.TRAINING_REUSE -> when (state) {
                     PurposeConsentSyncState.CONFIRMED_GRANTED -> "학습 재사용 동의 철회"
@@ -256,12 +260,15 @@ internal class SettingsPrivacyPresenter(
             }
             val description = when (item) {
                 IntegratedConsentItem.MOBILE_NETWORK_TRANSFER ->
-                    "$text. 검색·경로·서버 음성·신고 통신에 적용됩니다. " +
+                    "$text. 서버 음성·신고 등 별도 동의가 필요한 통신에 적용됩니다. " +
+                        "목적지 검색·경로·지도는 휴대폰에서 허용한 이동통신망을 이 설정과 관계없이 사용합니다. " +
                         "계정 로그인·인증·동의 변경·계정 삭제·외부 개인정보 권리 요청에는 모바일 데이터가 사용될 수 있습니다."
                 IntegratedConsentItem.TRAINING_REUSE -> null
                 else -> text
             }
-            return ButtonPresentation(text, editable(state, facts.requestInFlight), description)
+            val retryMobileGrant = item == IntegratedConsentItem.MOBILE_NETWORK_TRANSFER &&
+                state == PurposeConsentSyncState.GRANT_PENDING && !facts.requestInFlight
+            return ButtonPresentation(text, retryMobileGrant || editable(state, facts.requestInFlight), description)
         }
 
         private fun itemLabel(item: IntegratedConsentItem): String = when (item) {

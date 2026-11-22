@@ -6,6 +6,12 @@ import kr.co.hanium.dreamup.walksafe.network.AndroidNetworkTransferPolicy
 import kr.co.hanium.dreamup.walksafe.network.MobileNetworkPreference
 import kr.co.hanium.dreamup.walksafe.session.PermissionSessionPolicy
 
+/** Explicitly selected by the navigation composition, never inferred from a status string. */
+internal enum class NavigationNetworkRequest(val statusReason: String) {
+    DESTINATION_SEARCH("destination_search"),
+    WALKING_ROUTE("walking_route"),
+}
+
 /** Owns network-policy change detection; the caller retains platform and voice interaction owners. */
 internal class NetworkPreferenceController(
     private val permissionSessionPolicy: () -> PermissionSessionPolicy,
@@ -59,23 +65,36 @@ internal class NetworkPreferenceController(
         ports.cancelVoiceForNetworkPolicyIfNeeded()
     }
 
+    private fun currentTransport(): ActiveNetworkTransport =
+        if (ports.isNetworkProbeReady()) ports.currentTransport() else ActiveNetworkTransport.OFFLINE
+
+    // Only ordinary navigation uses the active Android network without optional transfer consent.
+    fun isNavigationNetworkAvailable(): Boolean = currentTransport() != ActiveNetworkTransport.OFFLINE
+
+    fun isNavigationRequestAllowed(request: NavigationNetworkRequest): Boolean {
+        if (isNavigationNetworkAvailable()) return true
+        publishBlocked(request.statusReason, ActiveNetworkTransport.OFFLINE, "not_required", announce = true)
+        return false
+    }
+
     fun isGatewayNetworkAllowed(reason: String, announce: Boolean = true): Boolean {
         // Admission deliberately reads transport before preference, unlike feature-state observation.
-        val transport = if (ports.isNetworkProbeReady()) {
-            ports.currentTransport()
-        } else {
-            ActiveNetworkTransport.OFFLINE
-        }
+        val transport = currentTransport()
         val preference = permissionSessionPolicy().snapshot().mobileNetworkPreference
         if (AndroidNetworkTransferPolicy.isAllowed(preference, transport)) return true
         if (ports.developmentGuidanceStartBypassEnabled() &&
             reason in setOf("destination_search", "walking_route") &&
             transport != ActiveNetworkTransport.OFFLINE
         ) return true
+        publishBlocked(reason, transport, preference.wireValue, announce)
+        return false
+    }
+
+    private fun publishBlocked(reason: String, transport: ActiveNetworkTransport, preference: String, announce: Boolean) {
         val publishBlockedState = {
             ports.navigationStatus(
                 "network=blocked reason=$reason transport=${transport.name.lowercase(Locale.US)} " +
-                    "preference=${preference.wireValue}",
+                    "preference=$preference",
             )
             if (announce) {
                 ports.speakInteraction(
@@ -92,6 +111,5 @@ internal class NetworkPreferenceController(
         } else {
             ports.runOnUiThread { publishBlockedState() }
         }
-        return false
     }
 }

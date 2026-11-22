@@ -3,6 +3,7 @@ package kr.co.hanium.dreamup.walksafe.runtime.camera.lifecycle
 import android.app.Activity
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Session
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.CameraFallbackTestOverride
 import kr.co.hanium.dreamup.walksafe.depth.ArCoreFrameProvider
 
@@ -25,7 +26,14 @@ internal class AndroidRuntimeArPlatform(
     override fun requestInstall(userRequested: Boolean) = ArCoreApk.getInstance().requestInstall(activity(), userRequested)
     override fun consumeForcedCameraFallback() = CameraFallbackTestOverride.consumeForceCameraNonMetricFallback(activity().intent)
     override fun createSession() = Session(activity())
-    override fun createProvider(session: Session) = ArCoreFrameProvider(session)
+    override fun createProvider(session: Session) = ArCoreFrameProvider(session).also { provider ->
+        if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID == "kr.co.hanium.dreamup.walksafe.e7groupedsam") {
+            provider.enableRawPairDiagnostics()
+            if (activity().intent?.getBooleanExtra("walkmate.e7.raw_pair_clock_sequence", false) == true) {
+                provider.enableRawPairClockSequence()
+            }
+        }
+    }
     override fun configureDepth(provider: ArCoreFrameProvider) = provider.configureDepthMode()
     override fun closeSession(session: Session) = session.close()
     override fun closeProvider(provider: ArCoreFrameProvider) = provider.close()

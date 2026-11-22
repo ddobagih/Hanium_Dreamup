@@ -135,6 +135,70 @@ public final class FastSamRuntimeServiceTest {
         s.start().get(3,TimeUnit.SECONDS);assertEquals(12,s.getSessionEpoch());s.submitArgb(2,1,new int[2],token(1,FastSamFrameToken.Source.LIVE_CAMERA),null);await(seen);s.closeAsync().get(3,TimeUnit.SECONDS);
     }
 
+    @Test public void retirementDuringServiceCopyRejectsAtPublishWithoutMovingWatermark()throws Exception {
+        FastSamRuntimeOptions o=options(false);
+        AtomicReference<FastSamRuntimeService<Void>> service=new AtomicReference<>();
+        AtomicReference<Thread> submitter=new AtomicReference<>();
+        AtomicBoolean pause=new AtomicBoolean(true);
+        CountDownLatch copying=new CountDownLatch(1),resume=new CountDownLatch(1),finished=new CountDownLatch(1);
+        AtomicLong resultId=new AtomicLong();
+        FastSamRuntimeService<Void> s=new FastSamRuntimeService<>(12,o,r->{resultId.set(r.token.frameId);finished.countDown();},
+            ()->new Engine(o),()->{
+                if(Thread.currentThread()==submitter.get() && service.get().stats().copying && pause.compareAndSet(true,false)){
+                    copying.countDown();
+                    try{await(resume);}catch(Exception error){throw new AssertionError(error);}
+                }
+                return System.nanoTime();
+            });
+        service.set(s);
+        FastSamRuntimeService.AdmissionFence old=new FastSamRuntimeService.AdmissionFence();
+        FutureTask<FastSamRuntimeService.Admission> submit=new FutureTask<>(()->
+            s.submitOwnedArgb(2,1,new int[2],token(2,FastSamFrameToken.Source.LIVE_CAMERA),null,old));
+        Thread worker=new Thread(submit,"retired-rgb-submitter");worker.setDaemon(true);submitter.set(worker);
+        try {
+            s.start().get(3,TimeUnit.SECONDS);worker.start();await(copying);
+            old.retire();
+            assertFalse("Retirement found no pending work yet",s.discardPending("owner_retired"));
+            resume.countDown();
+            assertEquals(FastSamRuntimeService.Admission.RETIRED,submit.get(3,TimeUnit.SECONDS));
+            assertEquals(0,s.stats().admitted);assertFalse(s.stats().copying);
+            // Lower ID proves the rejected frame never advanced either live watermark.
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,s.submitOwnedArgb(2,1,new int[2],
+                token(1,FastSamFrameToken.Source.LIVE_CAMERA),null,new FastSamRuntimeService.AdmissionFence()));
+            await(finished);s.consumerIdleFuture().get(3,TimeUnit.SECONDS);
+            assertEquals(1,resultId.get());assertEquals(1,s.stats().admitted);
+        } finally {resume.countDown();s.closeAsync().get(3,TimeUnit.SECONDS);}
+    }
+
+    @Test public void admissionBeforeRetirementLeavesPendingForOrdinaryDiscardAndPreservesSuccessor()throws Exception {
+        FastSamRuntimeOptions o=options(false);
+        CountDownLatch entered=new CountDownLatch(1),resume=new CountDownLatch(1),successor=new CountDownLatch(1);
+        List<Long> results=Collections.synchronizedList(new ArrayList<>()),discarded=new ArrayList<>();
+        FastSamRuntimeService<Void> s=new FastSamRuntimeService<>(12,o,new FastSamRuntimeService.Listener<Void>(){
+            public void onResult(FastSamResult<Void> r)throws Exception {
+                results.add(r.token.frameId);
+                if(r.token.frameId==1){entered.countDown();await(resume);}
+                else if(r.token.frameId==3)successor.countDown();
+            }
+            public void onDiscard(FastSamFrameToken token,String reason){discarded.add(token.frameId);}
+        },()->new Engine(o),System::nanoTime);
+        FastSamRuntimeService.AdmissionFence old=new FastSamRuntimeService.AdmissionFence();
+        try {
+            s.start().get(3,TimeUnit.SECONDS);
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,s.submitArgb(2,1,new int[2],token(1),null));
+            await(entered);
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,s.submitOwnedArgb(2,1,new int[2],
+                token(2,FastSamFrameToken.Source.LIVE_CAMERA),null,old));
+            old.retire();
+            assertTrue(s.discardPending("owner_retired"));assertFalse(s.discardPending("owner_retired"));
+            assertEquals(Arrays.asList(2L),discarded);
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,s.submitOwnedArgb(2,1,new int[2],
+                token(3,FastSamFrameToken.Source.LIVE_CAMERA),null,new FastSamRuntimeService.AdmissionFence()));
+            resume.countDown();await(successor);s.consumerIdleFuture().get(3,TimeUnit.SECONDS);
+            assertEquals(Arrays.asList(1L,3L),results);
+        } finally {resume.countDown();s.closeAsync().get(3,TimeUnit.SECONDS);}
+    }
+
     @Test public void pendingDiscardKeepsWarmModelAndCloseWaitsForConsumer()throws Exception {
         FastSamRuntimeOptions o=options(false);CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);AtomicReference<Engine> engine=new AtomicReference<>();AtomicInteger callbacks=new AtomicInteger();
         FastSamRuntimeService<Void> s=new FastSamRuntimeService<>(12,o,r->{callbacks.incrementAndGet();entered.countDown();await(release);},()->{Engine e=new Engine(o);engine.set(e);return e;},System::nanoTime);

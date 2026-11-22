@@ -23,7 +23,12 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeProtocol
  * One latest pending snapshot plus one whole inference/decode/consumer flight bounds memory/work.
  * The consumer runs on the CPU post thread and must recheck age/epoch after its depth processing. */
 public final class FastSamRuntimeService<T> implements AutoCloseable {
-    public enum Admission { ACCEPTED, REPLACED_PENDING, NOT_READY, CLOSED, STALE, WRONG_EPOCH, OUT_OF_ORDER, COPY_BUSY }
+    public enum Admission { ACCEPTED, REPLACED_PENDING, NOT_READY, CLOSED, STALE, WRONG_EPOCH, OUT_OF_ORDER, COPY_BUSY, RETIRED }
+    /** One-shot fence for an externally owned RGB claim. Retiring never takes the service lock. */
+    public static final class AdmissionFence {
+        private boolean retired;
+        public synchronized void retire() { retired=true; }
+    }
     public interface Listener<T> {
         void onResult(FastSamResult<T> result)throws Exception;
         default void onError(Throwable error) {}
@@ -181,7 +186,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                 p[0].getBuffer(),p[0].getRowStride(),p[0].getPixelStride(),
                 p[1].getBuffer(),p[1].getRowStride(),p[1].getPixelStride(),
                 p[2].getBuffer(),p[2].getRowStride(),p[2].getPixelStride(),copyScratch);
-            return publish(new FrozenInput<>(token,request,frozenAttachment,argb,(clock.getAsLong()-copyStarted)/1e6));
+            return publish(new FrozenInput<>(token,request,frozenAttachment,argb,(clock.getAsLong()-copyStarted)/1e6),null);
         } finally { synchronized(lock){copying=false;lock.notifyAll();} signalConsumerIdle(); }
     }
 
@@ -195,6 +200,17 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     }
     public Admission submitArgb(int width,int height,int[] argb,FastSamFrameToken token,T frozenAttachment,
             FastSamExecutionRequest request) {
+        return submitArgb(width,height,argb,token,frozenAttachment,request,null);
+    }
+    public Admission submitOwnedArgb(int width,int height,int[] argb,FastSamFrameToken token,T frozenAttachment,
+            AdmissionFence fence) {
+        Objects.requireNonNull(fence,"fence");
+        Objects.requireNonNull(token,"token");
+        if(!token.isFreshAt(clock.getAsLong(),options.maximumResultAgeMs))return Admission.STALE;
+        return submitArgb(width,height,argb,token,frozenAttachment,defaultRequest(token),fence);
+    }
+    private Admission submitArgb(int width,int height,int[] argb,FastSamFrameToken token,T frozenAttachment,
+            FastSamExecutionRequest request,AdmissionFence fence) {
         Objects.requireNonNull(argb,"argb");Objects.requireNonNull(token,"token");
         validateDimensions(token);
         validateRequest(token,request);
@@ -202,7 +218,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
             throw new IllegalArgumentException("ARGB does not match frozen FastSAM token");
         Admission gate=beginCopy(token,request);if(gate!=null)return gate;
         long copyStarted=clock.getAsLong();
-        try{return publish(new FrozenInput<>(token,request,frozenAttachment,argb.clone(),(clock.getAsLong()-copyStarted)/1e6));}
+        try{return publish(new FrozenInput<>(token,request,frozenAttachment,argb.clone(),(clock.getAsLong()-copyStarted)/1e6),fence);}
         finally{synchronized(lock){copying=false;lock.notifyAll();}signalConsumerIdle();}
     }
     private FastSamExecutionRequest defaultRequest(FastSamFrameToken token) {
@@ -244,14 +260,23 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         return now>=token.capturedElapsedNs && now<request.absoluteDeadlineElapsedNs &&
             (token.source!=FastSamFrameToken.Source.LIVE_CAMERA || token.isFreshAt(now,options.maximumResultAgeMs));
     }
-    private Admission publish(FrozenInput<T> input) {
+    private Admission publish(FrozenInput<T> input,AdmissionFence fence) {
         synchronized(lock) {
             Admission gate=gate(input.token,input.request);if(gate!=null){rejected++;return gate;}
-            boolean replace=pending!=null;if(replace)replaced++;
-            pending=input;lastFrameId=input.token.frameId;
-            if(input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)lastCpuTimestampNs=input.token.cpuImageTimestampNs;
-            admitted++;lock.notifyAll();return replace?Admission.REPLACED_PENDING:Admission.ACCEPTED;
+            if(fence==null)return installPending(input);
+            // Service -> fence. Only the pending commit runs under both locks; no copy,
+            // caller gate, or listener runs here. The retire path never nests service under fence.
+            synchronized(fence) {
+                if(fence.retired){rejected++;return Admission.RETIRED;}
+                return installPending(input);
+            }
         }
+    }
+    private Admission installPending(FrozenInput<T> input) {
+        boolean replace=pending!=null;if(replace)replaced++;
+        pending=input;lastFrameId=input.token.frameId;
+        if(input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)lastCpuTimestampNs=input.token.cpuImageTimestampNs;
+        admitted++;lock.notifyAll();return replace?Admission.REPLACED_PENDING:Admission.ACCEPTED;
     }
 
     private void modelLoop() {

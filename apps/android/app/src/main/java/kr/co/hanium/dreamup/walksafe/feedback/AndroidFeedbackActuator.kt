@@ -117,6 +117,7 @@ class AndroidFeedbackActuator private constructor(
      */
     @Volatile
     var speechOutputListener: ((SpeechOutputEvent) -> Unit)? = null
+
     /** Separate test diagnostics; never replaces the consented speech-storage listener. */
     @Volatile
     internal var guidanceDiagnosticListener: ((SpeechOutputEvent) -> Unit)? = null
@@ -655,7 +656,9 @@ class AndroidFeedbackActuator private constructor(
                 if (pendingUtterances.isNotEmpty()) {
                     speechRecognitionBlockedUntilMs = elapsedRealtime() + SPEECH_RECOGNITION_QUIET_MS
                 }
-                watchdogs = pendingUtterances.drain().mapNotNull { it.watchdog }
+                watchdogs = pendingUtterances.drain().mapNotNull {
+                    it.watchdog
+                }
                 utteranceCallbacks.clear()
                 lastRiskMessage = ""
                 lastRiskMessageAtMs = 0L
@@ -2015,7 +2018,9 @@ class AndroidFeedbackActuator private constructor(
             pendingSpeechQueue.clear()
             synchronized(pendingUtterances) {
                 closeCancellations = utteranceCallbacks.takeCloseCancellationCallbacks(pendingUtterances)
-                watchdogs = pendingUtterances.drain().mapNotNull { it.watchdog }
+                watchdogs = pendingUtterances.drain().mapNotNull {
+                    it.watchdog
+                }
                 utteranceCallbacks.clear()
                 progressToneGeneration += 1
                 tone = detachProgressToneLocked()?.first

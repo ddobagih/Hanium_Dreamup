@@ -1,5 +1,9 @@
 package kr.co.hanium.dreamup.walksafe.inference.tracking
 
+import kr.co.hanium.dreamup.walksafe.runtime.vision.CausalVisionTrace
+import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionCause
+import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionResetOrigin
+
 import kr.co.hanium.dreamup.walksafe.UprightCameraImage
 import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.Point2
@@ -15,6 +19,7 @@ class InterFrameDetectionTracker(
     private val clockNanos: () -> Long = System::nanoTime,
 ) {
     private var estimatorOverride: VisualMotionEstimator? = null
+    internal var causal: CausalVisionTrace? = null
     internal constructor(config: VisualTrackingConfig, clockNanos: () -> Long, estimator: VisualMotionEstimator) :
         this(config, clockNanos) { estimatorOverride = estimator }
 
@@ -31,7 +36,7 @@ class InterFrameDetectionTracker(
     private var acceptedDimensions: FrameDimensions? = null
     private var coverageCursor = 0
     /** Ownership is by token identity so a late worker cannot release a later reservation. */
-    class PendingSourceLease internal constructor(val sourceKey: VisualFrameKey)
+    class PendingSourceLease internal constructor(val sourceKey: VisualFrameKey, internal val diagnosticId: Long = 0)
 
     private var pendingSourceLease: PendingSourceLease? = null
     private var publishedSourceLease: PendingSourceLease? = null
@@ -41,6 +46,7 @@ class InterFrameDetectionTracker(
 
     @Synchronized
     fun clear() {
+        pendingSourceLease?.let { causal?.record(VisionCause.LEASE_CLEARED, it.diagnosticId, a = it.sourceKey.geometryVersion) }
         history.clear()
         batch = null
         pendingSourceLease = null
@@ -55,19 +61,36 @@ class InterFrameDetectionTracker(
         expireSourceLeases(current)
         if (pendingSourceLease != null || history.none { it.key == sourceKey } ||
             !withinDetectionAge(sourceKey, current)) return null
-        return PendingSourceLease(sourceKey).also { pendingSourceLease = it }
+        return PendingSourceLease(sourceKey, causal?.nextId() ?: 0).also {
+            pendingSourceLease = it
+            causal?.record(VisionCause.LEASE_RESERVED, it.diagnosticId, a = sourceKey.geometryVersion)
+        }
     }
 
     /** Called only when the matching worker publishes its completed snapshot, never for partials. */
     @Synchronized
-    fun publishPendingSourceFrame(lease: PendingSourceLease): Boolean {
-        val current = history.lastOrNull()?.key ?: return false
-        expireSourceLeases(current)
-        if (pendingSourceLease !== lease) return false
+    fun publishPendingSourceFrame(lease: PendingSourceLease): Boolean = publishPendingSourceFrame(lease, 0)
+
+    @Synchronized
+    internal fun publishPendingSourceFrame(lease: PendingSourceLease, attempt: Long): Boolean {
         val sourceKey = lease.sourceKey
+        val current = history.lastOrNull()?.key
+        fun mark(kind: VisionCause) {
+            if (attempt != 0L) causal?.record(kind, lease.diagnosticId, a = attempt,
+                b = pendingSourceLease?.diagnosticId ?: 0,
+                c = current?.let { it.capturedAtElapsedRealtimeMs - sourceKey.capturedAtElapsedRealtimeMs } ?: Long.MIN_VALUE,
+                d = current?.let { (it.cameraTimestampNs - sourceKey.cameraTimestampNs) / 1_000_000L } ?: Long.MIN_VALUE)
+        }
+        if (current == null) { mark(VisionCause.LEASE_NO_HISTORY); return false }
+        expireSourceLeases(current)
+        if (pendingSourceLease !== lease) { mark(VisionCause.LEASE_NOT_PENDING); return false }
         val published = publishedSourceLease?.sourceKey
-        if (history.none { it.key == sourceKey } || !withinDetectionAge(sourceKey, current) ||
-            (published != null && published.cameraTimestampNs > sourceKey.cameraTimestampNs)) return false
+        if (history.none { it.key == sourceKey }) { mark(VisionCause.LEASE_SOURCE_ABSENT); return false }
+        if (!withinDetectionAge(sourceKey, current)) { mark(VisionCause.LEASE_AGE); return false }
+        if (published != null && published.cameraTimestampNs > sourceKey.cameraTimestampNs) {
+            mark(VisionCause.LEASE_NEWER_SOURCE); return false
+        }
+        mark(VisionCause.LEASE_PUBLISHED)
         publishedSourceLease = lease
         pendingSourceLease = null
         return true
@@ -77,6 +100,7 @@ class InterFrameDetectionTracker(
     @Synchronized
     fun releasePendingSourceFrame(lease: PendingSourceLease): Boolean {
         if (pendingSourceLease !== lease) return false
+        causal?.record(VisionCause.LEASE_RELEASED, lease.diagnosticId, a = lease.sourceKey.geometryVersion)
         pendingSourceLease = null
         return true
     }
@@ -708,13 +732,22 @@ class InterFrameDetectionTracker(
     }
 
     private fun expireSourceLeases(currentKey: VisualFrameKey) {
-        pendingSourceLease = pendingSourceLease?.takeIf { withinDetectionAge(it.sourceKey, currentKey) }
+        pendingSourceLease = pendingSourceLease?.takeIf {
+            val retained = withinDetectionAge(it.sourceKey, currentKey)
+            if (!retained) causal?.record(VisionCause.LEASE_EXPIRED, it.diagnosticId, a = it.sourceKey.geometryVersion,
+                c = currentKey.capturedAtElapsedRealtimeMs - it.sourceKey.capturedAtElapsedRealtimeMs,
+                d = (currentKey.cameraTimestampNs - it.sourceKey.cameraTimestampNs) / 1_000_000L)
+            retained
+        }
         publishedSourceLease = publishedSourceLease?.takeIf { withinDetectionAge(it.sourceKey, currentKey) }
     }
 
     private fun removeHistoryFrame(frame: GrayTrackingFrame) {
         history.remove(frame)
-        if (pendingSourceLease?.sourceKey == frame.key) pendingSourceLease = null
+        pendingSourceLease?.takeIf { it.sourceKey == frame.key }?.let {
+            causal?.record(VisionCause.LEASE_EVICTED, it.diagnosticId, a = it.sourceKey.geometryVersion)
+            pendingSourceLease = null
+        }
         if (publishedSourceLease?.sourceKey == frame.key) publishedSourceLease = null
         // A batch whose source/cursor had to be evicted fails closed at trackFrom's history check.
     }

@@ -213,6 +213,14 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         nativeGuidanceCancelButton.isEnabled = true
     }
 
+    fun renderMountingCorrectionRetry(activityForeground: Boolean, pending: Boolean) = with(panels.destination) {
+        show(nativeGuidanceRetryButton, true)
+        nativeGuidanceRetryButton.text = if (pending) "장착 교정 후 카메라 재검사 중"
+            else "휴대전화 정면 고정 교정 완료 후 재검사"
+        nativeGuidanceRetryButton.contentDescription = nativeGuidanceRetryButton.text
+        nativeGuidanceRetryButton.isEnabled = activityForeground && !pending
+    }
+
     fun renderFailedGuidanceCheck(activityForeground: Boolean) = with(panels.destination) {
         show(nativeGuidanceVoiceButton, false)
         show(nativeGuidancePauseButton, false)

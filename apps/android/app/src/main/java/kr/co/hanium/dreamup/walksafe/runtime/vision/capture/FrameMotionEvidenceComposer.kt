@@ -33,8 +33,8 @@ internal interface WalkingCalibrationDisplay {
     fun guidanceStatusPublished(): Boolean
     fun guidancePageCurrent(): Boolean
     fun updateCurrentGuidance(message: String)
-    fun onMainThread(): Boolean
-    fun onUiThread(action: () -> Unit)
+    /** Always enqueue, including on main; never run inside a sensor callback. */
+    fun scheduleRefresh(delayMs: Long, action: () -> Unit)
 }
 
 /** Reads the existing positioning owner and source refs at their original proof/UI boundaries. */
@@ -148,26 +148,46 @@ internal class FrameMotionEvidenceComposer(
         return presenter.userMotionStatusText(state, motion)
     }
 
+    // One latest-only slot and at most one delayed callback, regardless of sensor rate.
+    // This coalesces display work only: positioning observations and safety decisions stay synchronous.
+    private val calibrationRefreshLock = Any()
+    private var pendingCalibrationRefresh: (() -> Unit)? = null
+
     /** UI-only display; no Field navigation telemetry or renewed measurement time. */
     fun refreshWalkingCalibrationDiagnostics() {
         val scope = source.synchronizeCalibrationScope()
         if (!display.guidanceStatusPublished()) return
-        val profile = positioning().coordinator.currentProfile()
-        val diagnostic = positioning().calibrationSegments.diagnosticSnapshot()
         val gateway = source.gatewaySnapshot()
         val lifecycle = source.lifecycleSnapshot()
-        val message = presenter.walkingCalibrationDiagnosticMessage(profile, diagnostic, positioning().calibrationStep)
         val refresh = {
             val currentGateway = source.gatewaySnapshot()
             if (positioning().walkingCalibrationScopeIsCurrent(scope) && display.guidancePageCurrent() &&
+                display.guidanceStatusPublished() &&
                 currentGateway.generation == gateway.generation && currentGateway.session === gateway.session &&
-                (source.lifecycleSnapshot()) == lifecycle &&
-                positioning().coordinator.currentProfile() == profile && positioning().calibrationSegments.diagnosticSnapshot() == diagnostic
+                (source.lifecycleSnapshot()) == lifecycle
             ) {
-                display.updateCurrentGuidance(message + "\n" + currentMotionEvidenceStatusMessage())
+                // Read the latest facts at delivery, not a per-sensor snapshot that will be stale.
+                val profile = positioning().coordinator.currentProfile()
+                val diagnostic = positioning().calibrationSegments.diagnosticSnapshot()
+                val message = presenter.walkingCalibrationDiagnosticMessage(profile, diagnostic, positioning().calibrationStep)
+                if (positioning().coordinator.currentProfile() == profile &&
+                    positioning().calibrationSegments.diagnosticSnapshot() == diagnostic
+                ) {
+                    display.updateCurrentGuidance(message + "\n" + currentMotionEvidenceStatusMessage())
+                }
             }
         }
-        if (display.onMainThread()) refresh() else display.onUiThread(refresh)
+        val schedule = synchronized(calibrationRefreshLock) {
+            val idle = pendingCalibrationRefresh == null
+            pendingCalibrationRefresh = refresh
+            idle
+        }
+        if (schedule) display.scheduleRefresh(250L) {
+            val latest = synchronized(calibrationRefreshLock) {
+                pendingCalibrationRefresh.also { pendingCalibrationRefresh = null }
+            }
+            latest?.invoke()
+        }
     }
 
     fun walkingCalibrationStatusMessage(): String {

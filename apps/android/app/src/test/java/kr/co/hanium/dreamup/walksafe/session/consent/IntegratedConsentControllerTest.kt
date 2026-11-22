@@ -9,6 +9,10 @@ import kr.co.hanium.dreamup.walksafe.MainActivity
 import kr.co.hanium.dreamup.walksafe.security.SensitivePreferenceSpec
 import kr.co.hanium.dreamup.walksafe.network.*
 import kr.co.hanium.dreamup.walksafe.session.*
+import kr.co.hanium.dreamup.walksafe.session.gateway.ActorSessionLifecycleCoordinator
+import kr.co.hanium.dreamup.walksafe.session.onboarding.*
+import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckPolicy
+import java.lang.reflect.Proxy
 import kr.co.hanium.dreamup.walksafe.session.consent.IntegratedConsentPersistence.Companion.PREF_INTEGRATED_CONSENT_ACTOR_SHA256
 import kr.co.hanium.dreamup.walksafe.session.consent.IntegratedConsentPersistence.Companion.PREF_INTEGRATED_CONSENT_BACKEND_RECEIPT_SHA256
 import kr.co.hanium.dreamup.walksafe.session.consent.IntegratedConsentPersistence.Companion.PREF_INTEGRATED_CONSENT_CLIENT_REVISION
@@ -27,8 +31,326 @@ import org.junit.Before
 import org.junit.Test
 
 class IntegratedConsentControllerTest {
+    private data class SaveRequest(val installationId: String, val actorSha256: String, val requestId: String,
+        val clientRevision: Long, val selections: IntegratedConsentSelections, val previousReceipt: String?)
+
     @Before @After fun clearProcess() {
         GatewaySessionProcessCoordinator.clear(GatewaySessionProcessCoordinator.snapshot().generation)
+    }
+
+    @Test fun acknowledgedMobileGrantSurvivesColdObserverBeforeSessionRestoreWithoutAnotherTap() {
+        val first = Fixture()
+        first.publish(first.session)
+        first.initial = first.initial.copy(selections = IntegratedConsentSelections())
+        first.store.values[PREF_INTEGRATED_CONSENT_CONTROL_SECRET] = first.initial.controlSecret
+        first.controller.onMobileNetworkPreferenceButtonClicked()
+        first.drain()
+        val acknowledged = requireNotNull(first.authority.currentConfirmationOrNull())
+        assertEquals(IntegratedConsentSelections(mobileNetworkTransfer = true), acknowledged.selections)
+        assertTrue(first.networkController.isGatewayFeatureNetworkAllowed())
+        first.controller.cancelIntegratedConsentControlCall()
+        GatewaySessionProcessCoordinator.clear(GatewaySessionProcessCoordinator.snapshot().generation)
+
+        val restarted = Fixture()
+        restarted.initial = acknowledged // External GET returns the last acknowledged server record.
+        restarted.store.values.putAll(first.store.values) // Only bytes committed by the real public grant.
+        restarted.policy = PermissionSessionPolicy()
+        restarted.controller.restoreDraftAndClientFloorFromStorage()
+        restarted.controller.restoreConsentState()
+        assertTrue(restarted.controller.screenState().draft.mobileNetworkTransfer)
+        assertNotNull(restarted.authority.cachedConfirmationOrNull())
+        assertFalse(restarted.networkController.isGatewayFeatureNetworkAllowed())
+        val observerOwner = Any()
+        val lifecycle = restarted.lifecycle()
+        GatewaySessionProcessCoordinator.attach(observerOwner, lifecycle::dispatchGatewayProcessSessionChanged)
+        try {
+            // Startup privacy resume is allowed to run before asynchronous login/session restore.
+            restarted.controller.resumeConsentOperations()
+            restarted.drain()
+            assertEquals(0, restarted.fetchExecutions)
+            restarted.publish(restarted.session, completedFirstRun())
+            assertFalse("No cellular feature traffic before the fresh server GET", restarted.networkController.isGatewayFeatureNetworkAllowed())
+            restarted.drain()
+            assertEquals("Verified restoration must execute the initial consent GET", 1, restarted.fetchExecutions)
+            assertEquals(acknowledged, restarted.authority.currentConfirmationOrNull())
+            assertTrue(restarted.networkController.isGatewayFeatureNetworkAllowed())
+            assertEquals(IntegratedConsentSelections(mobileNetworkTransfer = true), restarted.controller.screenState().draft)
+            assertNull(restarted.lastSave) // Restoring a grant must not manufacture a new choice/PUT.
+            assertNull(restarted.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
+        } finally { GatewaySessionProcessCoordinator.detach(observerOwner) }
+    }
+
+    @Test fun refreshedRestoredReceiptStillRetiresOnLogoutWithoutEarlierActorCallback() {
+        val f = Fixture().confirmed()
+        f.controller.onActorBindingChanged(null)
+        f.controller.reapplyActorBoundIntegratedConsent()
+        assertNull("Logout after fresh GET/apply must retire even a receipt originally restored from disk", f.authority.cachedConfirmationOrNull())
+        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+    }
+
+    @Test fun startupNullNeverOpensRestoredAuthorityAndDifferentActorStillRetiresIt() {
+        val f = Fixture().seedStoredConfirmation()
+        f.controller.restoreDraftAndClientFloorFromStorage()
+        f.controller.restoreConsentState()
+        val bytes = f.store.values[PREF_INTEGRATED_CONSENT_SERVER_CONFIRMATION]
+        repeat(2) { f.controller.onActorBindingChanged(null) }
+        assertNotNull(f.authority.cachedConfirmationOrNull())
+        assertNull(f.authority.currentConfirmationOrNull())
+        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+        assertNull(f.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
+        val other = GatewayFieldSession.verified(ORIGIN, "123e4567-e89b-42d3-a456-426614174999",
+            "walksafe_field_session=other-controller-test-token-00001", Long.MAX_VALUE)
+        f.controller.onActorBindingChanged(other)
+        assertNull(f.authority.cachedConfirmationOrNull())
+        assertFalse(f.controller.screenState().draft.mobileNetworkTransfer)
+        assertEquals(bytes, f.store.values[PREF_INTEGRATED_CONSENT_SERVER_CONFIRMATION])
+        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+    }
+
+    @Test fun startupNullPreservesPendingWithdrawalAndCorruptMarkerRemainsFailClosed() {
+        val f = Fixture().confirmed()
+        f.saveFailure = java.io.IOException("controlled")
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.drain()
+        val pending = requireNotNull(f.controller.screenState().pendingMutation)
+        val restored = Fixture()
+        restored.store.values.putAll(f.store.values)
+        restored.controller.restoreDraftAndClientFloorFromStorage()
+        restored.controller.restoreConsentState()
+        restored.controller.onActorBindingChanged(null)
+        assertEquals(pending, restored.controller.screenState().pendingMutation)
+        assertFalse(restored.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+        assertFalse(restored.networkController.isGatewayFeatureNetworkAllowed())
+        val corrupt = Fixture().seedStoredConfirmation()
+        corrupt.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED] = "corrupt"
+        corrupt.controller.restoreConsentState()
+        corrupt.controller.onActorBindingChanged(null)
+        assertEquals("corrupt", corrupt.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
+        assertEquals(PurposeConsentSyncState.FAIL_CLOSED, corrupt.authority.status(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+        assertFalse(corrupt.networkController.isGatewayFeatureNetworkAllowed())
+    }
+
+    @Test fun ordinaryNavigationWorksWithoutMobileAuthorityAndDuringWithdrawal() {
+        fun assertNavigationAndRestrictedTraffic(f: Fixture) {
+            assertTrue(f.networkController.isNavigationNetworkAvailable())
+            NavigationNetworkRequest.entries.forEach { assertTrue(f.networkController.isNavigationRequestAllowed(it)) }
+            assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+            assertFalse(f.networkController.isGatewayNetworkAllowed("server_speech", announce = false))
+        }
+        assertNavigationAndRestrictedTraffic(Fixture())
+        assertNavigationAndRestrictedTraffic(restoredIdleMobileGrant())
+        val f = Fixture().confirmed()
+        assertTrue(f.networkController.isGatewayFeatureNetworkAllowed())
+        f.mobileWithdrawalOnCellular = true
+        f.saveFailure = java.io.IOException("controlled")
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertNavigationAndRestrictedTraffic(f)
+        assertTrue(f.events.contains("cancel-report-mobile"))
+        f.drain()
+        assertNavigationAndRestrictedTraffic(f)
+        val denied = Fixture().confirmed()
+        denied.controller.onMobileNetworkPreferenceButtonClicked()
+        denied.drain()
+        assertEquals(PurposeConsentSyncState.CONFIRMED_DENIED, denied.authority.status(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+        assertNavigationAndRestrictedTraffic(denied)
+    }
+
+    @Test fun idleRestoredMobileGrantIsActionableInTheRealSettingsPresentation() {
+        val f = restoredIdleMobileGrant()
+        val result = mobilePresentation(f)
+        assertTrue("Idle durable GRANT_PENDING must offer retry while still Wi-Fi only", result.enabled)
+        assertTrue(result.text.contains("다시 시도"))
+        assertTrue(result.text.contains("현재 Wi-Fi만"))
+    }
+
+    @Test fun restoredMobileGrantTapResendsExactDurableRequestAndOnlyAckOpensCellular() {
+        val f = restoredIdleMobileGrant()
+        val pending = requireNotNull(f.controller.screenState().pendingMutation)
+        val originalReceipt = f.store.values[PREF_INTEGRATED_CONSENT_SERVER_CONFIRMATION]
+        val wrongRequestId = "unrelated_consent_request_0001"
+        f.saveRequestIdOverride = wrongRequestId
+        val bytes = f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION]
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertTrue("Restart drops MobileIntent, not the user's durable grant", f.controller.screenState().draft.mobileNetworkTransfer)
+        assertNull(f.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
+        assertEquals(bytes, f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION])
+        assertEquals(listOf(SaveRequest(pending.installationId, pending.actorSha256, pending.requestId, pending.clientRevision, pending.desiredSelections, pending.expectedPreviousBackendReceiptSha256)), f.saveRequests)
+        assertTrue(f.controller.screenState().requestInFlight)
+        assertFalse(mobilePresentation(f).enabled)
+        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertEquals(listOf(SaveRequest(pending.installationId, pending.actorSha256, pending.requestId, pending.clientRevision, pending.desiredSelections, pending.expectedPreviousBackendReceiptSha256)), f.saveRequests)
+        f.events.clear()
+        f.drain()
+        assertEquals(1, requireNotNull(f.lastSave).executions)
+        assertFalse("A newer SAVE response for a different request must not enable cellular",
+            f.networkController.isGatewayFeatureNetworkAllowed())
+        assertEquals(originalReceipt, f.store.values[PREF_INTEGRATED_CONSENT_SERVER_CONFIRMATION])
+        assertEquals(bytes, f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION])
+        assertEquals(pending, f.controller.screenState().pendingMutation)
+        assertFalse(f.controller.screenState().requestInFlight)
+        assertTrue(mobilePresentation(f).enabled)
+        assertFalse(f.events.any { it.startsWith("status:integratedConsent=confirmed") ||
+            it.startsWith("prepare:") || it == "schedule-transfer" || it == "complete-first-run" })
+
+        f.saveRequestIdOverride = null
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertEquals(listOf(f.saveRequests.first(), f.saveRequests.first()), f.saveRequests)
+        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+        f.drain()
+        assertEquals(pending.requestId, f.authority.currentConfirmationOrNull()?.requestId)
+        assertNull(f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION])
+        assertEquals(pending.desiredSelections, requireNotNull(f.authority.currentConfirmationOrNull()).selections)
+        assertNull(f.controller.screenState().pendingMutation)
+        assertEquals(PurposeConsentSyncState.CONFIRMED_GRANTED, f.authority.status(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+        assertTrue(f.networkController.isGatewayFeatureNetworkAllowed())
+    }
+
+    @Test fun restoredMobileGrantCannotBeRetriedByAnotherActor() {
+        val f = restoredIdleMobileGrant()
+        val bytes = f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION]
+        f.publish(GatewayFieldSession.verified(ORIGIN, "123e4567-e89b-42d3-a456-426614174999",
+            "walksafe_field_session=other-controller-test-token-00001", Long.MAX_VALUE))
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.drain()
+        assertTrue(f.saveRequests.isEmpty())
+        assertEquals(bytes, f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION])
+        assertNull(f.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
+        assertFalse(f.networkController.isGatewayFeatureNetworkAllowed())
+    }
+
+    private fun mobilePresentation(f: Fixture): kr.co.hanium.dreamup.walksafe.ui.SettingsPrivacyPresenter.ButtonPresentation {
+        val item = IntegratedConsentItem.MOBILE_NETWORK_TRANSFER
+        val screen = f.controller.screenState()
+        return kr.co.hanium.dreamup.walksafe.ui.SettingsPrivacyPresenter.consentButtonPresentation(
+            item, kr.co.hanium.dreamup.walksafe.ui.SettingsPrivacyPresenter.ConsentFacts(f.authority.status(item), screen.requestInFlight),
+        )
+    }
+
+    private fun restoredIdleMobileGrant(): Fixture {
+        val original = Fixture()
+        original.publish(original.session)
+        original.nextFetch = FakeCall { null }
+        original.bootstrap = IntegratedConsentBootstrap(IntegratedConsentBootstrapStatus.READY, IntegratedConsentBootstrapSource.SIGNUP_CONSENT,
+            DEVICE, 0L, IntegratedConsentSelections(trainingReuse = true), "c".repeat(64), null)
+        original.saveFailure = java.io.IOException("controlled offline save failure")
+        original.controller.onMobileNetworkPreferenceButtonClicked()
+        original.drain()
+        val pending = requireNotNull(original.controller.screenState().pendingMutation)
+        assertEquals(IntegratedConsentSelections(mobileNetworkTransfer = true, trainingReuse = true), pending.desiredSelections)
+        original.controller.cancelIntegratedConsentControlCall()
+        GatewaySessionProcessCoordinator.clear(GatewaySessionProcessCoordinator.snapshot().generation)
+        val restarted = Fixture()
+        restarted.initial = original.initial
+        restarted.store.values.putAll(original.store.values)
+        restarted.controller.restoreDraftAndClientFloorFromStorage()
+        restarted.controller.restoreConsentState()
+        restarted.publish(restarted.session)
+        val stage = restarted.controller.screenState()
+        assertEquals(pending, stage.pendingMutation)
+        assertFalse(stage.requestInFlight)
+        assertFalse(stage.bootstrapReady)
+        assertFalse(restarted.networkController.isGatewayFeatureNetworkAllowed())
+        assertEquals(PurposeConsentSyncState.GRANT_PENDING, restarted.authority.status(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+        return restarted
+    }
+
+    @Test fun mobileButtonRetriesSameIntentThroughFailedFetchAndDeniedBootstrapUntilExactAck() {
+        val f = Fixture()
+        f.publish(f.session)
+        f.store.values[PREF_INTEGRATED_CONSENT_CONTROL_SECRET] = f.initial.controlSecret
+        f.nextFetch = FakeCall { throw java.io.IOException("private-sentinel") }
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.runWorker(); f.runAllMain()
+        assertTrue(f.controller.screenState().draft.mobileNetworkTransfer)
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+        f.nextFetch = FakeCall { null } // Remote adapter's GET 404 result.
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertTrue("Retry must not toggle the unconfirmed grant into withdrawal", f.controller.screenState().draft.mobileNetworkTransfer)
+        assertNull(f.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
+        f.bootstrap = IntegratedConsentBootstrap(IntegratedConsentBootstrapStatus.READY, IntegratedConsentBootstrapSource.SIGNUP_CONSENT,
+            DEVICE, 0L, IntegratedConsentSelections(), "c".repeat(64), null)
+        f.runWorker(); f.runWorker(); f.runAllMain()
+        val pending = requireNotNull(f.controller.screenState().pendingMutation)
+        assertEquals(IntegratedConsentSelections(mobileNetworkTransfer = true), pending.desiredSelections)
+        assertTrue(pending.withdrawalItems.isEmpty())
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+        f.controller.onMobileNetworkPreferenceButtonClicked() // In-flight retry is not a second mutation.
+        assertEquals(pending, f.controller.screenState().pendingMutation)
+        f.runSaveWorker(); f.runAllMain()
+        assertTrue(f.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+        assertNull(f.controller.screenState().pendingMutation)
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.RAW_SOURCE_COLLECTION))
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.AUTOMATIC_REPORTING))
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.TRAINING_REUSE))
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertFalse(f.controller.screenState().draft.mobileNetworkTransfer) // Acknowledged choice can be withdrawn normally.
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+    }
+
+    @Test fun mobileIntentMergesOnlyMobileOntoFreshCurrentServerBaseline() {
+        val f = Fixture()
+        f.publish(f.session)
+        f.store.values[PREF_INTEGRATED_CONSENT_CONTROL_SECRET] = f.initial.controlSecret
+        f.initial = f.initial.copy(selections = IntegratedConsentSelections(trainingReuse = true))
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.runWorker(); f.runAllMain()
+        assertEquals(IntegratedConsentSelections(mobileNetworkTransfer = true, trainingReuse = true),
+            requireNotNull(f.controller.screenState().pendingMutation).desiredSelections)
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+    }
+
+    @Test fun mobileIntentSurvivesPolicyReconsentButNotProcessGenerationChange() {
+        val f = Fixture()
+        f.publish(f.session)
+        f.nextFetch = FakeCall { null }
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.runWorker(); f.runWorker(); f.runAllMain()
+        assertEquals(IntegratedConsentSelections(mobileNetworkTransfer = true),
+            requireNotNull(f.controller.screenState().pendingMutation).desiredSelections)
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+    }
+
+    @Test fun lateMobileFetchAfterGenerationChangeCannotBootstrapOrSave() {
+        val f = Fixture()
+        f.publish(f.session)
+        f.nextFetch = FakeCall { f.publish(f.newSession()); null }
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.runWorker(); f.runAllMain()
+        assertNull(f.lastSave)
+        assertTrue(f.work.isEmpty())
+        assertNull(f.controller.screenState().pendingMutation)
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+    }
+
+    @Test fun mobileIntentRetriesAfterBootstrapFailureWithoutLosingTheChoice() {
+        val f = Fixture()
+        f.publish(f.session)
+        f.nextFetch = FakeCall { null }
+        f.bootstrapFailure = java.net.SocketTimeoutException("private-bootstrap-sentinel")
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.runWorker(); f.runWorker(); f.runAllMain()
+        f.bootstrapFailure = null
+        f.nextFetch = FakeCall { null }
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertTrue(f.controller.screenState().draft.mobileNetworkTransfer)
+        f.runWorker(); f.runWorker(); f.runAllMain()
+        assertEquals(IntegratedConsentSelections(mobileNetworkTransfer = true),
+            requireNotNull(f.controller.screenState().pendingMutation).desiredSelections)
+        assertNull(f.store.values[PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED])
+    }
+
+    @Test fun failedFetchRetainsOnlyTypedFailureWithoutPrivateMessage() {
+        val f = Fixture()
+        f.publish(f.session)
+        f.nextFetch = FakeCall { throw java.net.SocketTimeoutException("private-sentinel") }
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.runWorker(); f.runAllMain()
+        val state = f.controller.screenState()
+        val failure = state.javaClass.declaredFields.singleOrNull { it.name == "lastControlFailure" }
+        failure?.isAccessible = true
+        assertEquals("FETCH:TIMEOUT", failure?.get(state))
+        assertFalse(f.events.any { "private-sentinel" in it })
     }
 
     @Test fun failedAutomaticCleanupIsDurableAndRegrantWaitsForWorkerCompletion() {
@@ -385,7 +707,10 @@ class IntegratedConsentControllerTest {
         var initial = confirmation()
         var nextFetch: FakeCall<IntegratedConsentConfirmation?>? = null
         var lastSave: FakeCall<IntegratedConsentConfirmation?>? = null
+        val saveRequests = mutableListOf<SaveRequest>()
+        var saveRequestIdOverride: String? = null
         var saveFailure: Exception? = null
+        var bootstrapFailure: Exception? = null
         var bootstrap = IntegratedConsentBootstrap(IntegratedConsentBootstrapStatus.RECONSENT_REQUIRED, IntegratedConsentBootstrapSource.NONE, DEVICE, 0L, null, null, null)
         var onboarding = false
         var leaseCurrent = true
@@ -398,10 +723,58 @@ class IntegratedConsentControllerTest {
             Executor { if (rejectExecutor) throw RejectedExecutionException(); work.add(it) }, { main.add(it) },
             wallClockMs = { 1_000L }, randomBytes = { events.add("random"); it.fill(1) }).also { it.initializePersistence(persistence) }
         fun newSession() = GatewayFieldSession.verified(ORIGIN, ACTOR, "walksafe_field_session=consent-controller-test-token-00001", Long.MAX_VALUE)
-        fun publish(value: GatewayFieldSession) {
+        var fetchExecutions = 0
+        val networkController = NetworkPreferenceController({ policy }, peer<NetworkPreferenceController.Ports> { name, _ -> when (name) {
+            "isNetworkProbeReady", "isSurfaceInitialized", "isMainThread" -> true
+            "currentTransport" -> ActiveNetworkTransport.CELLULAR
+            else -> null
+        } })
+        fun drain() { repeat(30) { if (work.isEmpty() && main.isEmpty()) return; while (work.isNotEmpty()) runWorker(); runAllMain() }; error("worker loop") }
+        fun lifecycle(): ActorSessionLifecycleCoordinator {
+            var reporter: String? = null
+            val profiles = PriorityUserProfileController(
+                peer { name, _ -> if (name == "initialized") true else null },
+                peer { name, _ -> if (name == "reporterActorId") reporter else null },
+                { "a".repeat(64) }, PriorityUserProfileController.Config("p", "i", 1, "probe"))
+            profiles.actorId = ACTOR
+            profiles.policy = PriorityUserOnboardingPolicy(PriorityUserOnboardingSnapshot(ageBand = PriorityUserAgeBand.VERIFIED_14_PLUS))
+            val firstRun = FirstRunOnboardingController(profiles,
+                peer { name, _ -> if (name == "fieldActorId") ACTOR else null }, peer { _, _ -> null },
+                peer { name, args -> when (name) {
+                    "reporterActorId" -> reporter
+                    "setReporterActor" -> { reporter = args[0] as String; null }
+                    "authenticatedFor" -> policy.isAuthenticatedFor(ACTOR)
+                    else -> null
+                } }, { "a".repeat(64) })
+            return ActorSessionLifecycleCoordinator(
+                gateway = peer { name, _ -> if (name == "snapshot") GatewaySessionProcessCoordinator.snapshot() else null },
+                routes = peer { _, _ -> null }, reports = peer { _, _ -> null }, raw = peer { _, _ -> null },
+                consent = peer { name, args -> when (name) {
+                    "onActorBindingChanged" -> { controller.onActorBindingChanged(args[0] as GatewayFieldSession?); null }
+                    "fenceAuthorityChanged" -> controller.fenceGatewayAuthorityChange(args[0] as GatewaySessionProcessSnapshot)
+                    "reapplyActorBound" -> { controller.reapplyActorBoundIntegratedConsent(); null }
+                    "cachedConfirmationPresent" -> (authority.cachedConfirmationOrNull() != null)
+                    "noPendingMutation" -> (controller.screenState().pendingMutation == null)
+                    "refreshFromServer" -> { controller.refreshIntegratedConsentFromServer(); null }
+                    else -> null
+                } },
+                speech = peer { _, _ -> null }, permissions = peer { name, args -> when (name) {
+                    "getReporterActorId" -> reporter
+                    "setReporterActorId" -> { reporter = args[0] as String?; null }
+                    "remember" -> { policy.rememberActor(args[0] as String); null }
+                    "authenticate" -> { policy.authenticated(args[0] as String); null }
+                    "expireAuthentication" -> { policy.authenticationExpired(); null }
+                    else -> null
+                } },
+                device = peer { name, _ -> when (name) { "snapshot" -> PostLoginDeviceCheckPolicy.initial(); "disabledFeatureText" -> ""; else -> null } },
+                privacy = peer { name, _ -> name == "callbackOwnerLive" },
+                runtime = peer { name, args -> if (name == "dispatchObserverInlineIfMain") { (args[0] as Runnable).run(); null } else null },
+                firstRunSource = { firstRun }, profilesSource = { profiles })
+        }
+        fun publish(value: GatewayFieldSession, restored: FirstRunOnboardingSnapshot? = null) {
             session = value
             val operation = requireNotNull(GatewaySessionProcessCoordinator.beginOperation())
-            val snapshot = FirstRunOnboardingPolicy.recordVerifiedEmailLogin(FirstRunOnboardingPolicy.initialEmailAccount(epoch = 7L),
+            val snapshot = restored ?: FirstRunOnboardingPolicy.recordVerifiedEmailLogin(FirstRunOnboardingPolicy.initialEmailAccount(epoch = 7L),
                 FirstRunOpaqueActorBinding.fromProvider(ACTOR), FirstRunReceiptHash.fromSha256Hex("a".repeat(64))).current
             assertTrue(GatewaySessionProcessCoordinator.publishVerified(operation, value, snapshot))
         }
@@ -443,13 +816,16 @@ class IntegratedConsentControllerTest {
             assertEquals(1, requireNotNull(lastSave).executions)
         }
         fun runAllMain() { while (main.isNotEmpty()) main.removeFirst().invoke() }
-        override fun fetchCurrentCall(gatewayBaseUrl: String, session: GatewayFieldSession, installationId: String, controlSecret: String) = (nextFetch ?: FakeCall<IntegratedConsentConfirmation?> { initial }).call
-        override fun fetchBootstrapCall(gatewayBaseUrl: String, session: GatewayFieldSession, installationId: String) = FakeCall { bootstrap }.call
+        override fun fetchCurrentCall(gatewayBaseUrl: String, session: GatewayFieldSession, installationId: String, controlSecret: String) = (nextFetch ?: FakeCall<IntegratedConsentConfirmation?> { fetchExecutions++; initial }).call
+        override fun fetchBootstrapCall(gatewayBaseUrl: String, session: GatewayFieldSession, installationId: String) = FakeCall { bootstrapFailure?.let { throw it }; bootstrap }.call
         override fun saveCall(gatewayBaseUrl: String, session: GatewayFieldSession, installationId: String, controlSecret: String, requestId: String, clientRevision: Long, selections: IntegratedConsentSelections, expectedPreviousBackendReceiptSha256: String?) = FakeCall<IntegratedConsentConfirmation?> {
             saveFailure?.let { throw it }
-            initial.copy(requestId = requestId, clientRevision = clientRevision, revision = 2L,
+            initial.copy(requestId = saveRequestIdOverride ?: requestId, clientRevision = clientRevision, revision = 2L,
                 selections = selections, backendConsentReceiptSha256 = "b".repeat(64))
-        }.also { lastSave = it }.call
+        }.also {
+            lastSave = it
+            saveRequests += SaveRequest(installationId, actorHash(session), requestId, clientRevision, selections, expectedPreviousBackendReceiptSha256)
+        }.call
         override fun configuredOrigin() = ORIGIN
         override fun installationId() = DEVICE
         override fun sessionOrNull(reason: String, speak: Boolean) = session
@@ -494,8 +870,8 @@ class IntegratedConsentControllerTest {
         override fun resetFieldLogAfterConfirmedConsentIfActive() { events.add("reset-field") }
         override fun confirmedReceiptChangedIfReady(previousReceipt: String?, previousConfirmation: IntegratedConsentConfirmation?, confirmation: IntegratedConsentConfirmation, rawEffective: Boolean) { events.add("raw-change:${confirmation.revision}") }
         override fun refreshFeaturePolicy() { events.add("refresh-network") }
-        override fun isCellularIfReady() = false
-        override fun cancelGatewayCalls() { events.add("cancel-gateway") }
+        var mobileWithdrawalOnCellular = false
+        override fun isCellularIfReady() = mobileWithdrawalOnCellular
         override fun postRefresh() { main.add { refresh() } }
         override fun refresh() { events.add("refresh-ui") }
         override fun status(message: String) { events.add("status:$message") }
@@ -540,6 +916,26 @@ class IntegratedConsentControllerTest {
         }
     }
     companion object {
+        private inline fun <reified T> peer(crossinline action: (String, Array<out Any?>) -> Any?): T =
+            Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
+                action(method.name, args ?: emptyArray()) ?: when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false; java.lang.Long.TYPE -> 0L; java.lang.Integer.TYPE -> 0; else -> null
+                }
+            } as T
+        private fun completedFirstRun(): FirstRunOnboardingSnapshot {
+            val receipt = FirstRunReceiptHash.fromSha256Hex("a".repeat(64))
+            var s = FirstRunOnboardingPolicy.recordVerifiedEmailLogin(FirstRunOnboardingPolicy.initialEmailAccount(),
+                FirstRunOpaqueActorBinding.fromProvider(ACTOR), receipt).current
+            fun request() = FirstRunOnboardingAttemptRequest.forSnapshot(s, "req_" + "b".repeat(64), "att_" + "c".repeat(64))
+            s = FirstRunOnboardingPolicy.acknowledgePurposeAndSafety(s, request(), receipt).current
+            s = FirstRunOnboardingPolicy.recordEmailJitPermissionObservation(s, s.epoch, s.revision).current
+            s = FirstRunOnboardingPolicy.recordEmailDeviceCheckPassed(s, s.epoch, s.revision).current
+            s = FirstRunOnboardingPolicy.beginAttempt(s, request()).current
+            s = FirstRunOnboardingPolicy.completeAttempt(s, s.pendingAttempt!!,
+                FirstRunOnboardingEvidence.Fp004Training(receipt), FirstRunOnboardingEvidenceVerifier { _, _ -> true }).current
+            check(s.isComplete)
+            return s
+        }
         private const val ORIGIN = "https://gateway.example.test"
         private const val ACTOR = "123e4567-e89b-42d3-a456-426614174000"
         private const val DEVICE = "installation_controller_0001"

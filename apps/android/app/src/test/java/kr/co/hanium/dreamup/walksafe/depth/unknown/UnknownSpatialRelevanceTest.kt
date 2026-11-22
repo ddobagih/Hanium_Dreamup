@@ -42,14 +42,15 @@ class UnknownSpatialRelevanceTest {
         userFacing = UserFacingDepth(null, MessageLevel.NONE, null), trackAgeFrames = 5, trackStableMs = 1000,
     )
 
-    @Test fun threeMetersIncludedButOneMillimeterBeyondExcludedEvenApproaching() {
+    @Test fun threeMetersWarningLimitDoesNotPreventMeasuredDisplayEvenApproaching() {
         assertTrue(UnknownWalkingObstaclePolicy.select(mask(), output(3f), 0).warningCandidate)
         val fast = output(3.001f).copy(trend = Trend.APPROACHING, approachSpeedMps = 4f, timeToCollisionMs = 750)
-        assertEquals("outside_near_obstacle_range", UnknownWalkingObstaclePolicy.select(mask(), fast, 0).reason)
+        assertTrue(UnknownWalkingObstaclePolicy.select(mask(), fast, 0).show)
+        assertFalse(UnknownWalkingObstaclePolicy.select(mask(), fast, 0).warningCandidate)
     }
 
-    @Test fun axialDistanceCannotAdmitOffAxisSurfaceBeyondThreeMeters() {
-        val offAxis = output(3.1f).copy(zDistanceM = 2.9f, riskDistanceM = 2.9f)
+    @Test fun axialDistanceCannotAdmitOffAxisSurfaceBeyondFiveMeters() {
+        val offAxis = output(5.1f).copy(zDistanceM = 2.9f, riskDistanceM = 2.9f)
         assertFalse(UnknownWalkingObstaclePolicy.select(mask(), offAxis, 0).show)
         assertFalse(UnknownWalkingObstaclePolicy.select(mask(), offAxis.copy(rayDistanceM = null), 0).show)
     }
@@ -58,7 +59,8 @@ class UnknownSpatialRelevanceTest {
         val samples = patch(x = 1.3f, y = 1.5f, z = 2.9f)
         val evidence = UnknownSpatialRelevance.evaluate(samples, context().copy(gravityUpInAnchor = null))
         assertTrue(evidence.nearestReliableRangeM!! > 3f)
-        assertFalse(UnknownWalkingObstaclePolicy.select(mask(), output(2.9f), 0, spatialEvidence = evidence).show)
+        assertTrue(UnknownWalkingObstaclePolicy.select(mask(), output(2.9f), 0, spatialEvidence = evidence).show)
+        assertFalse(UnknownWalkingObstaclePolicy.select(mask(), output(2.9f), 0, spatialEvidence = evidence).warningCandidate)
     }
 
     @Test fun ordinaryUnmeasuredAndUnavailableCandidatesNeverDisplay() {

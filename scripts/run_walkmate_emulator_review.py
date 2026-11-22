@@ -6,16 +6,23 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 
 
-PACKAGE = "kr.co.hanium.dreamup.walksafe"
-RUNNER = PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"
+NAMESPACE = "kr.co.hanium.dreamup.walksafe"
 PERMISSIONS = [
     "CAMERA", "RECORD_AUDIO", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION",
     "ACTIVITY_RECOGNITION", "POST_NOTIFICATIONS",
 ]
+
+
+def apk_application_id(apk):
+    analyzer = shutil.which("apkanalyzer")
+    if not analyzer:
+        analyzer = Path(os.environ["ANDROID_HOME"]) / "cmdline-tools/latest/bin/apkanalyzer"
+    return subprocess.check_output([analyzer, "manifest", "application-id", apk], text=True).strip()
 
 
 def instrumentation_results(output):
@@ -60,7 +67,7 @@ def main():
         command = ["shell", "am", "instrument", "-w", "-r", "-e", "class", klass]
         for key, value in arguments.items():
             command.extend(["-e", key, str(value).lower() if isinstance(value, bool) else str(value)])
-        command.append(RUNNER)
+        command.append(runner)
         started = time.monotonic()
         try:
             execution = adb(*command, check=False, timeout=420)
@@ -123,35 +130,37 @@ def main():
             raise RuntimeError(f"Expected one app APK and one instrumentation APK: {apks}")
         report["apkSha256"] = {str(path.relative_to(args.apks)): hashlib.sha256(path.read_bytes()).hexdigest()
                                for path in apps + tests}
+        package = apk_application_id(apps[0])
+        runner = apk_application_id(tests[0]) + "/androidx.test.runner.AndroidJUnitRunner"
         for path in apps + tests:
             print(adb("install", "-r", "-t", str(path), timeout=180).stdout, flush=True)
         for permission in PERMISSIONS:
-            adb("shell", "pm", "grant", PACKAGE, "android.permission." + permission)
+            adb("shell", "pm", "grant", package, "android.permission." + permission)
         adb("logcat", "-c")
-        instrument("distance-warning-replay", PACKAGE + ".depth.DistanceWarningReplayAndroidTest", 6)
+        instrument("distance-warning-replay", NAMESPACE + ".depth.DistanceWarningReplayAndroidTest", 7)
         # Absence of a Korean offline voice is a recorded failure after explicit opt-in.
-        instrument("native-speech-continuity", PACKAGE + ".voice.SpeechOutputNativeContinuityDeviceTest", 3,
+        instrument("native-speech-continuity", NAMESPACE + ".voice.SpeechOutputNativeContinuityDeviceTest", 3,
                    allowSpeechOutputNativeContinuityTest=True)
-        instrument("unknown-object-speech", PACKAGE + ".feedback.UnknownObjectSpeechDeviceTest", 3,
+        instrument("unknown-object-speech", NAMESPACE + ".feedback.UnknownObjectSpeechDeviceTest", 3,
                    allowUnknownObjectSpeechTest=True)
         (args.output / "lastanr-after-speech.txt").write_text(
             adb("shell", "dumpsys", "activity", "lastanr", check=False).stdout)
-        instrument("camera-layout", PACKAGE + ".CameraPreviewLayoutDeviceTest", 1)
-        instrument("camera-open-close-reopen", PACKAGE + ".runtime.camera.EmulatorCameraFallbackAndroidTest", 1)
-        image = adb("exec-out", "run-as", PACKAGE, "cat", "cache/emulator-main-entry.png", check=False, binary=True)
+        instrument("camera-layout", NAMESPACE + ".CameraPreviewLayoutDeviceTest", 1)
+        instrument("camera-open-close-reopen", NAMESPACE + ".runtime.camera.EmulatorCameraFallbackAndroidTest", 1)
+        image = adb("exec-out", "run-as", package, "cat", "cache/emulator-main-entry.png", check=False, binary=True)
         if image.returncode == 0 and image.stdout.startswith(b"\x89PNG"):
             (args.output / "main-entry.png").write_bytes(image.stdout)
-        instrument("native-model-pair", PACKAGE + ".runtime.vision.remote.VisionProductionModelsAndroidTest", 2,
+        instrument("native-model-pair", NAMESPACE + ".runtime.vision.remote.VisionProductionModelsAndroidTest", 2,
                    visionProductionModelTests=True)
-        instrument("native-model-admission", PACKAGE + ".runtime.vision.remote.VisionNativeAdmissionAndroidTest", 3,
+        instrument("native-model-admission", NAMESPACE + ".runtime.vision.remote.VisionNativeAdmissionAndroidTest", 3,
                    visionRemoteFaultTests=True)
-        instrument("native-point-tracking", PACKAGE + ".inference.tracking.UnknownMaterialPointNativeDeviceTest", 1)
-        instrument("metric-support-worker-and-reopen", PACKAGE + ".runtime.metric.MetricSupportIsolationFaultDeviceTest", 6,
+        instrument("native-point-tracking", NAMESPACE + ".inference.tracking.UnknownMaterialPointNativeDeviceTest", 1)
+        instrument("metric-support-worker-and-reopen", NAMESPACE + ".runtime.metric.MetricSupportIsolationFaultDeviceTest", 6,
                    allowMetricSupportIsolationFaults=True)
         (args.output / "arcore-camera-service.txt").write_text(
             adb("shell", "dumpsys", "media.camera", check=False).stdout)
-        instrument("arcore-capability-diagnostic", PACKAGE + ".ArCoreDepthCapabilityDeviceTest", 1)
-        permission_class = PACKAGE + ".session.PermissionObservationDeviceTest"
+        instrument("arcore-capability-diagnostic", NAMESPACE + ".ArCoreDepthCapabilityDeviceTest", 1)
+        permission_class = NAMESPACE + ".session.PermissionObservationDeviceTest"
         for label, fine, coarse, notifications in [
             ("permission-granted", True, True, True),
             ("permission-coarse-only", False, True, False),
@@ -159,7 +168,7 @@ def main():
         ]:
             for permission, granted in [("ACCESS_FINE_LOCATION", fine), ("ACCESS_COARSE_LOCATION", coarse),
                                         ("POST_NOTIFICATIONS", notifications)]:
-                adb("shell", "pm", "grant" if granted else "revoke", PACKAGE, "android.permission." + permission)
+                adb("shell", "pm", "grant" if granted else "revoke", package, "android.permission." + permission)
             instrument(label, permission_class, 1, allowPermissionObservation=True,
                        expectedFine=fine, expectedCoarse=coarse, expectedNotifications=notifications)
 

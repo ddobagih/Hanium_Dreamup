@@ -51,7 +51,8 @@ internal class ArFrameRenderController<L : Any, Q>(
             val acquisitionStartedMs = clock.elapsedRealtimeMs()
             val trackingAtAcquisition = frame.camera.trackingState == TrackingState.TRACKING
             val captured = if (source.isPreflight(lease.purpose)) null else {
-                recognition.acquireFrameRecognitionCapture(lease.provider, frame, includeFull, trackingAtAcquisition) { image ->
+                recognition.acquireFrameRecognitionCapture(lease.provider, frame, includeFull, trackingAtAcquisition,
+                    rawPairFrameTimestampNs = if (source.isRuntime(lease.purpose)) originalFrameTimestampNs else null) { image ->
                     recognition.copyFrameRecognitionInput(image, frame, elapsedMs, frameGeneration, epoch,
                         lease.generation, trackingAtAcquisition)
                 }

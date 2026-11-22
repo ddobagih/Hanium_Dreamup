@@ -741,18 +741,24 @@ internal class RouteGuidanceController(
         val compassRevision = compassInput.revision
         val requestGeneration = scope.requestGeneration
         val lifecycleGeneration = scope.feedbackGeneration
-        if (!isRouteSpeechCurrent(expectedWalkEpoch, requestGeneration, lifecycleGeneration)) return
+        if (!isRouteSpeechCurrent(expectedWalkEpoch, requestGeneration, lifecycleGeneration)) {
+            return
+        }
         // Bind the utterance to this collection, not merely whichever new collection is current
         // when a delayed native START or DONE arrives.
-        val positioningOwnerCurrent = capturePositioningSpeechOwner() ?: return
-        if (!positioningOwnerCurrent()) return
+        val positioningOwnerCurrent = capturePositioningSpeechOwner()
+        if (positioningOwnerCurrent == null || !positioningOwnerCurrent()) {
+            return
+        }
         if (recheckNotices.active || speech.busy() ||
             !speech.canSpeakNavigation(elapsedRealtimeMs())
         ) {
             scheduleNavigationSpeechRetry()
             return
         }
-        if (!routeNavigator.reserveInstruction(update)) return
+        if (!routeNavigator.reserveInstruction(update)) {
+            return
+        }
         // S08-34: generation and playback-start checks of one cue share its id in the field log.
         if (diagnostics.recording) diagnostics.record(
             "route_guidance_generated", routeGuidanceGeneratedValues(update, elapsedRealtimeMs(), compass),

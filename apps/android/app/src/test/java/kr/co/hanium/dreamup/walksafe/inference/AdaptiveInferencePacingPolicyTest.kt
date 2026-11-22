@@ -8,6 +8,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AdaptiveInferencePacingPolicyTest {
+    @Test fun visualRetryUsesTheNextCaptureWithoutMovingTheMeasuredNativeFloor() {
+        val policy = AdaptiveInferencePacingPolicy().apply { configureMinimumInterval(400L) }
+        val ran = checkNotNull(policy.tryStart(1_000L))
+        assertTrue(policy.complete(ran, 1_040L))
+        assertNull(policy.tryStart(1_399L))
+        val denied = checkNotNull(policy.tryStart(1_400L))
+        policy.permitVisualAdmissionRetry(ran) // stale completions cannot affect the new ticket
+        assertEquals(1_800L, policy.snapshot().nextEligibleAtElapsedRealtimeMs)
+        policy.permitVisualAdmissionRetry(denied)
+        assertFalse(policy.isDue(1_401L)) // the rejected worker has not relinquished its ticket yet
+        assertTrue(policy.cancel(denied))
+        assertFalse(policy.isDue(1_400L))
+        assertTrue(policy.isDue(1_401L))
+        assertEquals(400L, policy.snapshot().targetIntervalMs)
+        assertEquals(1L, policy.snapshot().completedSamples)
+        val retried = checkNotNull(policy.tryStart(1_401L))
+        assertTrue(policy.complete(retried, 1_441L))
+        assertFalse(policy.isDue(1_800L))
+        assertTrue(policy.isDue(1_801L))
+    }
+
+    @Test fun visualRetryCannotShortenThermalOrLoadBackoff() {
+        for (thermal in listOf(true, false)) {
+            val policy = AdaptiveInferencePacingPolicy()
+            val first = checkNotNull(policy.tryStart(1_000L))
+            assertTrue(policy.complete(first, 1_040L, thermalThrottled = thermal,
+                loadObservation = if (thermal) null else InferenceLoadObservation(1_040L,
+                    uiDispatchDelayMs = 60L, uiDispatchBudgetMs = 20L)))
+            val at = policy.snapshot().nextEligibleAtElapsedRealtimeMs
+            val denied = checkNotNull(policy.tryStart(at))
+            val before = policy.snapshot().nextEligibleAtElapsedRealtimeMs
+            policy.permitVisualAdmissionRetry(denied)
+            assertTrue(policy.cancel(denied))
+            assertEquals(before, policy.snapshot().nextEligibleAtElapsedRealtimeMs)
+        }
+    }
+
     @Test fun auxiliaryAdmissionWaitsForFourFreshPrimaryCompletionsAfterOverload() {
         val policy = AdaptiveInferencePacingPolicy().apply { configureMinimumInterval(400) }
         completeNext(policy, 801)

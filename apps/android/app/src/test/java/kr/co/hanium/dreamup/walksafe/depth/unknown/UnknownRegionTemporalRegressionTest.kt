@@ -152,10 +152,10 @@ class UnknownRegionTemporalRegressionTest {
         assertEquals(0, warningCount(returned))
     }
 
-    @Test fun supportedRegionBeyondThreeMetersCannotBecomeCurrentDisplayOrWarning() {
+    @Test fun supportedRegionBeyondFiveMetersCannotBecomeCurrentDisplayOrWarning() {
         val pipeline = UnknownObjectDepthPipeline({ now })
         for (i in 0..4) {
-            val far = frame(pipeline, i * 250L, depthMm = 3001)
+            val far = frame(pipeline, i * 250L, depthMm = 5001)
             assertTrue(far.proximityObjects.isEmpty())
             assertFalse(far.observations.single().walkingSelection!!.show)
             assertFalse(far.observations.single().walkingSelection!!.warningCandidate)

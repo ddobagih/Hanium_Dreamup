@@ -29,6 +29,7 @@ internal class ArFrameRecognitionCapture(
         frame: Frame,
         includeFullDepthWhenRawAvailable: Boolean,
         trackingAtAcquisition: Boolean = frame.camera.trackingState == TrackingState.TRACKING,
+        rawPairFrameTimestampNs: Long? = null,
         copyInput: (android.media.Image) -> T?,
     ): FrameRecognitionCapture<T> {
         val tracking = trackingAtAcquisition
@@ -52,6 +53,7 @@ internal class ArFrameRecognitionCapture(
             frame,
             cameraImageTimestampEvidence = packet?.timestampEvidence?.takeIf { input != null },
             includeFullDepthWhenRawAvailable = includeFullDepthWhenRawAvailable,
+            rawPairFrameTimestampNs = rawPairFrameTimestampNs,
         )
         return FrameRecognitionCapture(input, snapshot, packet?.timestampEvidence?.takeIf { input != null })
     }

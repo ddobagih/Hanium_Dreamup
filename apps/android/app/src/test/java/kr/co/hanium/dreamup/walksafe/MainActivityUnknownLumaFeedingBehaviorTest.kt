@@ -94,12 +94,14 @@ class MainActivityUnknownLumaFeedingBehaviorTest {
         }
         assertEquals(1, tasks.size)
         assertEquals((0..7).toList(), discarded)
-        tasks.single().invoke()
+        while (tasks.isNotEmpty()) {
+            assertEquals(1, tasks.size)
+            tasks.removeAt(0).invoke()
+        }
         assertEquals((8..39).toList(), delivered)
         assertEquals(0, queue.pendingCount)
         assertTrue(queue.enqueue(40, tasks::add, delivered::add, discarded::add))
-        assertEquals(2, tasks.size)
-        tasks.last().invoke()
+        tasks.single().invoke()
         assertEquals(40, delivered.last())
     }
 
@@ -131,7 +133,10 @@ class MainActivityUnknownLumaFeedingBehaviorTest {
             }, { fail("No pressure in this nine-packet input") }))
         }
         assertEquals(1, tasks.size)
-        tasks.single().invoke()
+        while (tasks.isNotEmpty()) {
+            assertEquals(1, tasks.size)
+            tasks.removeAt(0).invoke()
+        }
         assertEquals((0L..200L step 25L).map { scene.token(it).frameId }, offered)
         assertEquals(listOf(0L, 200L), captures)
         assertTrue(scene.flow.seeds > 0)
@@ -284,7 +289,7 @@ class MainActivityUnknownLumaFeedingBehaviorTest {
         val submit = block("private fun submitUnknownObjectFrame")
         assertTrue(ReportStaticSourceInspector.appearsInOrder(submit,
             "serviceState.inflight || serviceState.pending || serviceState.copying", "context.pacing.tryStart(",
-            "FrozenUnknownDepthCapture.freeze(", "reserveCapture(", "input.cameraFrame.toArgb()", "service.submitArgb("))
+            "FrozenUnknownDepthCapture.freeze(", "reserveCapture(", "input.cameraFrame.toArgb()", "service.submitOwnedArgb(", "claim.admissionFence"))
         val invalidation = block("internal fun invalidateUnknownObjectObservations")
         assertTrue(ReportStaticSourceInspector.appearsInOrder(invalidation,
             "context.frameQueue.invalidate", "context.activeAttempt?.retireCaptureLease()",

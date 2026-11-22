@@ -24,6 +24,7 @@ class YoloEndToEndOutputParser(
     private val allowClass: (String) -> Boolean = { true },
     private val thresholdForClassId: ((Int) -> Float)? = null,
     private val pixelCoordinates: Boolean = false,
+    private val requireOrderedXyxy: Boolean = false,
 ) {
     fun parse(flatOutput: FloatArray, rows: Int = DEFAULT_ROWS, columns: Int = DEFAULT_COLUMNS): List<DetectionCandidate> {
         require(inputSize > 0) { "inputSize must be positive" }
@@ -87,6 +88,8 @@ class YoloEndToEndOutputParser(
 
     private fun parseBbox(x1: Float, y1: Float, x2: Float, y2: Float): RectNorm? {
         if (!listOf(x1, y1, x2, y2).all(Float::isFinite)) return null
+        // Donor YOLO26 end-to-end rows require ordered, non-degenerate edges.
+        if (requireOrderedXyxy && (x2 <= x1 || y2 <= y1)) return null
         val looksNormalized = listOf(x1, y1, x2, y2).all { it in NORMALIZED_MIN_TOLERANCE..NORMALIZED_MAX_TOLERANCE }
         val scale = if (!pixelCoordinates && looksNormalized) 1f else inputSize.toFloat()
         val left = min(x1, x2) / scale

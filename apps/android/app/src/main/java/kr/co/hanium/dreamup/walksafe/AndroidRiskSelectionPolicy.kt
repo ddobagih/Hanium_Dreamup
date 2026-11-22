@@ -75,7 +75,8 @@ object AndroidRiskSelectionPolicy {
                     MessageLevel.WARNING -> "멈출 준비를 하고 주변을 확인하세요."
                     else -> "속도를 늦추고 주변을 확인하세요."
                 }
-                "${subject}가 불확실합니다. $action"
+                val uncertainty = "${subject}가 불확실합니다."
+                if (level == MessageLevel.STOP) "$action $uncertainty" else "$uncertainty $action"
             }
             else -> null
         }

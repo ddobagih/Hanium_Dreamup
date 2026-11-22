@@ -106,6 +106,85 @@ class FramePipelineControllerTest {
         assertFalse(f.trace.contains("dispatch"))
     }
 
+    @Test fun guidanceShowsFreshNamedResultWithoutTrackedGeometryOrTactileReceipt() {
+        val f = Fixture(); f.recognitionGeneration = 1L; f.frame.tracking = true
+        f.publishNamedDetection(); f.rejectTactile = true; f.draw()
+        assertTrue(f.trace.contains("consume"))
+        assertFalse(f.trace.contains("dispatch"))
+        f.frame.rejectTimestamp = true; f.drainUi()
+        val display = f.recognitionDisplay ?: throw AssertionError("Guidance never published the fresh named result")
+        assertEquals(1, display.count)
+        assertEquals(1, display.visibleItems(100_000L).size)
+        assertEquals(listOf(RecognitionStageReason.DISPLAY_UI_DELIVERED), f.displayCounters)
+        val item = display.items.single()
+        assertEquals(99_900L, item.capturedAtMs)
+        assertTrue(item.label(100_000L).contains("거리 미확인"))
+        assertNull(item.distanceM)
+        val box = requireNotNull(item.rect)
+        assertEquals(.2f, box.x, .001f)
+        assertEquals(.8f, box.width, .001f)
+        assertTrue(display.visibleItems(101_101L).isEmpty())
+    }
+
+    @Test fun guidanceDistinguishesWaitingFromAnAdmittedEmptyInference() {
+        val waiting = Fixture().apply { recognitionGeneration = 1L; frame.tracking = true; rejectTactile = true }
+        waiting.draw(); waiting.drainUi()
+        assertNull(requireNotNull(waiting.recognitionDisplay).count)
+        assertTrue(requireNotNull(waiting.recognitionDisplay).items.isEmpty())
+        assertFalse(waiting.trace.contains("dispatch"))
+        val completed = Fixture().apply { recognitionGeneration = 1L; frame.tracking = true; rejectTactile = true }
+        completed.publishNamedDetection(empty = true); completed.draw(); completed.drainUi()
+        assertEquals(0, requireNotNull(completed.recognitionDisplay).count)
+        assertTrue(requireNotNull(completed.recognitionDisplay).items.isEmpty())
+        assertFalse(completed.trace.contains("dispatch"))
+    }
+
+    @Test fun guidanceShowsNamedResultWhenTactileAcceptsButTrackerHasNoGeometry() {
+        val f = Fixture(); f.recognitionGeneration = 1L; f.frame.tracking = true
+        f.publishNamedDetection(); f.draw(); f.drainUi()
+        assertTrue(f.trace.contains("dispatch"))
+        val display = requireNotNull(f.recognitionDisplay)
+        assertEquals(1, display.count)
+        assertNotNull(display.items.single().rect)
+        assertNull(display.items.single().distanceM)
+    }
+
+    @Test fun missingSnapshotDeliversWaitingFrameWithoutClaimingEmptyDetection() {
+        val f = Fixture(); f.recognitionGeneration = 1L; f.frame.tracking = true
+        f.draw(); f.drainUi()
+        assertNull(requireNotNull(f.recognitionDisplay).count)
+        assertEquals(listOf(RecognitionStageReason.DISPLAY_SNAPSHOT_MISSING,
+            RecognitionStageReason.DISPLAY_UI_DELIVERED), f.displayCounters)
+    }
+
+    @Test fun guidanceDoesNotPresentStaleFutureOrForeignGeometryDetections() {
+        for ((at, geometry) in listOf(98_799L to 0L, 100_001L to 0L, 99_900L to 1L)) {
+            val f = Fixture(); f.recognitionGeneration = 1L; f.frame.tracking = true
+            f.publishNamedDetection(at, geometry); f.draw(); f.drainUi()
+            val display = requireNotNull(f.recognitionDisplay)
+            assertNull(display.count)
+            assertTrue(display.items.isEmpty())
+            assertEquals(listOf(if (geometry == 0L) RecognitionStageReason.DISPLAY_SNAPSHOT_STALE
+                else RecognitionStageReason.DISPLAY_SNAPSHOT_BINDING, RecognitionStageReason.DISPLAY_UI_DELIVERED), f.displayCounters)
+        }
+    }
+
+    @Test fun guidanceShowsAnInformationalLabelWithoutDrawingAnInvalidBox() {
+        val f = Fixture(); f.recognitionGeneration = 1L; f.frame.tracking = true
+        f.publishNamedDetection(box = RectNorm(1f, .1f, .2f, .5f)); f.draw(); f.drainUi()
+        val display = requireNotNull(f.recognitionDisplay)
+        assertEquals(1, display.count)
+        assertNull(display.items.single().rect)
+        assertNull(display.items.single().distanceM)
+    }
+
+    @Test fun guidancePublishesNothingAfterFrameOwnerRetires() {
+        val f = Fixture(); f.recognitionGeneration = 1L; f.frame.tracking = true
+        f.publishNamedDetection(); f.draw(); f.current = false; f.drainUi()
+        assertNull(f.recognitionDisplay)
+        assertEquals(listOf(RecognitionStageReason.DISPLAY_UI_REJECTED), f.displayCounters)
+    }
+
     @Test fun metricPublicationKeepsMetadataTelemetryReportAndFeedbackOrder() {
         val f = Fixture(); f.draw()
         val steps = listOf("metadata", "upload", "gate", "location", "heartbeat", "telemetry", "report", "remember", "dispatch", "dot")
@@ -166,6 +245,11 @@ class FramePipelineControllerTest {
         val epoch = WalkRuntimeEpoch("walk", 7L); val lease = Any(); val receipt = Any(); val lock = Any()
         var current = true; var metric = true; var visual = true; var startup = true; var epochPresent = true
         var cameraVisible = false; var reportAllowed = true; var onMetric: () -> Unit = {}; var onSource: () -> Unit = {}; var onReport: () -> Unit = {}
+        val displayCounters = mutableListOf<RecognitionStageReason>()
+        val displaySink = RecognitionStageDiagnostics { _, reason -> displayCounters += reason }
+        var recognitionGeneration: Long? = null
+        var recognitionDisplay: kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame? = null
+        var rejectTactile = false
         var gateTextReads = 0; var lastVisualTimestamp: Long? = null
         var unknownNative: Frame? = null; var primaryNative: Frame? = null
         var unknownInput: FrameRecognitionInput? = null; var primaryInput: FrameRecognitionInput? = null
@@ -249,7 +333,7 @@ class FramePipelineControllerTest {
             override fun feedbackLifecycleGeneration() = 1
             override fun consume(source: Any, frame: TactileSnapshotFrameResult, admissionIsCurrent: () -> Boolean,
                 accepted: (TactileSnapshotFrameResult, Any) -> Unit): Boolean {
-                trace += "consume"; if (!admissionIsCurrent()) return false
+                trace += "consume"; if (!admissionIsCurrent() || rejectTactile) return false
                 result = frame; accepted(frame, receipt); return true
             }
             override fun publishReference(frame: TactileSnapshotFrameResult, owner: TactileDotReferenceDeliveryOwner, receipt: Any) = current
@@ -299,6 +383,7 @@ class FramePipelineControllerTest {
             override fun visualDepthAllowsWork(lease: Any, frameTimestampNs: Long, tracking: Boolean) = runtime.visualOutputAllowsWork(lease, frameTimestampNs, tracking)
         }, object : FramePresentationContext {
             override val cameraVisible get() = this@Fixture.cameraVisible
+            override val recognitionDisplayGeneration get() = recognitionGeneration
             override val surfaceWidth = 2; override val surfaceHeight = 2
             override val statusOwner get() = this@Fixture.statusOwner
             override fun captureStatusContext() = FrameStatusUiContext("user", 1L, TrackingState.PAUSED, cameraVisible, 2, 2, 0L)
@@ -316,16 +401,20 @@ class FramePipelineControllerTest {
             override fun clearOverlay() { trace += "clearOverlay" }
             override fun updateMapped(boxes: List<FrameMappedDebugBox>, sourceFrameId: Long, sourceCapturedAt: Long) { trace += "boxes" }
             override fun onUi(action: () -> Unit) { ui += action }
+            override fun postRecognition(action: () -> Unit) { ui += action }
             override fun postOverlay(delayMs: Long, action: () -> Unit) { ui += action }
             override fun postCameraStatus(delayMs: Long, action: () -> Unit) { ui += action }
             override fun postStatus(delayMs: Long, action: () -> Unit) { ui += action }
             override fun updateDebugUploadButton() {}
+            override fun updateRecognition(frame: kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame, context: FrameStatusUiContext) {
+                recognitionDisplay = frame
+            }
         }, object : FramePresentationDiagnostics {
             override fun depthSupported() = true
             override fun noDetectionStatus(snapshot: DepthFrameSnapshot) = "none"
             override fun statusParts(gateText: String) = FrameStatusDiagnosticParts(gateText, "motion", "pacing", "visual", "detector", "unknown", "upload", "history")
             override fun gapParts() = FrameGapDiagnosticParts("visual", "unknown")
-        }, clock::elapsedRealtimeMs, 100L, 100L, 1_200L, 1_200L)
+        }, clock::elapsedRealtimeMs, 100L, 100L, 1_200L, 1_200L, displaySink)
         val render = ArFrameRenderController(lock, object : ArFrameRenderSource<Any, Boolean> {
             override fun foreground() = true
             override fun frameGeneration() = 4
@@ -368,8 +457,21 @@ class FramePipelineControllerTest {
             override fun motionContext(capturedElapsedMs: Long): MotionContext { error("No tracked source") }
             override fun navigationActive() = false
             override fun tmapOnRoute() = false
-        }, tactile, risk, recording, { presentation }, publication, { "none" }, clock)
+        }, tactile, risk, recording, { presentation }, publication, { "none" }, clock, displaySink)
         fun draw() = pipeline.draw()
+        fun publishNamedDetection(capturedAt: Long = 99_900L, geometryVersion: Long = 0L,
+            box: RectNorm = RectNorm(.1f, .1f, .4f, .5f), empty: Boolean = false,
+        ) {
+            val frameId = 900_000_000L
+            val evidence = DetectionFrameEvidence(frameId, 900L, DepthFrameSnapshot(frameId, null, null, null), null,
+                TactileProjectionContext(frameId, null, null, null, null, null, null, null, capturedAt),
+                MotionContext(), false, false, geometryVersion = geometryVersion)
+            check(synthesis.publishSourceSnapshot(DetectionSnapshot.empty().copy(
+                detections = if (empty) emptyList() else listOf(DetectionCandidate("person", .9f, box)),
+                identity = AndroidDetectionSnapshotFrameIdentity(frameId, 900L),
+                capturedAtMs = 6900L, completedAtMs = 6950L, imageWidth = 2, imageHeight = 2,
+                frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAt), null, null))
+        }
         fun drainUi() { var count = 0; while (ui.isNotEmpty()) { check(count++ < 10); ui.removeFirst().invoke() } }
     }
 

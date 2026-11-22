@@ -156,14 +156,29 @@ class NetworkPreferenceControllerTest {
     }
 
     @Test
-    fun debugAdmissionBypassesOnlyExactSearchAndRouteReasonsAndNeverOffline() {
+    fun optedInNavigationUsesOnlyTheActiveTransportAndOtherCallsKeepTheirConsentGate() {
+        val navigation = Harness()
+        for (transport in ActiveNetworkTransport.entries) {
+            navigation.transport = transport
+            navigation.events.clear()
+            val expected = transport != ActiveNetworkTransport.OFFLINE
+            assertEquals(transport.name, expected, navigation.controller.isNavigationNetworkAvailable())
+            NavigationNetworkRequest.entries.forEach { request ->
+                assertEquals(request.name, expected, navigation.controller.isNavigationRequestAllowed(request))
+            }
+            assertFalse(navigation.events.contains("policy"))
+            assertFalse(navigation.events.contains("debug-bypass"))
+        }
+        navigation.probeReady = false
+        assertFalse(navigation.controller.isNavigationNetworkAvailable())
+        assertFalse(navigation.controller.isNavigationRequestAllowed(NavigationNetworkRequest.DESTINATION_SEARCH))
+        assertEquals("network=blocked reason=destination_search transport=offline preference=not_required", navigation.statuses.last())
+        assertEquals("인터넷 연결을 확인한 뒤 다시 시도하세요.", navigation.speeches.last())
         for (reason in listOf("destination_search", "walking_route", "server_speech", "raw_collection", "Destination_search", "walking_route ")) {
             val harness = Harness()
-            harness.debugBypass = true
             harness.transport = ActiveNetworkTransport.CELLULAR
-            val allowed = reason == "destination_search" || reason == "walking_route"
-            assertEquals(reason, allowed, harness.controller.isGatewayNetworkAllowed(reason, announce = false))
-            assertEquals(if (allowed) 0 else 1, harness.statuses.size)
+            assertFalse(reason, harness.controller.isGatewayNetworkAllowed(reason, announce = false))
+            assertEquals(1, harness.statuses.size)
         }
         for (reason in listOf("destination_search", "walking_route")) {
             val harness = Harness()

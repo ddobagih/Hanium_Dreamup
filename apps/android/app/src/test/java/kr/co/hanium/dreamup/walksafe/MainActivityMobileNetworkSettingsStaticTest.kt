@@ -81,7 +81,7 @@ class MainActivityMobileNetworkSettingsStaticTest {
 
         assertTrue(withdrawal.contains("MobileNetworkPreference.WIFI_ONLY"))
         assertTrue(withdrawal.contains("network.isCellularIfReady()"))
-        assertTrue(withdrawal.contains("network.cancelGatewayCalls()"))
+        assertFalse(withdrawal.contains("cancelGatewayCalls"))
         assertTrue(withdrawal.contains("reports.cancelAllCallsForMobileWithdrawal()"))
         assertTrue(withdrawal.contains("network.refreshFeaturePolicy()"))
         val composition = MainActivityRefactorSource.composition(source, "integratedConsentController")
@@ -92,7 +92,7 @@ class MainActivityMobileNetworkSettingsStaticTest {
         assertTrue(participants.contains("reports = object : IntegratedConsentController.Reports"))
         assertTrue(participants.contains("network = object : IntegratedConsentController.Network"))
         assertTrue(participants.contains("override fun isCellularIfReady() = ::networkStateProbe.isInitialized && networkStateProbe.currentTransport() == ActiveNetworkTransport.CELLULAR"))
-        assertTrue(participants.contains("override fun cancelGatewayCalls() = cancelGatewayNetworkCalls()"))
+        assertFalse(participants.contains("override fun cancelGatewayCalls()"))
         val cancellation = ReportStaticSourceInspector.functionBlock(participants, "override fun cancelAllCallsForMobileWithdrawal")
         assertTrue(cancellation.contains("reportConsent().cancelActiveCalls()"))
         assertTrue(participants.contains("override fun refreshFeaturePolicy() = refreshGatewayFeatureNetworkPolicy()"))
@@ -126,7 +126,7 @@ class MainActivityMobileNetworkSettingsStaticTest {
 
     @Test
     fun networkChangesCancelServerWorkAndPreserveLocalSpeechEntry() {
-        val changed = delegatedOwner("refreshGatewayFeatureNetworkPolicy", "networkPreferenceController", "session/consent/NetworkPreferenceController.kt", "refreshGatewayFeatureNetworkPolicy", "{ networkPreferenceController.refreshGatewayFeatureNetworkPolicy() refreshGuidanceDiagnosticAuthority() }")
+        val changed = delegatedOwner("refreshGatewayFeatureNetworkPolicy", "networkPreferenceController", "session/consent/NetworkPreferenceController.kt", "refreshGatewayFeatureNetworkPolicy", "{ mapVoicePanel?.enforceNetworkPolicy() networkPreferenceController.refreshGatewayFeatureNetworkPolicy() refreshGuidanceDiagnosticAuthority() }")
         assertTrue(changed.contains("ports.markVoiceNetworkPolicyChanged()"))
         assertTrue(changed.contains("ports.userReportNetworkPolicyChanged()"))
         assertTrue(changed.contains("ports.cancelVoiceForNetworkPolicyIfNeeded()"))
@@ -152,6 +152,19 @@ class MainActivityMobileNetworkSettingsStaticTest {
             "private fun speakGatewayInteractionOrLocalFallback",
         )
         assertTrue(fallback.contains("output.speakInteraction(message)"))
+    }
+
+    @Test
+    fun onlyOrdinaryNavigationBindingsSelectTheNavigationPolicy() {
+        assertTrue(source.contains("isNavigationRequestAllowed(NavigationNetworkRequest.DESTINATION_SEARCH)"))
+        assertTrue(source.contains("\"walking_route\" -> networkPreferenceController.isNavigationRequestAllowed(NavigationNetworkRequest.WALKING_ROUTE)"))
+        val map = MainActivityRefactorSource.function(source, "private fun openMapVoicePanel")
+        assertTrue(map.contains("mapVoiceOwnerCurrent() ?: return"))
+        assertTrue(map.contains("isNavigationNetworkAvailable()"))
+        assertTrue(source.contains("override fun sessionOrNull() = gatewaySessionOrNull(\"destination_search\")"))
+        assertTrue(source.contains("override fun sessionOrNull(reason: String) = gatewaySessionOrNull(reason)"))
+        assertTrue(source.contains("override fun cancelGatewayNetworkCalls() = this@MainActivity.cancelGatewayNetworkCalls()"))
+        assertTrue(presenterSource.contains("목적지 검색·경로·지도는 휴대폰에서 허용한 이동통신망을 이 설정과 관계없이 사용합니다."))
     }
 
     @Test

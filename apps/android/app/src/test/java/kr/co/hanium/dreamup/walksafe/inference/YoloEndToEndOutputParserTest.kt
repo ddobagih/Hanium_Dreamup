@@ -6,6 +6,22 @@ import org.junit.Test
 import java.io.File
 
 class YoloEndToEndOutputParserTest {
+    @Test fun donorPrimaryRejectsInvertedRowsButKeepsOrderedRows() {
+        val config = TwoModelRuntimeConfig.parse(File("src/main/assets/model-config/two_model_runtime.json").readText())
+        val model = requireNotNull(config.unifiedWalksafe)
+        fun parser(strict: Boolean) = YoloEndToEndOutputParser(model.inputSize, model::classNameForId,
+            model::thresholdForClass, thresholdForClassId = model::thresholdForClassId,
+            pixelCoordinates = true, requireOrderedXyxy = strict)
+        val output = FloatArray(300 * 6)
+        row(output, 0, 200f, 10f, 10f, 300f, .95f, 16f)
+        row(output, 1, 10f, 300f, 200f, 10f, .94f, 16f)
+        row(output, 2, 10f, 10f, 200f, 300f, .16f, 16f)
+        row(output, 3, 10f, 10f, 200f, 300f, .20f, 9f)
+        assertEquals(listOf("bollard"), parser(true).parse(output).map { it.className })
+        assertEquals(3, parser(false).parse(output).size)
+        assertTrue(parser(true).parse(FloatArray(300 * 6)).isEmpty())
+    }
+
     @Test
     fun parserUsesAssetConfidenceBoundariesForLegacyCustomCandidates() {
         val config = TwoModelRuntimeConfig.parse(File("src/main/assets/model-config/two_model_runtime.json").readText())

@@ -11,6 +11,7 @@ import kr.co.hanium.dreamup.walksafe.inference.InferencePacingTicket
 import kr.co.hanium.dreamup.walksafe.inference.NativeDetectorFlight
 import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.*
 
 /** Immutable request facts, produced at the original AR/CameraX admission stage. No live Frame/Image. */
 internal data class PrimaryInvocationRequest(
@@ -107,10 +108,17 @@ internal class PrimaryDetectorInvocationWorker(
         ) {
             invocation.detectorStartedAtElapsedRealtimeMs = elapsedRealtimeMs()
             invocation.result = try {
-                val ownedFrame = copyOwnedFrame() ?: return@admit
-                val flight = detectorOwner.beginNativeFlight(request.epoch, request.frameGeneration) ?: return@admit
+                val ownedFrame = copyOwnedFrame() ?: run {
+                    detectorOwner.recognitionDiagnostics.note(request.frameGeneration.toLong(), RecognitionStageReason.PRIMARY_COPY)
+                    return@admit
+                }
+                val flight = detectorOwner.beginNativeFlight(request.epoch, request.frameGeneration) ?: run {
+                    detectorOwner.recognitionDiagnostics.note(request.frameGeneration.toLong(), RecognitionStageReason.PRIMARY_NATIVE_FLIGHT)
+                    return@admit
+                }
                 try {
                     invocation.detectorInvoked = true
+                    detectorOwner.recognitionDiagnostics.note(request.frameGeneration.toLong(), RecognitionStageReason.PRIMARY_INVOKED)
                     invocation.detectorStartedAtElapsedRealtimeMs = elapsedRealtimeMs()
                     val result = if (onPartial == null) {
                         detectorOwner.detectOriented(ownedFrame, request.timestampMs, request.quarterTurns)
@@ -122,6 +130,7 @@ internal class PrimaryDetectorInvocationWorker(
                         }
                     }
                     result.also {
+                        detectorOwner.recognitionDiagnostics.note(request.frameGeneration.toLong(), RecognitionStageReason.PRIMARY_NATIVE_RETURNED)
                         val returnedAt = elapsedRealtimeMs()
                         latestNativeTiming = PrimaryNativeTimingSnapshot(
                             request.pacingTicket, request.epoch, request.frameGeneration,
@@ -138,6 +147,7 @@ internal class PrimaryDetectorInvocationWorker(
                     detectorOwner.completeNativeFlight(flight)
                 }
             } catch (failure: RuntimeException) {
+                detectorOwner.recognitionDiagnostics.note(request.frameGeneration.toLong(), RecognitionStageReason.PRIMARY_NATIVE_FAILURE)
                 onRuntimeFailure(failure)
                 AndroidDetectionResult.failed()
             } finally {
@@ -161,11 +171,15 @@ internal class PrimaryDetectorFrameSchedulingOwner(
 
     fun admit(frameId: () -> Long, frameGeneration: Int, arGeneration: Long, nowMs: Long,
         currentFrame: () -> Boolean, consumeCaptureRequest: () -> Boolean): PrimaryCaptureAdmission? = synchronized(stateLock) {
-        if (!currentFrame()) return@synchronized null
-        if (!detectorOwner.projection().available) return@synchronized null
-        if (frameId() <= 0L) return@synchronized null
+        fun rejected(reason: RecognitionStageReason): PrimaryCaptureAdmission? {
+            detectorOwner.recognitionDiagnostics.note(frameGeneration.toLong(), reason)
+            return null
+        }
+        if (!currentFrame()) return@synchronized rejected(RecognitionStageReason.GENERATION_RETIRED)
+        if (!detectorOwner.projection().available) return@synchronized rejected(RecognitionStageReason.PRIMARY_UNAVAILABLE)
+        if (frameId() <= 0L) return@synchronized rejected(RecognitionStageReason.PRIMARY_FRAME)
         if (lastCaptureGeneration == frameGeneration && lastCaptureArGeneration == arGeneration &&
-            frameId() <= lastCaptureFrameId) return@synchronized null
+            frameId() <= lastCaptureFrameId) return@synchronized rejected(RecognitionStageReason.PRIMARY_DUPLICATE)
         val ticket = detectorOwner.tryStartWork(nowMs) ?: return@synchronized null
         PrimaryCaptureAdmission(ticket, consumeCaptureRequest())
     }

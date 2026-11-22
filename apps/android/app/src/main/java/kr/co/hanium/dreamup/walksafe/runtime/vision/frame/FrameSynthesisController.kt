@@ -1,5 +1,9 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.frame
 
+import kr.co.hanium.dreamup.walksafe.runtime.vision.CausalVisionTrace
+import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionCause
+import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionResetOrigin
+
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionFrameEvidence
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 import kr.co.hanium.dreamup.walksafe.depth.ObjectTracker
@@ -26,7 +30,9 @@ internal class FrameSynthesisController(
     private val visualFrameTracker: InterFrameDetectionTracker = InterFrameDetectionTracker(
         VisualTrackingConfig(backend = VisualTrackingBackend.OPENCV_PYRAMIDAL_LK,
             maxFeaturesPerObject = 40, allowSimilarityTransform = true)),
+    private val causal: CausalVisionTrace? = null,
 ) {
+    init { visualFrameTracker.causal = causal }
     private var objectDepthPipeline = ObjectDepthRuntimePipeline(rawDepthMotionOnly = true)
     private var visualGeometryVersion = 0L
     private val visualTrackingBudget = AdaptiveVisualTrackingBudget()
@@ -71,9 +77,19 @@ internal class FrameSynthesisController(
     fun reservePendingSourceFrame(key: VisualFrameKey) = visualFrameTracker.reservePendingSourceFrame(key)
     fun releasePendingSourceFrame(lease: InterFrameDetectionTracker.PendingSourceLease) = visualFrameTracker.releasePendingSourceFrame(lease)
     fun publishSourceSnapshot(snapshot: DetectionSnapshot, sourceKey: VisualFrameKey?,
-        sourceLease: InterFrameDetectionTracker.PendingSourceLease?): Boolean {
-        if (!snapshot.partial && sourceKey != null && (sourceLease == null || sourceLease.sourceKey != sourceKey ||
-                !visualFrameTracker.publishPendingSourceFrame(sourceLease))) return false
+        sourceLease: InterFrameDetectionTracker.PendingSourceLease?, diagnosticAttempt: Long = 0): Boolean {
+        if (!snapshot.partial && sourceKey != null) {
+            if (sourceLease == null) {
+                if (diagnosticAttempt != 0L) causal?.record(VisionCause.LEASE_MISSING, a = diagnosticAttempt)
+                return false
+            }
+            if (sourceLease.sourceKey != sourceKey) {
+                if (diagnosticAttempt != 0L) causal?.record(VisionCause.LEASE_WRONG_KEY, sourceLease.diagnosticId,
+                    a = diagnosticAttempt)
+                return false
+            }
+            if (!visualFrameTracker.publishPendingSourceFrame(sourceLease, diagnosticAttempt)) return false
+        }
         latestDetectionSnapshot = snapshot
         return true
     }

@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.depth.unknown
 
+import java.util.concurrent.RejectedExecutionException
 
 /** A short-lock queue. Processing, producer monitors and discard callbacks run outside it. */
 internal class UnknownLumaFrameQueue<T>(private val maximumFrames: Int) {
@@ -12,6 +13,7 @@ internal class UnknownLumaFrameQueue<T>(private val maximumFrames: Int) {
     val isAccepting: Boolean get() = synchronized(lock) { accepting }
     val pendingCount: Int get() = synchronized(lock) { pending.size }
 
+    /** [schedule] posts to the tail of the shared owner lane; it must not run inline. */
     fun enqueue(frame: T, schedule: (() -> Unit) -> Unit,
         process: (T) -> Unit, discard: (T) -> Unit): Boolean {
         var startDrain = false
@@ -23,12 +25,7 @@ internal class UnknownLumaFrameQueue<T>(private val maximumFrames: Int) {
             old
         }
         evicted?.let(discard)
-        if (startDrain) try {
-            schedule { drain(process, discard) }
-        } catch (error: RuntimeException) {
-            invalidate(discard)
-            throw error
-        }
+        if (startDrain) postDrain(schedule, process, discard)
         return true
     }
 
@@ -40,18 +37,37 @@ internal class UnknownLumaFrameQueue<T>(private val maximumFrames: Int) {
         old.forEach(discard)
     }
 
-    private fun drain(process: (T) -> Unit, discard: (T) -> Unit) {
-        while (true) {
-            val frame = synchronized(lock) {
-                if (!accepting || pending.isEmpty()) { drainScheduled = false; return }
-                pending.removeFirst()
-            }
-            try { process(frame) } catch (error: RuntimeException) {
-                discard(frame)
-                invalidate(discard)
+    private fun postDrain(schedule: (() -> Unit) -> Unit, process: (T) -> Unit, discard: (T) -> Unit,
+        continuation: Boolean = false) {
+        try {
+            schedule { drainOne(schedule, process, discard) }
+        } catch (error: RuntimeException) {
+            invalidate(discard)
+            // A shut-down lane can reject the repost after drainOne decided more work was pending.
+            // The producer handles initial submission failures, but is no longer on this stack.
+            if (continuation && error is RejectedExecutionException) {
                 synchronized(lock) { drainScheduled = false }
-                throw error
+                return
             }
+            throw error
         }
+    }
+
+    private fun drainOne(schedule: (() -> Unit) -> Unit, process: (T) -> Unit, discard: (T) -> Unit) {
+        val frame = synchronized(lock) {
+            if (!accepting || pending.isEmpty()) { drainScheduled = false; return }
+            pending.removeFirst()
+        }
+        try { process(frame) } catch (error: RuntimeException) {
+            discard(frame)
+            invalidate(discard)
+            synchronized(lock) { drainScheduled = false }
+            throw error
+        }
+        val more = synchronized(lock) {
+            (accepting && pending.isNotEmpty()).also { if (!it) drainScheduled = false }
+        }
+        // Keep this queue's one reservation across turns, but let already queued named work run.
+        if (more) postDrain(schedule, process, discard, continuation = true)
     }
 }

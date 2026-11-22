@@ -960,7 +960,7 @@ class MainActivityAccessibilityStaticTest {
         // 항목 설명은 승인된 전문에서 그대로 잘라 쓴다. 새 문구를 만들지 않는다.
         assertTrue(source.contains("consentClauseOrNull"))
         val clause = functionBlock("private fun consentClauseOrNull")
-        assertTrue(clause.contains("INTEGRATED_CONSENT_DISCLOSURE_KO"))
+        assertTrue(clause.contains("e7IntegratedConsentDisclosure"))
 
         assertTrue(onboardingSource.contains("firstRunConsentCountText = TextView(context)"))
         assertTrue(bindRegistration.contains("firstRun.publishRegistrationTargets()"))

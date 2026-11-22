@@ -70,7 +70,12 @@ internal class PrimaryDetectorExecutionOwner(
     private val sourceAgeMs: Long = 800L,
 ) {
     @Volatile private var detector: AndroidFrameDetector = NoopAndroidFrameDetector()
+    val recognitionDiagnostics = kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageExport()
     @Volatile private var frameGeneration = 0
+        set(value) {
+            recognitionDiagnostics.retireTo(value.toLong())
+            field = value
+        }
     @Volatile private var loadGeneration = 0L
     private var closing = false
     private var reloadReleasePending: AndroidFrameDetector? = null
@@ -434,21 +439,28 @@ internal class PrimaryDetectorExecutionOwner(
         detector.detectOriented(cameraFrame, timestampMs, quarterTurns, partial)
 
     fun tryStartWork(nowMs: Long): InferencePacingTicket? = synchronized(stateLock) {
-        if (rejectBlockedWork()) return@synchronized null
-        if (auxiliaryCopyInFlight()) return@synchronized null
+        if (rejectBlockedWork()) { noteRecognition(kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason.PRIMARY_BLOCKED); return@synchronized null }
+        if (auxiliaryCopyInFlight()) { noteRecognition(kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason.PRIMARY_AUXILIARY_COPY_BUSY); return@synchronized null }
         if (workInFlight.get()) {
+            noteRecognition(kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason.PRIMARY_BUSY)
             if (nowMs >= pacing.snapshot().nextEligibleAtElapsedRealtimeMs) onDueButInFlightDrop()
             return@synchronized null
         }
-        if (!pacing.isDue(nowMs)) return@synchronized null
+        if (!pacing.isDue(nowMs)) { noteRecognition(kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason.PRIMARY_PACING); return@synchronized null }
         if (!workInFlight.compareAndSet(false, true)) {
+            noteRecognition(kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason.PRIMARY_BUSY)
             onDueButInFlightDrop()
             return@synchronized null
         }
         pacing.tryStart(nowMs) ?: run {
+            noteRecognition(kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason.PRIMARY_PACING)
             workInFlight.set(false)
             null
         }
+    }
+
+    fun permitVisualAdmissionRetry(ticket: InferencePacingTicket) = synchronized(stateLock) {
+        pacing.permitVisualAdmissionRetry(ticket)
     }
 
     /** The observation callback runs at the original completion stage under the shared state lock. */
@@ -540,6 +552,10 @@ internal class PrimaryDetectorExecutionOwner(
 
     /** Callers retain the original transaction boundary, including original volatile lifecycle writes. */
     fun retireFrameGeneration(): Int = ++frameGeneration
+
+    private fun noteRecognition(reason: kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason) {
+        recognitionDiagnostics.record(frameGeneration.toLong(), reason)
+    }
 
     fun fenceForClose() = synchronized(stateLock) { closing = true; loadGeneration += 1L }
 

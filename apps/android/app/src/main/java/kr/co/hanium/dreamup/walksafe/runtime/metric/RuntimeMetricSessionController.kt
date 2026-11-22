@@ -16,6 +16,7 @@ import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightStatus
 import kr.co.hanium.dreamup.walksafe.device.WALKSAFE_LIMITED_DISTANCE_NOTICE_KO
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionState
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.*
 
 /** Owns metric qualification/history and its exact preflight authority; never native resources. */
 internal class RuntimeMetricSessionController<L, Q, S : Any>(
@@ -29,6 +30,7 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
     private val runtimePurpose: Q,
     private val staleTimeoutMs: Long,
     private val elapsedRealtimeMs: () -> Long,
+    private val diagnostics: RecognitionStageDiagnostics = RecognitionStageDiagnostics.NONE,
 ) {
     private sealed class PreflightOwner<L>(
         val kind: RuntimeMetricPreflightOwner,
@@ -536,15 +538,22 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
         expectedGeneration: Long? = null,
         observeRuntimeAr: () -> RuntimeMetricArObservation<Q> = native::observe,
     ): Boolean = synchronized(runtimeMetricStateLock) {
-        scope.onboardingComplete &&
-            scope.runtimeActive &&
-            scope.foreground &&
-            scope.cameraOutputsAllowed &&
-            scope.mountingOutputsAllowed &&
-            observeRuntimeAr().allowsMetricLease(runtimePurpose, expectedGeneration) &&
-            runtimeMetricOutputAllowed && !native.cleanupPending &&
-            scope.metricDistanceAllowed == true &&
-            scope.startupConfirmed && runtimeMetricEvidenceFreshLocked()
+        metricGate(scope.onboardingComplete, expectedGeneration, RecognitionStageReason.METRIC_ONBOARDING) &&
+            metricGate(scope.runtimeActive, expectedGeneration, RecognitionStageReason.METRIC_RUNTIME_INACTIVE) &&
+            metricGate(scope.foreground, expectedGeneration, RecognitionStageReason.METRIC_BACKGROUND) &&
+            metricGate(scope.cameraOutputsAllowed, expectedGeneration, RecognitionStageReason.METRIC_CAMERA) &&
+            metricGate(scope.mountingOutputsAllowed, expectedGeneration, RecognitionStageReason.METRIC_MOUNTING) &&
+            metricGate(observeRuntimeAr().allowsMetricLease(runtimePurpose, expectedGeneration), expectedGeneration, RecognitionStageReason.METRIC_SOURCE_LEASE) &&
+            metricGate(runtimeMetricOutputAllowed, expectedGeneration, RecognitionStageReason.METRIC_OUTPUT) &&
+            metricGate(!native.cleanupPending, expectedGeneration, RecognitionStageReason.METRIC_CLEANUP) &&
+            metricGate(scope.metricDistanceAllowed == true, expectedGeneration, RecognitionStageReason.METRIC_CAPABILITY) &&
+            metricGate(scope.startupConfirmed, expectedGeneration, RecognitionStageReason.METRIC_STARTUP) &&
+            metricGate(runtimeMetricEvidenceFreshLocked(), expectedGeneration, RecognitionStageReason.METRIC_DEPTH_GAP)
+    }
+
+    private fun metricGate(allowed: Boolean, generation: Long?, reason: RecognitionStageReason): Boolean {
+        if (!allowed) diagnostics.note(generation ?: -1L, reason)
+        return allowed
     }
 
     /** Allows only current visual observations through a short depth gap, never metric consumers. */
@@ -553,28 +562,31 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
         frameTimestampNanos: Long,
         tracking: Boolean,
     ): Boolean = synchronized(runtimeMetricStateLock) {
-        if (!tracking || frameTimestampNanos <= 0L ||
-            frameTimestampNanos != runtimeMetricLastFrameTimestampNanos || !native.observe().matchesLease(lease)
+        if (!metricGate(tracking, lease.generation, RecognitionStageReason.METRIC_TRACKING) ||
+            !metricGate(frameTimestampNanos > 0L, lease.generation, RecognitionStageReason.METRIC_FRAME) ||
+            !metricGate(frameTimestampNanos == runtimeMetricLastFrameTimestampNanos, lease.generation, RecognitionStageReason.METRIC_FRAME) ||
+            !metricGate(native.observe().matchesLease(lease), lease.generation, RecognitionStageReason.METRIC_SOURCE_LEASE)
         ) return@synchronized false
         if (currentRuntimeMetricOutputAllowsWork(lease.generation)) return@synchronized true
-        scope.onboardingComplete &&
-            scope.runtimeActive &&
-            scope.foreground &&
-            scope.cameraOutputsAllowed &&
-            scope.mountingOutputsAllowed &&
-            native.purpose == runtimePurpose &&
-            native.sessionPresent && native.providerPresent &&
-            runtimeVisualDepthFrameTracking &&
-            runtimeMetricActivationSession == null &&
-            scope.metricDistanceAllowed == true &&
-            scope.startupConfirmed &&
-            allowsRuntimeDepthGapProcessing(
+        metricGate(scope.onboardingComplete, lease.generation, RecognitionStageReason.METRIC_ONBOARDING) &&
+            metricGate(scope.runtimeActive, lease.generation, RecognitionStageReason.METRIC_RUNTIME_INACTIVE) &&
+            metricGate(scope.foreground, lease.generation, RecognitionStageReason.METRIC_BACKGROUND) &&
+            metricGate(scope.cameraOutputsAllowed, lease.generation, RecognitionStageReason.METRIC_CAMERA) &&
+            metricGate(scope.mountingOutputsAllowed, lease.generation, RecognitionStageReason.METRIC_MOUNTING) &&
+            metricGate(native.purpose == runtimePurpose, lease.generation, RecognitionStageReason.METRIC_SOURCE_LEASE) &&
+            metricGate(native.sessionPresent, lease.generation, RecognitionStageReason.METRIC_SOURCE_LEASE) &&
+            metricGate(native.providerPresent, lease.generation, RecognitionStageReason.METRIC_SOURCE_LEASE) &&
+            metricGate(runtimeVisualDepthFrameTracking, lease.generation, RecognitionStageReason.METRIC_TRACKING) &&
+            metricGate(runtimeMetricActivationSession == null, lease.generation, RecognitionStageReason.METRIC_OUTPUT) &&
+            metricGate(scope.metricDistanceAllowed == true, lease.generation, RecognitionStageReason.METRIC_CAPABILITY) &&
+            metricGate(scope.startupConfirmed, lease.generation, RecognitionStageReason.METRIC_STARTUP) &&
+            metricGate(allowsRuntimeDepthGapProcessing(
                 frameTimestampNanos = frameTimestampNanos,
                 latestFrameTimestampNanos = runtimeMetricLastFrameTimestampNanos,
                 observedAtElapsedRealtimeMs = elapsedRealtimeMs(),
                 lastValidFrameAtElapsedRealtimeMs = runtimeMetricLastValidFrameAtMs,
                 tracking = tracking,
-            )
+            ), lease.generation, RecognitionStageReason.METRIC_DEPTH_GAP)
     }
 
     /** Native publication calls this with its newly issued generation and original start clock. */

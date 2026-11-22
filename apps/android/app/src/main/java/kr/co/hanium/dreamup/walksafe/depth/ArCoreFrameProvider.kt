@@ -13,6 +13,7 @@ import com.google.ar.core.exceptions.ResourceExhaustedException
 import com.google.ar.core.Session
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicLongArray
 
 /**
  * Acquires camera and depth images tied to one ARCore [Frame]. Every returned [Image] owns a scarce
@@ -35,6 +36,25 @@ class ArCoreFrameProvider(
     private var preflightMaxValidSamples = 0
     private val preflightAcquisitionFailures = linkedMapOf<String, Int>()
     private val runtimeAcquisitionFailures = DepthAcquisitionFailureCounters()
+    // E7 schema v1. Provider-local and initialized before publication. One atomic word per
+    // first-failed predicate retains its count and latest diagnostic even under common-cause floods.
+    private var rawPairDiagnosticsExport: AtomicLongArray? = null
+    private var rawPairDiagnosticMatcher: ((Image, Image) -> Boolean)? = null
+
+    @Synchronized
+    internal fun enableRawPairDiagnostics() {
+        if (rawPairDiagnosticsExport != null) return
+        val rows = AtomicLongArray(6)
+        rawPairDiagnosticsExport = rows
+        rawPairDiagnosticMatcher = { raw, confidence -> matchingRawConfidenceImages(raw, confidence, rows) }
+    }
+
+    private var rawPairClockSequence: RawPairClockSequence? = null
+
+    @Synchronized
+    internal fun enableRawPairClockSequence() {
+        if (rawPairClockSequence == null) rawPairClockSequence = RawPairClockSequence()
+    }
 
     fun configureDepthMode(): Boolean {
         val config = session.config
@@ -197,17 +217,30 @@ class ArCoreFrameProvider(
         includeFullDepthWhenRawAvailable: Boolean,
         cameraImageTimestampNs: Long?,
         fullDepthTimingObserver: ((FullDepthTiming) -> Unit)?,
+        rawPairFrameTimestampNs: Long? = null,
     ): ArCoreDepthBundle {
-        val rawPair = acquireMatchingRawDepthPair(
-            acquireRawDepth = { tryAcquire(DepthAcquisitionStage.RAW_DEPTH) { frame.acquireRawDepthImage16Bits() } },
-            acquireRawConfidence = {
-                tryAcquire(DepthAcquisitionStage.RAW_CONFIDENCE) { frame.acquireRawDepthConfidenceImage() }
-            },
-            isMatchingPair = ::matchingRawConfidenceImages,
-            onPairMismatch = {
-                runtimeAcquisitionFailures.record(DepthAcquisitionStage.RAW_PAIR, DepthAcquisitionFailureReason.PAIR_MISMATCH)
-            },
-        )
+        val sequence = rawPairClockSequence?.takeIf {
+            rawPairFrameTimestampNs != null && it.begin(rawPairFrameTimestampNs, cameraImageTimestampNs)
+        }
+        val rawPair = try {
+            acquireMatchingRawDepthPair(
+                acquireRawDepth = {
+                    tryAcquire(DepthAcquisitionStage.RAW_DEPTH) { frame.acquireRawDepthImage16Bits() }
+                        .also { if (it == null) sequence?.missingRaw() }
+                },
+                acquireRawConfidence = {
+                    tryAcquire(DepthAcquisitionStage.RAW_CONFIDENCE) { frame.acquireRawDepthConfidenceImage() }
+                        .also { if (it == null) sequence?.missingConfidence() }
+                },
+                isMatchingPair = if (sequence == null) rawPairDiagnosticMatcher ?: ::matchingRawConfidenceImages
+                else { raw, confidence -> matchingRawConfidenceImages(raw, confidence, rawPairDiagnosticsExport, sequence) },
+                onPairMismatch = {
+                    runtimeAcquisitionFailures.record(DepthAcquisitionStage.RAW_PAIR, DepthAcquisitionFailureReason.PAIR_MISMATCH)
+                },
+            )
+        } finally {
+            sequence?.end()
+        }
         val rawDepth = rawPair?.first
         val rawConfidence = rawPair?.second
         val needsFullDepth = includeFullDepthWhenRawAvailable || rawDepth == null || rawConfidence == null
@@ -269,8 +302,9 @@ class ArCoreFrameProvider(
         cameraImageTimestampEvidence: CameraImageTimestampEvidence?,
         includeFullDepthWhenRawAvailable: Boolean = true,
         fullDepthTimingObserver: ((FullDepthTiming) -> Unit)? = null,
+        rawPairFrameTimestampNs: Long? = null,
     ): DepthFrameSnapshot = acquireDepthSnapshotWithTimestamp(frame, includeFullDepthWhenRawAvailable,
-        fullDepthTimingObserver) {
+        fullDepthTimingObserver, rawPairFrameTimestampNs) {
         recognitionCameraTimestamp(frame, cameraImageTimestampEvidence)
     }.let { withSemanticObservation(frame, it) }
 
@@ -299,6 +333,7 @@ class ArCoreFrameProvider(
         frame: Frame,
         includeFullDepthWhenRawAvailable: Boolean,
         noinline fullDepthTimingObserver: ((FullDepthTiming) -> Unit)?,
+        rawPairFrameTimestampNs: Long? = null,
         cameraTimestamp: () -> Long?,
     ): DepthFrameSnapshot {
         if (closed) return DepthFrameSnapshot(0L, null, null, null)
@@ -310,6 +345,7 @@ class ArCoreFrameProvider(
             includeFullDepthWhenRawAvailable = false,
             cameraImageTimestampNs = cameraTimestamp(),
             fullDepthTimingObserver = fullDepthTimingObserver,
+            rawPairFrameTimestampNs = rawPairFrameTimestampNs,
         ).toSnapshotAndClose().copy(
             cameraPoseEvidence = cameraPoseEvidence,
         )
@@ -627,6 +663,54 @@ private fun matchingRawConfidenceImages(raw: Image, confidence: Image): Boolean 
     rawConfidenceObservationMatches(
         raw.timestamp, confidence.timestamp, raw.width, raw.height, confidence.width, confidence.height,
     )
+
+// Same six SDK metadata reads, in the same order, and exactly the same acceptance predicate.
+// The diagnostic comparison uses only the already-read primitives and never owns the images.
+private fun matchingRawConfidenceImages(
+    raw: Image,
+    confidence: Image,
+    rows: AtomicLongArray?,
+    sequence: RawPairClockSequence? = null,
+): Boolean {
+    val rawTime = raw.timestamp
+    val confidenceTime = confidence.timestamp
+    val rawWidth = raw.width
+    val rawHeight = raw.height
+    val confidenceWidth = confidence.width
+    val confidenceHeight = confidence.height
+    val matches = rawConfidenceObservationMatches(
+        rawTime, confidenceTime, rawWidth, rawHeight, confidenceWidth, confidenceHeight,
+    )
+    sequence?.compared(rawTime, confidenceTime, rawWidth, rawHeight, confidenceWidth, confidenceHeight, matches)
+    if (!matches && rows != null) {
+        val reason = when {
+            rawTime <= 0L -> 0
+            confidenceTime != rawTime -> 1
+            rawWidth <= 0 -> 2
+            rawHeight <= 0 -> 3
+            rawWidth != confidenceWidth -> 4
+            else -> 5 // confidence height differs
+        }
+        val flags = (if (rawWidth > 0) 1L else 0L) or
+            (if (rawHeight > 0) 2L else 0L) or
+            (if (rawWidth == confidenceWidth) 4L else 0L) or
+            (if (rawHeight == confidenceHeight) 8L else 0L)
+        val deltaCode = if (rawTime <= 0L || confidenceTime <= 0L) 2_000_000_001L else {
+            // Both clocks are strictly positive; subtraction cannot overflow.
+            val delta = confidenceTime - rawTime
+            when {
+                delta < -1_000_000_000L -> 2_000_000_002L
+                delta > 1_000_000_000L -> 2_000_000_003L
+                else -> delta + 1_000_000_000L
+            }
+        }
+        // All runtime calls are serialized by the provider monitor. A reader sees either the
+        // old or the new word, never a count and payload taken from different observations.
+        val count = ((rows.get(reason) ushr 35) + 1L).coerceAtMost((1L shl 28) - 1L)
+        rows.set(reason, (count shl 35) or (flags shl 31) or deltaCode)
+    }
+    return matches
+}
 
 data class ArCoreDepthBundle(
     val frameTimestampNs: Long,

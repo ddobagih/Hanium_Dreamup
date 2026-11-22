@@ -250,6 +250,20 @@ class AdaptiveInferencePacingPolicy(
     fun ownsSlot(ticket: InferencePacingTicket): Boolean =
         activeTicket === ticket && ticket.generation == generation
 
+    /** An exact, uninvoked attempt lost live visual authority. Keep native backoff and
+     * any prior native eligibility (already satisfied by this ticket), but do not charge
+     * another full inference interval for this denial. The ticket still owns the lane. */
+    @Synchronized
+    internal fun permitVisualAdmissionRetry(ticket: InferencePacingTicket) {
+        if (activeTicket !== ticket || ticket.generation != generation || thermalHoldActive ||
+            observedLoadPressure > 0.0 || overFreshnessBudget == true ||
+            reason == InferencePacingReason.INVALID_TIMING) return
+        // A fixed wall-time retry can alias with the camera's visual windows. Admit only
+        // a newer capture; the AR scheduler already rejects a repeated frame identity.
+        val retryAt = addSaturated(ticket.startedAtElapsedRealtimeMs, 1L)
+        nextEligibleAtElapsedRealtimeMs = minOf(nextEligibleAtElapsedRealtimeMs, retryAt)
+    }
+
     /** Releases an acquisition, admission or executor failure without treating it as a fast run. */
     @Synchronized
     fun cancel(ticket: InferencePacingTicket): Boolean {
