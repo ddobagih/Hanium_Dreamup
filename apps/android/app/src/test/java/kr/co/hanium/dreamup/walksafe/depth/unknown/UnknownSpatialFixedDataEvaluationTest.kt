@@ -79,7 +79,7 @@ class UnknownSpatialFixedDataEvaluationTest {
             val distanceBriefing = action?.let { a -> admitted?.outputs?.single()?.distanceBriefingFor(a, now + 10L) }
             if (action != null) {
                 assertTrue(action.message.startsWith("멈추세요."))
-                assertTrue("${item.getString("id")} measured briefing", distanceBriefing?.contains("카메라에서") == true)
+                assertTrue("${item.getString("id")} measured briefing", distanceBriefing?.matches(Regex("""카메라 기준 약 \d+점\d미터, 감지된 표면까지입니다\.""")) == true)
             }
             // The preregistered v6 labels use a 3 m display limit. These front-facing
             // fixtures now fall in the integrated app's measured, display-only band.

@@ -4,6 +4,7 @@ import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.feedback.*
 import kr.co.hanium.dreamup.walksafe.navigation.*
 import kr.co.hanium.dreamup.walksafe.feedback.shouldSuppressFeedbackDuringVoiceRecognition
+import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
 /** Owns delivery claims, terminal timers and the READY slot; never collects sensor observations. */
 internal class RiskFeedbackDeliveryController<Receipt>(
@@ -35,6 +36,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         val deviceGateAllowsAlerts: Boolean = false,
         val observedAtMs: Long = 0L,
         val distanceOutputsByDeliveryKey: Map<String, TrackedObjectDepth> = emptyMap(),
+        val producerScope: FeedbackRejectionProducerScope? = null,
+        val producerIsCurrent: (() -> Boolean)? = null,
     )
 
     private data class PendingFeedbackTerminalResolution(
@@ -86,6 +89,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 deviceGateAllowsAlerts = dispatch.deviceGateAllowsAlerts,
                 observedAtMs = dispatch.policyEvaluatedAtMs,
                 distanceOutputsByDeliveryKey = dispatch.distanceOutputsByDeliveryKey,
+                producerScope = producerScope,
+                producerIsCurrent = producerIsCurrent.takeIf { dispatch.distanceOutputsByDeliveryKey.isNotEmpty() },
             )
             val outputEvaluation = dispatch.outputEvaluation
             if (
@@ -200,6 +205,9 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         }
         val actuator = output.ensureActor()
         if (isRisk) {
+            val warningState = latestFeedbackDeliveryState
+            val warningSource = warningState.distanceOutputsByDeliveryKey[action.deliveryKey]
+            val warningScope = warningState.producerScope
             val feedbackStartedAtMs = scheduler.nowMs()
             var vibrationAccepted = false
             val dispatch = actuator.emit(
@@ -234,22 +242,32 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     }
                 },
                 onSpeechCancelled = cancelDelivery,
-                distanceAfterWarning = {
-                    val source = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey]
-                    val refreshed = source?.sourceValidUntilElapsedRealtimeMs?.let { action.copy(validUntilMs = it) }
-                    val detailCurrent = {
-                        !cancelled && expectedWalkEpoch != null &&
-                            admission.lifecycleCurrent(generation) &&
-                            admission.runtimeEpochOrNull() == expectedWalkEpoch &&
-                            startIsCurrent?.invoke() != false && refreshed != null && isFeedbackActionStillDeliverable(refreshed)
+                distanceAfterWarning = distance@{
+                    val epoch = expectedWalkEpoch ?: return@distance null
+                    val original = warningSource ?: return@distance null
+                    val prepared = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey] ?: return@distance null
+                    val expiresAt = prepared.sourceValidUntilElapsedRealtimeMs ?: return@distance null
+                    val text = prepared.distanceBriefingFor(action, scheduler.nowMs()) ?: return@distance null
+                    val detailAction = action.copy(validUntilMs = expiresAt)
+                    fun detailCurrent(): Boolean {
+                        if (cancelled || !admission.lifecycleCurrent(generation) || admission.runtimeEpochOrNull() != epoch) return false
+                        val state = latestFeedbackDeliveryState
+                        val current = state.distanceOutputsByDeliveryKey[action.deliveryKey] ?: return false
+                        if (state.producerScope != warningScope || !current.isSameOrLaterMeasurementOf(original) ||
+                            !current.isSameOrLaterMeasurementOf(prepared)) return false
+                        val producerCurrent = state.producerIsCurrent?.invoke()
+                        if (producerCurrent == false || (warningScope != null &&
+                            (warningScope.epoch != epoch || producerCurrent != true))) return false
+                        // Once the warning's frame retires, only a newer capture of that track in the same session can take over.
+                        if (startIsCurrent?.invoke() == false &&
+                            (warningScope == null || current.frameId <= original.frameId)) return false
+                        val now = scheduler.nowMs()
+                        return current.distanceBriefingFor(action, now) == text &&
+                            isFeedbackActionStillDeliverable(detailAction) &&
+                            currentUnknownSupportsDistance(current, action, text, epoch, now) &&
+                            latestFeedbackDeliveryState === state
                     }
-                    val text = source?.distanceBriefingFor(action, scheduler.nowMs())
-                    if (!detailCurrent() || source == null || text == null) null
-                    else ObstacleDistanceSpeech(text, source.toFeedbackCandidate()!!.validUntilMs) {
-                        detailCurrent() &&
-                            latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey] === source &&
-                            source.distanceBriefingFor(action, scheduler.nowMs()) != null
-                    }
+                    if (detailCurrent()) ObstacleDistanceSpeech(text, expiresAt, ::detailCurrent) else null
                 },
             )
             vibrationAccepted = dispatch.vibrationAccepted
@@ -286,6 +304,26 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             )
             if (speech != NavigationSpeechDispatchResult.ACCEPTED) cancelDelivery()
         }
+    }
+
+    private fun TrackedObjectDepth.isSameOrLaterMeasurementOf(original: TrackedObjectDepth): Boolean {
+        val previousAt = original.sourceObservedAtElapsedRealtimeMs ?: return false
+        val currentAt = sourceObservedAtElapsedRealtimeMs ?: return false
+        if (trackId != original.trackId || source != original.source) return false
+        return if (frameId == original.frameId) currentAt == previousAt && timestampMs == original.timestampMs
+        else frameId > original.frameId && currentAt >= previousAt
+    }
+
+    private fun currentUnknownSupportsDistance(
+        source: TrackedObjectDepth, action: FeedbackAction, text: String, epoch: WalkRuntimeEpoch, now: Long,
+    ): Boolean {
+        if (!action.trackId.startsWith("unknown:")) return true
+        // FastSAM can finish a newer capture before the combined frame reaches the UI.
+        val latest = admission.freshUnknownFeedbackBatches(now)
+            .asSequence().filter { it.sourceEpoch == epoch && it.isFreshAt(now) }
+            .flatMap { it.outputs.asSequence() }.filter { it.trackId == source.trackId }
+            .maxByOrNull { it.frameId } ?: return false
+        return latest.isSameOrLaterMeasurementOf(source) && latest.distanceBriefingFor(action, now) == text
     }
 
     private fun isFeedbackActionStillDeliverable(action: FeedbackAction): Boolean {

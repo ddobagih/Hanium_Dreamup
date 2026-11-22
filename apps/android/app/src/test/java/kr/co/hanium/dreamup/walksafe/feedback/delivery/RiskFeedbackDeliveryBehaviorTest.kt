@@ -25,8 +25,159 @@ class RiskFeedbackDeliveryBehaviorTest {
             if (expire) f.runtime.advanceBy(701)
             f.runtime.done(warning.id)
             assertEquals(if (expire) 1 else 2, f.runtime.spoken.size)
-            if (!expire) assertEquals("카메라에서 감지된 표면까지 약 1.3미터입니다.", f.runtime.spoken.last().message)
+            if (!expire) assertEquals("카메라 기준 약 1점3미터, 감지된 표면까지입니다.", f.runtime.spoken.last().message)
         }
+    }
+
+    @Test fun sameSpokenRangeSurvivesAFreshFrameBeforeNativeStart() {
+        assertTrue(distanceStillPlayingAfterRefresh { it.copy(measuredSurfaceRangeM = 1.32f) })
+    }
+
+    @Test fun namedDistanceAfterAStartedWarningRequiresItsOwnCurrentProducerAndMeasurement() =
+        checkDistanceAfterStartedWarning(unnamed = false)
+
+    @Test fun unnamedDistanceAfterAStartedWarningRequiresItsOwnCurrentProducerAndMeasurement() =
+        checkDistanceAfterStartedWarning(unnamed = true)
+
+    @Test fun newerIndependentDepthBeforeUiPublicationMustSupportTheNumberAtPreparationAndNativeStart() {
+        for (beforeDone in listOf(true, false)) {
+            for (newRange in listOf(.72f, 1.4f, null)) {
+                val f = RiskFixture()
+                f.runtime.ready()
+                val epoch = requireNotNull(f.epoch)
+                val action = f.reserve(track = "unknown:1:7", level = MessageLevel.STOP)
+                val initial = deliveryRiskOutput().copy(trackId = action.trackId, className = UnknownObjectFeedbackPolicy.CLASS_NAME,
+                    walkingObstacleCandidate = true, measuredSurfaceRangeM = .7f,
+                    userFacing = UserFacingDepth(null, action.level, action.message))
+                fun measuredBatch(depth: TrackedObjectDepth) = UnknownObjectFeedbackBatch(depth.frameId, depth.timestampMs,
+                    requireNotNull(depth.sourceObservedAtElapsedRealtimeMs) * 1_000_000L, f.runtime.now, epoch, listOf(depth))
+                f.unknownBatches = listOf(measuredBatch(initial))
+                val publication = f.dispatch(action).copy(distanceOutputsByDeliveryKey = mapOf(action.deliveryKey to initial))
+                f.controller.emitTactileFrameFeedback(publication, FeedbackRejectionProducerScope(epoch, 4, 7), { true }, { true })
+                val warning = f.runtime.spoken.single()
+                f.runtime.start(warning.id)
+                f.runtime.advanceBy(10L)
+                fun updateSecondaryOnly() {
+                    f.unknownBatches = listOf(measuredBatch(initial), measuredBatch(initial.copy(frameId = initial.frameId + 10_000_000L,
+                        timestampMs = initial.timestampMs + 10, sourceObservedAtElapsedRealtimeMs = f.runtime.now,
+                        measuredSurfaceRangeM = newRange)))
+                }
+                if (beforeDone) updateSecondaryOnly()
+                f.runtime.done(warning.id)
+                val detail = f.runtime.spoken.drop(1).singleOrNull()
+                if (beforeDone && newRange != .72f) {
+                    assertNull("The changed surface must withdraw its numeric detail before publication", detail)
+                    continue
+                }
+                assertEquals("카메라 기준 약 0점7미터, 감지된 표면까지입니다.", requireNotNull(detail).message)
+                if (!beforeDone) updateSecondaryOnly()
+                f.runtime.start(detail.id)
+                assertEquals("The current independently measured surface must support the prepared number",
+                    newRange == .72f, f.actor.isAppSpeechActive())
+            }
+        }
+    }
+
+    private fun checkDistanceAfterStartedWarning(unnamed: Boolean) {
+        for (case in listOf("continuous", "no-proof", "other-camera", "other-track", "other-depth",
+                "lost", "old", "epoch", "gate", "withdraw-after-done", "lost-scope", "switched-depth-live", "missing-producer-live")) {
+            val f = RiskFixture()
+            f.runtime.ready()
+            val epoch = requireNotNull(f.epoch)
+            val scope = FeedbackRejectionProducerScope(epoch, 4, 7)
+            val track = if (unnamed) "unknown:1:7" else "person:3"
+            val original = deliveryRiskOutput().copy(trackId = track,
+                className = if (unnamed) UnknownObjectFeedbackPolicy.CLASS_NAME else "person",
+                walkingObstacleCandidate = true, measuredSurfaceRangeM = 1f,
+                userFacing = UserFacingDepth(null, MessageLevel.STOP, "멈추세요."))
+            fun publish(measured: TrackedObjectDepth?, owner: FeedbackRejectionProducerScope?,
+                sourceCurrent: (() -> Boolean)?) {
+                f.unknownBatches = if (unnamed && measured != null) listOf(UnknownObjectFeedbackBatch(
+                    measured.frameId, measured.timestampMs, requireNotNull(measured.sourceObservedAtElapsedRealtimeMs) * 1_000_000L,
+                    f.runtime.now, epoch, listOf(measured))) else emptyList()
+                val primary = if (unnamed) emptyList() else listOfNotNull(measured)
+                f.coordinator.dispatchFeedback(deliveryFrame(primary), false, true, f.runtime.now,
+                    TactileFrameFeedbackActuator {
+                        f.controller.emitTactileFrameFeedback(it, owner, sourceCurrent, sourceCurrent)
+                    }, f.unknownBatches)
+            }
+            var firstReceiptCurrent = true
+            publish(original, scope) { firstReceiptCurrent }
+            val warning = f.runtime.spoken.single()
+            f.runtime.start(warning.id)
+            firstReceiptCurrent = case in setOf("lost-scope", "switched-depth-live", "missing-producer-live")
+            f.runtime.advanceBy(810)
+            val fresh = original.copy(frameId = original.frameId + 810_000_000L,
+                timestampMs = original.timestampMs + 810L, measuredSurfaceRangeM = .7f,
+                sourceObservedAtElapsedRealtimeMs = f.runtime.now, sourceValidUntilElapsedRealtimeMs = f.runtime.now + 700L)
+            var secondReceiptCurrent = true
+            val measured = when (case) {
+                "lost" -> null
+                "old" -> original
+                "other-track" -> fresh.copy(trackId = if (unnamed) "unknown:1:8" else "person:4")
+                "other-depth", "switched-depth-live" -> fresh.copy(source = DepthSource.ARCORE_FULL_DEPTH)
+                else -> fresh
+            }
+            val owner = when (case) {
+                "other-camera" -> scope.copy(arSessionGeneration = 8)
+                "lost-scope" -> null
+                else -> scope
+            }
+            publish(measured, owner, if (case == "no-proof" || case == "missing-producer-live") null else ({ secondReceiptCurrent }))
+            if (case == "epoch") f.epoch = WalkRuntimeEpoch("another-walk", 0)
+            if (case == "gate") f.gate = false
+            f.runtime.done(warning.id)
+            val details = f.runtime.spoken.filter { it.message.contains("미터") }
+            if (case != "continuous" && case != "withdraw-after-done") {
+                assertTrue("$unnamed/$case", details.isEmpty())
+                continue
+            }
+            assertEquals("A fresh measurement must supply the numeric distance after the original warning", 1, details.size)
+            val detail = details.single()
+            assertEquals("카메라 기준 약 0점7미터, 감지된 표면까지입니다.", detail.message)
+            secondReceiptCurrent = false
+            if (case == "continuous") {
+                f.runtime.advanceBy(10)
+                publish(fresh.copy(frameId = fresh.frameId + 10_000_000L, timestampMs = fresh.timestampMs + 10,
+                    measuredSurfaceRangeM = .72f, sourceObservedAtElapsedRealtimeMs = f.runtime.now), scope) { true }
+            }
+            f.runtime.start(detail.id)
+            assertEquals(case, case == "continuous", f.actor.isAppSpeechActive())
+        }
+    }
+
+    @Test fun materiallyDifferentOrUnsupportedRangeRetiresThePreparedSentence() {
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(measuredSurfaceRangeM = 1.41f) })
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(measuredSurfaceRangeM = null) })
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(trackId = "different-track") })
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(sourceObservedAtElapsedRealtimeMs = 999L) })
+        assertFalse(distanceStillPlayingAfterRefresh { it.copy(sourceValidUntilElapsedRealtimeMs = 1_005L) })
+    }
+
+    private fun distanceStillPlayingAfterRefresh(refresh: (TrackedObjectDepth) -> TrackedObjectDepth): Boolean {
+        val f = RiskFixture()
+        f.runtime.ready()
+        val action = f.reserve(level = MessageLevel.STOP)
+        val source = deliveryRiskOutput().copy(
+            trackId = action.trackId, measuredSurfaceRangeM = 1.31f,
+            userFacing = UserFacingDepth(null, MessageLevel.STOP, action.message),
+        )
+        val dispatch = f.dispatch(action).copy(distanceOutputsByDeliveryKey = mapOf(action.deliveryKey to source))
+        f.controller.emitTactileFrameFeedback(dispatch)
+        val warning = f.runtime.spoken.single()
+        f.runtime.start(warning.id)
+        f.runtime.done(warning.id)
+        val detail = f.runtime.spoken.last()
+        assertEquals("카메라 기준 약 1점3미터, 감지된 표면까지입니다.", detail.message)
+        f.runtime.advanceBy(10L)
+        val current = refresh(source.copy(frameId = source.frameId + 10_000_000L,
+            timestampMs = source.timestampMs + 10L, sourceObservedAtElapsedRealtimeMs = f.runtime.now))
+        val candidate = requireNotNull(current.toFeedbackCandidate())
+        f.controller.emitTactileFrameFeedback(dispatch.copy(action = null, policyEvaluatedAtMs = f.runtime.now,
+            activeFeedbackDeliveryKeys = setOf(candidate.deliveryKey),
+            distanceOutputsByDeliveryKey = mapOf(candidate.deliveryKey to current)))
+        f.runtime.start(detail.id)
+        return f.actor.isAppSpeechActive()
     }
 
     @Test fun controllerConstructionReadsNoAuthorityClockOrSdkAndSchedulesNothing() {
@@ -127,6 +278,7 @@ class RiskFeedbackDeliveryBehaviorTest {
 }
 
 internal class RiskFixture {
+    var unknownBatches = emptyList<UnknownObjectFeedbackBatch>()
     val runtime=DeliveryNativeRuntime();val policy=WalkSafeFeedbackPolicy();val lock=Any();val mountingLock=Any()
     var generation=7;var foreground=true;var epoch:WalkRuntimeEpoch?=WalkRuntimeEpoch("risk-walk",0)
     var gate=true;var mounted=true;var recognizing=false;var clockReads=0;var frameDispatches=0
@@ -141,7 +293,7 @@ internal class RiskFixture {
             "runtimeEpochOrNull"->epoch;"runtimeEpochCurrent"->a[0]==epoch
             "evaluateSafety"->WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.ALLOW_SAFETY_OUTPUT,epoch)
             "qualitativeAllowsWork","deviceGateAllowsAlerts"->gate
-            "freshUnknownFeedbackBatches"->emptyList<UnknownObjectFeedbackBatch>();"unknownFeedbackTrackIsCurrent"->true
+            "freshUnknownFeedbackBatches"->unknownBatches;"unknownFeedbackTrackIsCurrent"->true
             "phoneMountingOutputsAllowed"->{assertTrue(Thread.holdsLock(mountingLock));mounted}
             else->error(n)
         } },
