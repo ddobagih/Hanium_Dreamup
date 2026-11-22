@@ -39,6 +39,10 @@ class RecordedDepthReplayAndroidTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("allowRecordedDepthReplay") == "true")
         val context = instrumentation.targetContext
         val input = File(context.cacheDir, "recorded-depth-replay")
+        val recordRecognitionRows = InstrumentationRegistry.getArguments().getString("recordRecognitionRows") == "true"
+        val recordAttribution = InstrumentationRegistry.getArguments().getString("recordDistanceAttribution") == "true"
+        val fullDepthOnly = InstrumentationRegistry.getArguments().getString("recordFullDepthOnly") == "true"
+        val withoutPose = InstrumentationRegistry.getArguments().getString("recordWithoutPose") == "true"
         val frames = JSONArray(File(input, "manifest.json").readText())
         assertTrue("The replay manifest must have frames", frames.length() > 0)
         val results = JSONArray()
@@ -46,7 +50,7 @@ class RecordedDepthReplayAndroidTest {
         var previousFrame = -2
         var pipeline = ObjectDepthRuntimePipeline(rawDepthMotionOnly = true)
         var policy = WalkSafeFeedbackPolicy()
-        createDetector(context).use { detector ->
+        createRecordedDetector(context).use { detector ->
             for (index in 0 until frames.length()) {
                 val frame = frames.getJSONObject(index)
                 val drive = frame.getString("drive")
@@ -56,24 +60,25 @@ class RecordedDepthReplayAndroidTest {
                     policy = WalkSafeFeedbackPolicy()
                 }
                 val id = frame.getString("id")
-                val image = readImage(File(input, "$id.png"))
-                val depth = readDepth(frame, File(input, "$id.u16"))
+                val image = readReplayImage(File(input, "$id.png"))
+                val depth = readReplayDepth(frame, File(input, "$id.u16"))
                 assertEquals(image.width, frame.getInt("width"))
                 assertEquals(image.height, frame.getInt("height"))
                 val result = detector.detectCalibrationImage(image)
                 assertTrue(result.inferenceCompleted)
-                val cameraAtMs = (frameNumber + 1) * 100L
+                val cameraAtMs = if (fullDepthOnly) 1_000L + frame.getLong("captureOffsetMs") else (frameNumber + 1) * 100L
                 val nowMs = cameraAtMs + 10_000L
                 val frameId = cameraAtMs * 1_000_000L
                 val snapshot = DepthFrameSnapshot(
-                    frameTimestampNs = frameId, rawDepth = depth,
-                    rawConfidence = ConfidenceImage8(depth.width, depth.height,
+                    frameTimestampNs = frameId, rawDepth = depth.takeUnless { fullDepthOnly },
+                    rawConfidence = if (fullDepthOnly) null else ConfidenceImage8(depth.width, depth.height,
                         ByteArray(depth.width * depth.height) { pixel ->
                             if (depth.depthMetersAt(pixel % depth.width, pixel / depth.width) != null) -1 else 0
                         }),
-                    fullDepth = null, rawDepthTimestampNs = frameId,
-                    cameraImageTimestampNs = frameId, rawConfidenceTimestampNs = frameId,
-                    cameraPoseEvidence = CameraPoseEvidence(
+                    fullDepth = depth.takeIf { fullDepthOnly }, fullDepthTimestampNs = frameId.takeIf { fullDepthOnly },
+                    rawDepthTimestampNs = frameId.takeUnless { fullDepthOnly },
+                    cameraImageTimestampNs = frameId, rawConfidenceTimestampNs = frameId.takeUnless { fullDepthOnly },
+                    cameraPoseEvidence = if (withoutPose) null else CameraPoseEvidence(
                         1L, cameraAtMs, 0f, 0f, 0f, 0f, 0f, -1f,
                         imageProjection = CameraImageProjection(image.width, image.height, frame.getDouble("fx").toFloat(),
                             frame.getDouble("fy").toFloat(), frame.getDouble("cx").toFloat(),
@@ -101,6 +106,11 @@ class RecordedDepthReplayAndroidTest {
                         put("displayM", item.distanceM)
                         put("displayKind", output?.riskDistanceKind?.name)
                         put("measuredSurfaceRangeM", output?.measuredSurfaceRangeM?.takeIf { item.distanceM != null })
+                        if (recordAttribution) {
+                            put("riskDistanceM", output?.riskDistanceM)
+                            put("surfaceBeforeDisplayM", output?.measuredSurfaceRangeM)
+                            put("namedDisplayDepthContested", output?.namedDisplayDepthContested)
+                        }
                         put("level", output?.userFacing?.messageLevel?.name)
                     })
                 }
@@ -113,6 +123,8 @@ class RecordedDepthReplayAndroidTest {
                     put("inferenceMs", result.timing.modelInferenceMs)
                     put("predictions", predictions)
                     put("offeredWarning", offered?.level?.name)
+                    if (recordRecognitionRows) put("screenRows", recordedRecognitionRows(
+                        frameId, nowMs, image.width, image.height, result.detections, outputs))
                 })
                 previousDrive = drive
                 previousFrame = frameNumber
@@ -133,10 +145,10 @@ class RecordedDepthReplayAndroidTest {
         val frames = JSONArray(File(input, "manifest.json").readText())
         assertTrue("The replay manifest must have frames", frames.length() > 0)
         val results = JSONArray()
-        createDetector(context).use { detector ->
+        createRecordedDetector(context).use { detector ->
             for (index in 0 until frames.length()) {
                 val id = frames.getJSONObject(index).getString("id")
-                val result = detector.detectCalibrationImage(readImage(File(input, "$id.png")))
+                val result = detector.detectCalibrationImage(readReplayImage(File(input, "$id.png")))
                 assertTrue("Incomplete inference for $id", result.inferenceCompleted)
                 val predictions = result.detections.map { detection ->
                     val box = detection.bboxNorm
@@ -183,7 +195,7 @@ class RecordedDepthReplayAndroidTest {
             service.start().get(25, TimeUnit.SECONDS)
             for ((index, frame) in frames.withIndex()) {
                 val id = frame.getString("id")
-                val image = readImage(File(input, "$id.png"))
+                val image = readReplayImage(File(input, "$id.png"))
                 val token = FastSamFrameToken(FastSamFrameToken.Source.CALIBRATION_FIXTURE, service.sessionEpoch,
                     index + 1L, 0, 0, SystemClock.elapsedRealtimeNanos(), id, image.width, image.height)
                 assertEquals(FastSamRuntimeService.Admission.ACCEPTED,
@@ -204,32 +216,31 @@ class RecordedDepthReplayAndroidTest {
         }
         File(context.cacheDir, "labeled-fastsam-results.json").writeText(results.toString())
     }
+}
 
-    private fun createDetector(context: Context): TfliteAndroidFrameDetector {
-        val scope = VisionDiagnosticScope(context)
-        val load = TfliteAndroidFrameDetector.createWithStatus(
-            scope.context("recorded-replay"), runtimeOverride = ModelRuntimeOptions(delegate = "cpu", numThreads = 4),
-        )
-        return requireNotNull(load.detector) { load.reason }
-    }
+internal fun createRecordedDetector(context: Context, ownerContext: Context? = null): TfliteAndroidFrameDetector {
+    val diagnostic = ownerContext ?: VisionDiagnosticScope(context).context("recorded-replay")
+    val runtime = ModelRuntimeOptions(delegate = "cpu", numThreads = 4)
+    val load = TfliteAndroidFrameDetector.createWithStatus(diagnostic, runtimeOverride = runtime)
+    return requireNotNull(load.detector) { load.reason }
+}
 
-    private fun readImage(file: File): ArgbImage {
-        val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
-        return try {
-            val pixels = IntArray(bitmap.width * bitmap.height)
-            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            ArgbImage(bitmap.width, bitmap.height, pixels)
-        } finally {
-            bitmap.recycle()
-        }
+internal fun readReplayImage(file: File): ArgbImage {
+    val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
+    return try {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        ArgbImage(bitmap.width, bitmap.height, pixels)
+    } finally {
+        bitmap.recycle()
     }
+}
 
-    private fun readDepth(frame: JSONObject, file: File): DepthImage16 {
-        val width = frame.getInt("depthWidth")
-        val height = frame.getInt("depthHeight")
-        val bytes = file.readBytes()
-        assertEquals(width * height * 2, bytes.size)
-        val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        return DepthImage16(width, height, IntArray(width * height) { data.get().toInt() and 0xffff })
-    }
+internal fun readReplayDepth(frame: JSONObject, file: File): DepthImage16 {
+    val width = frame.getInt("depthWidth")
+    val height = frame.getInt("depthHeight")
+    val bytes = file.readBytes()
+    assertEquals(width * height * 2, bytes.size)
+    val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    return DepthImage16(width, height, IntArray(width * height) { data.get().toInt() and 0xffff })
 }

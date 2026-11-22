@@ -19,6 +19,7 @@ import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.gms.location.LocationCallback
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.FutureTask
@@ -38,7 +39,11 @@ import kr.co.hanium.dreamup.walksafe.voice.KoreanOfflineVoiceSelection
 import kr.co.hanium.dreamup.walksafe.voice.output.SpeechOutputController
 import kr.co.hanium.dreamup.walksafe.voice.output.SpeechOutputActuatorFactory
 import kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage
+import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -682,6 +687,56 @@ class MainActivityNavigationSpeechWrapperAndroidTest {
         } finally {
             fixture?.let { f -> onMain(instrumentation) { f.close() } }
         }
+    }
+
+    /** Replays a fresh image into the opened Main recognition panel using the prepared active-walk fixture. */
+    @Test fun recordedRecognitionRowsReachTheActiveMainTextView() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("recordRecognitionRows") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val cache = instrumentation.targetContext.cacheDir
+        val frames = JSONArray(File(cache, "recorded-depth-results.json").readText())
+        require(frames.length() > 0)
+        assertNull(GatewaySessionProcessCoordinator.snapshot().session)
+        val fixture = onMain(instrumentation) { Fixture(instrumentation) }
+        val observed = JSONArray()
+        try {
+            onMain(instrumentation) {
+                fixture.prepareAutomaticArrivalScreen()
+                val main = fixture.main
+                setField(main, "nativeUiPage", NativeUiPage.GUIDANCE)
+                fixture.invoke("openRecognitionDisplay")
+                assertEquals(true, field(main, "recognitionDisplayOpen"))
+                assertEquals(true, fixture.invoke("isWalkSessionRuntimeActive"))
+                val status = field(main, "recognitionStatus") as TextView
+                val observeCamera = MainActivity::class.java.getDeclaredMethod("observeRecognitionCamera",
+                    Long::class.javaPrimitiveType, Long::class.javaPrimitiveType).apply { isAccessible = true }
+                for (i in 0 until frames.length()) {
+                    val frame = frames.getJSONObject(i)
+                    val rows = frame.getJSONArray("screenRows")
+                    val now = SystemClock.elapsedRealtime()
+                    // Translate each recorded fresh capture into the current Looper's clock; keep its original TTL.
+                    val items = (0 until rows.length()).map { index ->
+                        val row = rows.getJSONObject(index)
+                        GuidanceRecognitionDisplay.Item(row.getString("name"), row.getDouble("score").toFloat(), null,
+                            now, now + row.getLong("validForMs"),
+                            if (row.has("distanceM")) row.getDouble("distanceM").toFloat() else null,
+                            if (row.has("distanceValidForMs")) now + row.getLong("distanceValidForMs") else null,
+                            row.getString("distanceKind"))
+                    }
+                    observeCamera.invoke(main, i + 1L, now)
+                    setField(main, "recognitionDisplayFrame", GuidanceRecognitionDisplay.Frame(
+                        now, frame.getJSONArray("predictions").length(), items, "녹화 재생"))
+                    fixture.invoke("renderRecognitionDisplay")
+                    val text = status.text.toString()
+                    for (index in 0 until rows.length()) assertTrue("Frame ${frame.getString("id")} row $index",
+                        text.lines().contains("${index + 1}. ${rows.getJSONObject(index).getString("label")}"))
+                    observed.put(JSONObject().put("id", frame.getString("id")).put("text", text))
+                }
+            }
+        } finally {
+            onMain(instrumentation) { fixture.close() }
+        }
+        File(cache, "recorded-recognition-text.json").writeText(observed.toString())
     }
 
     private fun awaitMainSpeech(

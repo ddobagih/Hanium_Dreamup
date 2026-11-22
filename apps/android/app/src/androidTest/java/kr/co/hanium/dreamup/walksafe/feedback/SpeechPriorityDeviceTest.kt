@@ -10,7 +10,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kr.co.hanium.dreamup.walksafe.ForegroundAudioTestHost
+import kr.co.hanium.dreamup.walksafe.depth.DepthSource
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
+import kr.co.hanium.dreamup.walksafe.depth.MessagePolicy
+import kr.co.hanium.dreamup.walksafe.depth.MetricDepthDecision
+import kr.co.hanium.dreamup.walksafe.depth.RectNorm
+import kr.co.hanium.dreamup.walksafe.depth.RiskDistanceKind
+import kr.co.hanium.dreamup.walksafe.depth.Trend
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -252,6 +258,190 @@ class SpeechPriorityDeviceTest {
     private fun distanceTestWarning()=riskAction("distance-test-stop",
         "멈추세요. 음성 순서를 확인하는 시험입니다. 실제 장애물 감지가 아닙니다.",
         MessageLevel.STOP)
+
+    private data class RiskObservation(
+        val className: String,
+        val distanceM: Float,
+        val approachMs: Long,
+        val confidence: Float = .95f,
+    )
+
+    /** Synthetic independent tracks enter the product message/policy/claim and native TTS path. */
+    private inner class RiskFrames(private val actuator: AndroidFeedbackActuator) {
+        private val policy = WalkSafeFeedbackPolicy()
+        private val messages = MessagePolicy().forFeedbackQueue()
+        private var current = emptyList<FeedbackCandidate>()
+
+        fun observe(vararg observations: RiskObservation): FeedbackAction? {
+            val now = SystemClock.elapsedRealtime()
+            current = observations.map { sample ->
+                val source = DepthSource.ARCORE_RAW_DEPTH
+                val userFacing = messages.evaluate(MetricDepthDecision(
+                    sample.className, source, sample.distanceM, Trend.APPROACHING, sample.confidence,
+                    trackKey = sample.className, timeToCollisionMs = sample.approachMs,
+                ), now).userFacing
+                FeedbackCandidate(sample.className, requireNotNull(userFacing.message), userFacing.messageLevel,
+                    source, sample.confidence, now + 50_000L, 10, 1_000L, false,
+                    validUntilMs = now + 800L, timeToCollisionMs = sample.approachMs,
+                    riskDistanceM = sample.distanceM, observedAtElapsedRealtimeMs = now, observationMaxAgeMs = 800L,
+                    capturedRiskRegion = FeedbackRiskRegion((now + 50_000L) * 1_000_000L,
+                        if (sample.className == "person") RectNorm(.48f, .15f, .20f, .7f) else RectNorm(.05f, .2f, .30f, .55f),
+                        RiskDistanceKind.CAMERA_Z))
+            }
+            return policy.evaluateCandidates(current, true, now)
+        }
+
+        fun canClaim(action: FeedbackAction): Boolean =
+            policy.claimFeedbackDelivery(action, requireNotNull(action.deliveryOwner).evaluatedAtMs, SystemClock.elapsedRealtime())
+
+        fun send(action: FeedbackAction, terminal: Terminal) {
+            val evaluatedAtMs = requireNotNull(action.deliveryOwner).evaluatedAtMs
+            assertTrue(canClaim(action))
+            assertEquals(NavigationSpeechDispatchResult.ACCEPTED, actuator.emit(action,
+                onSpeechCompleted = {
+                    if (policy.confirmFeedbackDelivery(action, evaluatedAtMs, SystemClock.elapsedRealtime())) {
+                        terminal.complete()
+                    } else terminal.fail()
+                },
+                onSpeechFailed = {
+                    policy.rejectUndeliveredFeedback(action, evaluatedAtMs)
+                    terminal.fail()
+                },
+                isStillValidAtStart = {
+                    val now = SystemClock.elapsedRealtime()
+                    policy.hasClaimedFeedbackDelivery(action) &&
+                        action.deliveryKey in policy.activeFeedbackDeliveryKeys(current, true, now)
+                },
+                onSpeechCancelled = {
+                    policy.rejectUndeliveredFeedback(action, evaluatedAtMs)
+                    terminal.cancel()
+                },
+            ).speech)
+        }
+    }
+
+    @Test(timeout=35_000) fun supersededUnclaimedStopCannotSpeakAfterTheTrackDropsToWarning() {
+        val actuator = ready()
+        val frames = RiskFrames(actuator)
+        val delivered = Terminal()
+        try {
+            main {
+                val stop = requireNotNull(frames.observe(RiskObservation("person", .80f, 250L)))
+                assertEquals(MessageLevel.STOP, stop.level)
+                val warning = requireNotNull(frames.observe(RiskObservation("person", 2.4f, 8_000L, .70f)))
+                assertEquals(MessageLevel.WARNING, warning.level)
+                assertFalse(frames.canClaim(stop))
+                frames.send(warning, delivered)
+            }
+            await("Only the current WARNING must reach native completion") { delivered.done.get() == 1 }
+            main {
+                delivered.assertCounts(1, 0, 0)
+                assertEquals(listOf(SpeechOutputOutcome.REQUESTED, SpeechOutputOutcome.STARTED, SpeechOutputOutcome.DONE),
+                    speechEvents(actuator).filter { it.kind == SpeechOutputKind.RISK }.map { it.outcome })
+                report("unclaimed_stop_to_warning synthetic_metric=true old_claim=false native_starts=1 warning_done=1")
+            }
+        } finally { main { actuator.close() } }
+    }
+
+    @Test(timeout=35_000) fun aNewRawEmergencyOwnsTheFirstNativeStopIfTheOldStopWasNeverClaimed() {
+        val actuator = ready()
+        val frames = RiskFrames(actuator)
+        val car = RiskObservation("passenger_car", 1.1f, 2_000L)
+        val person = RiskObservation("person", .70f, 250L)
+        val delivered = Terminal()
+        try {
+            val old = main { requireNotNull(frames.observe(car)) }
+            Thread.sleep(100L) // The next capture includes both objects before any actuator claim.
+            val observed = main {
+                val at = SystemClock.elapsedRealtime()
+                val next = requireNotNull(frames.observe(car, person)) { "The unclaimed car STOP hid the more urgent person" }
+                assertEquals("person", next.trackId)
+                assertEquals(MessageLevel.STOP, next.level)
+                assertFalse(frames.canClaim(old))
+                frames.send(next, delivered)
+                at
+            }
+            await("Selected emergency must finish native TTS") { delivered.done.get() == 1 }
+            main {
+                delivered.assertCounts(1, 0, 0)
+                val events = speechEvents(actuator).filter { it.kind == SpeechOutputKind.RISK }
+                assertEquals(listOf(SpeechOutputOutcome.REQUESTED, SpeechOutputOutcome.STARTED, SpeechOutputOutcome.DONE),
+                    events.map { it.outcome })
+                report("unclaimed_distinct_stop synthetic_metric=true old_claim=false new_done=1 " +
+                    "second_observed_to_request_ms=" + (events[0].atElapsedRealtimeMs - observed) +
+                    " second_request_to_start_ms=" + (events[1].atElapsedRealtimeMs - events[0].atElapsedRealtimeMs))
+            }
+        } finally { main { actuator.close() } }
+    }
+
+    @Test(timeout=45_000) fun secondObjectsStopWaitsForActiveStopThenSpeaksIfStillObserved() {
+        val actuator = ready()
+        val frames = RiskFrames(actuator)
+        val car = RiskObservation("passenger_car", 1.1f, 2_000L)
+        val person = RiskObservation("person", .70f, 250L)
+        val first = Terminal()
+        val second = Terminal()
+        try {
+            main { frames.send(requireNotNull(frames.observe(car)).also { assertEquals(MessageLevel.STOP, it.level) }, first) }
+            await("First object's native STOP must start") { main { started(actuator, SpeechOutputKind.RISK) } }
+            val appearedAt = main {
+                first.assertCounts(0, 0, 0)
+                assertNull(frames.observe(car, person))
+                SystemClock.elapsedRealtime()
+            }
+            await("Persisting second object must receive its own STOP after the first one completes", 20_000) { main {
+                val action = frames.observe(car, person)
+                if (action != null) {
+                    first.assertCounts(1, 0, 0)
+                    assertEquals("person", action.trackId)
+                    assertEquals(MessageLevel.STOP, action.level)
+                    frames.send(action, second)
+                }
+                action != null
+            } }
+            await("Second object's native STOP must complete", 15_000) { second.done.get() == 1 }
+            main {
+                first.assertCounts(1, 0, 0)
+                second.assertCounts(1, 0, 0)
+                val outcomes = speechEvents(actuator).filter { it.kind == SpeechOutputKind.RISK }
+                assertEquals(listOf(SpeechOutputOutcome.REQUESTED, SpeechOutputOutcome.STARTED, SpeechOutputOutcome.DONE,
+                    SpeechOutputOutcome.REQUESTED, SpeechOutputOutcome.STARTED, SpeechOutputOutcome.DONE), outcomes.map { it.outcome })
+                report("distinct_stop synthetic_metric=true first_done=1 second_done=1 first_cancelled=0 " +
+                    "second_observed_to_request_ms=" + (outcomes[3].atElapsedRealtimeMs - appearedAt) +
+                    " second_request_to_start_ms=" + (outcomes[4].atElapsedRealtimeMs - outcomes[3].atElapsedRealtimeMs))
+            }
+        } finally { main { actuator.close() } }
+    }
+
+    @Test(timeout=45_000) fun distinctStopPreemptsStartedWarningAndOneCurrentOwnerCompletes() {
+        val actuator = ready()
+        val frames = RiskFrames(actuator)
+        val car = RiskObservation("passenger_car", 2.4f, 8_000L, .70f)
+        val person = RiskObservation("person", .70f, 250L)
+        val first = Terminal()
+        val second = Terminal()
+        try {
+            main { frames.send(requireNotNull(frames.observe(car)).also { assertEquals(MessageLevel.WARNING, it.level) }, first) }
+            await("First object's native WARNING must start") { main { started(actuator, SpeechOutputKind.RISK) } }
+            main {
+                val action = requireNotNull(frames.observe(car, person))
+                assertEquals("person", action.trackId)
+                assertEquals(MessageLevel.STOP, action.level)
+                frames.send(action, second)
+            }
+            await("Preempting STOP must finish", 15_000) { second.done.get() == 1 }
+            main {
+                first.assertCounts(0, 0, 1)
+                second.assertCounts(1, 0, 0)
+                assertNull(frames.observe(person))
+                val outcomes = speechEvents(actuator).filter { it.kind == SpeechOutputKind.RISK }.map { it.outcome }
+                assertEquals(2, outcomes.count { it == SpeechOutputOutcome.STARTED })
+                assertEquals(1, outcomes.count { it == SpeechOutputOutcome.CANCELLED_BY_PRIORITY })
+                assertEquals(1, outcomes.count { it == SpeechOutputOutcome.DONE })
+                report("distinct_warning_to_stop synthetic_metric=true native_starts=2 old_cancelled=1 new_done=1 repeat=0")
+            }
+        } finally { main { actuator.close() } }
+    }
 
     private fun verifyNativeFocusLoss(gain:Int) {
         val a=ready();val interrupted=Terminal();val replay=Terminal()
