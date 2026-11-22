@@ -25,7 +25,7 @@ class RiskFeedbackDeliveryBehaviorTest {
             if (expire) f.runtime.advanceBy(701)
             f.runtime.done(warning.id)
             assertEquals(if (expire) 1 else 2, f.runtime.spoken.size)
-            if (!expire) assertEquals("카메라에서 감지된 표면까지 약 1.3미터입니다.", f.runtime.spoken.last().message)
+            if (!expire) assertEquals("카메라 기준 약 1점3미터, 감지된 표면까지입니다.", f.runtime.spoken.last().message)
         }
     }
 
@@ -69,7 +69,7 @@ class RiskFeedbackDeliveryBehaviorTest {
                     assertNull("The changed surface must withdraw its numeric detail before publication", detail)
                     continue
                 }
-                assertEquals("카메라에서 감지된 표면까지 약 0.7미터입니다.", requireNotNull(detail).message)
+                assertEquals("카메라 기준 약 0점7미터, 감지된 표면까지입니다.", requireNotNull(detail).message)
                 if (!beforeDone) updateSecondaryOnly()
                 f.runtime.start(detail.id)
                 assertEquals("The current independently measured surface must support the prepared number",
@@ -130,7 +130,7 @@ class RiskFeedbackDeliveryBehaviorTest {
             }
             assertEquals("A fresh measurement must supply the numeric distance after the original warning", 1, details.size)
             val detail = details.single()
-            assertEquals("카메라에서 감지된 표면까지 약 0.7미터입니다.", detail.message)
+            assertEquals("카메라 기준 약 0점7미터, 감지된 표면까지입니다.", detail.message)
             secondReceiptCurrent = false
             if (case == "continuous") {
                 f.runtime.advanceBy(10)
@@ -164,7 +164,7 @@ class RiskFeedbackDeliveryBehaviorTest {
         f.runtime.start(warning.id)
         f.runtime.done(warning.id)
         val detail = f.runtime.spoken.last()
-        assertEquals("카메라에서 감지된 표면까지 약 1.3미터입니다.", detail.message)
+        assertEquals("카메라 기준 약 1점3미터, 감지된 표면까지입니다.", detail.message)
         f.runtime.advanceBy(10L)
         val current = refresh(source.copy(frameId = source.frameId + 10_000_000L,
             timestampMs = source.timestampMs + 10L, sourceObservedAtElapsedRealtimeMs = f.runtime.now))

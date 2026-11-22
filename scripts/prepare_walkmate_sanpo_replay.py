@@ -52,6 +52,7 @@ CLIPS = {
     ),
 }
 DEPTH_WIDTH, DEPTH_HEIGHT = 320, 180
+DISTANCE_VOICE_PEOPLE = {"followpark": 7, "passurban": 5}
 HASH_COLUMNS = (
     "session", "frame", "sourceRgb", "sourceRgbSha256", "sourceZed",
     "sourceZedSha256", "replayRgbSha256", "replayDepthSha256", "valid320x180",
@@ -148,6 +149,25 @@ def write_csv(path, columns, rows):
         writer.writerows(rows)
 
 
+def write_distance_voice_boxes(path, cache, packets, references):
+    """Write the single labelled person's box for the opt-in speech control."""
+    boxes = {}
+    for packet, reference in zip(packets, references, strict=True):
+        frame_id, _, mask_key, _, _, _ = reference
+        if packet["id"] != frame_id:
+            raise ValueError(f"Unmatched reference for {packet['id']}")
+        person = DISTANCE_VOICE_PEOPLE[packet["drive"]]
+        with Image.open(cache / mask_key) as source:
+            rgb = np.asarray(source.convert("RGB"))
+        # SANPO's red channel is the class; green and blue encode the instance.
+        mask = (rgb[:, :, 0] == 12) & (rgb[:, :, 1] == person // 256) & (rgb[:, :, 2] == person % 256)
+        y, x = np.nonzero(mask)
+        height, width = mask.shape
+        boxes[frame_id] = [int(x.min()) / width, int(y.min()) / height,
+                           (int(x.max()) + 1) / width, (int(y.max()) + 1) / height] if x.size else None
+    path.write_text(json.dumps(boxes, separators=(",", ":")), encoding="utf-8")
+
+
 def prepare(package, cache, suite, with_references, workers):
     replay = package / "recorded-input"
     replay.mkdir(parents=True)
@@ -191,6 +211,8 @@ def prepare(package, cache, suite, with_references, workers):
     write_csv(hash_file, HASH_COLUMNS, hashes)
     if with_references:
         write_csv(package / "reference-index.csv", REFERENCE_COLUMNS, references)
+        if suite == "distance-voice":
+            write_distance_voice_boxes(package / "distance-oracle-recorded-boxes.json", cache, packets, references)
     provenance = {
         "dataset": "SANPO-Real v0, Sagar M. Waghmare et al., WACV 2025, Google Research",
         "release": RELEASE, "datasetLicense": "https://creativecommons.org/licenses/by/4.0/",

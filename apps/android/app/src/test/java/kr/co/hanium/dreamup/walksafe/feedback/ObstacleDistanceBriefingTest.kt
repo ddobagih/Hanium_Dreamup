@@ -21,12 +21,12 @@ class ObstacleDistanceBriefingTest {
         val policy = WalkSafeFeedbackPolicy()
         val action = requireNotNull(policy.evaluate(output.toFeedbackCandidate(), true, 101_050L))
         assertTrue(action.message.startsWith("멈추세요."))
-        assertEquals("카메라에서 감지된 표면까지 약 1.0미터입니다.", output.distanceBriefingFor(action, 101_050L))
+        assertEquals("카메라 기준 약 1점0미터, 감지된 표면까지입니다.", output.distanceBriefingFor(action, 101_050L))
         val updated = output.copy(measuredSurfaceRangeM = 1.25f)
         assertEquals(output.toFeedbackCandidate()!!.deliveryKey, updated.toFeedbackCandidate()!!.deliveryKey)
         assertEquals(output.riskDistanceM, updated.riskDistanceM)
         assertEquals(output.timeToCollisionMs, updated.timeToCollisionMs)
-        assertTrue(updated.distanceBriefingFor(action, 101_050L)!!.contains("1.3미터"))
+        assertTrue(updated.distanceBriefingFor(action, 101_050L)!!.contains("1점3미터"))
         assertNull(policy.evaluate(updated.toFeedbackCandidate(), true, 101_051L))
     }
 
