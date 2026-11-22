@@ -137,7 +137,7 @@ def main():
         (args.output / "lastanr-after-speech.txt").write_text(
             adb("shell", "dumpsys", "activity", "lastanr", check=False).stdout)
         instrument("camera-layout", PACKAGE + ".CameraPreviewLayoutDeviceTest", 1)
-        instrument("camera-open-close-reopen", PACKAGE + ".runtime.camera.EmulatorCameraFallbackAndroidTest", 1)
+        instrument("camera-open-close-reopen", PACKAGE + ".runtime.camera.EmulatorCameraFallbackAndroidTest", 2)
         image = adb("exec-out", "run-as", PACKAGE, "cat", "cache/emulator-main-entry.png", check=False, binary=True)
         if image.returncode == 0 and image.stdout.startswith(b"\x89PNG"):
             (args.output / "main-entry.png").write_bytes(image.stdout)

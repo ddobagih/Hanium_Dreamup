@@ -13,6 +13,39 @@ import java.util.concurrent.*
 class JointRuntimeSampleHostTest {
     private val gpuCpu = JointRuntimeCandidate(RuntimeCandidate(RuntimeBackend.GPU, 1), RuntimeCandidate(RuntimeBackend.CPU, 1), 250, 500)
 
+    @Test fun auxiliaryAdmissionReportsThePhaseDeadlineAndPreservesAnEarlierClosedRejection() {
+        for (atDeadline in listOf(true, false)) JointRuntimeSampleTestFixture("aux-admission-$atDeadline").use { f ->
+            val host = f.host()
+            val budget = f.budget(JointRuntimeSearchPhase.FINAL)
+            host.open(gpuCpu, budget, { f.current })
+            val service = requireNotNull(f.auxiliary)
+            val initial = service.stats()
+            val observeHeap = f.heapObservation
+            f.holdPrimary = true
+            f.heapObservation = {
+                // Frame reservation follows the host clock check and precedes the service's admission.
+                if (atDeadline) f.clock.set(budget.deadlineMs) else service.closeAsync()
+                observeHeap()
+            }
+
+            val expected = if (atDeadline) TimeoutException::class.java else IllegalStateException::class.java
+            val failure = assertThrows(expected) {
+                host.auxiliarySample(host.entries().first(), VisionPurpose.BENCHMARK, false)
+            }
+            assertEquals(if (atDeadline) "sample_phase_deadline" else "sample_auxiliary_admission", failure.message)
+            assertEquals(atDeadline, f.clock.get() >= budget.deadlineMs)
+            assertEquals(initial.rejected + 1, service.stats().rejected)
+            assertEquals(initial.admitted, service.stats().admitted)
+            assertEquals(0, f.liveResults.get())
+
+            host.finish(false)
+            assertFalse(host.actualReleasedFuture.toCompletableFuture().isDone)
+            f.primaryPhysical.complete(kotlin.Unit)
+            host.actualReleasedFuture.toCompletableFuture().get(3, TimeUnit.SECONDS)
+            assertEquals(0, f.ledger.snapshot().activeReservations)
+        }
+    }
+
     @Test fun nextAcquireWaitsForAllocationAcknowledgementEvenAfterPhysicalRelease() {
         val physical = CompletableFuture<VisionReleaseReceipt>()
         val available = CompletableFuture<VisionReleaseReceipt>()

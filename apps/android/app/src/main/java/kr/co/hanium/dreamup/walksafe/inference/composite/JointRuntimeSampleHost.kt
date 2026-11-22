@@ -322,8 +322,10 @@ class JointRuntimeSampleHost<T> internal constructor(
         val pending = samples.reserve(id)
         try {
             val request = FastSamExecutionRequest(purpose, Math.multiplyExact(budget.deadlineMs, 1_000_000L), raw)
-            check(requireNotNull(auxiliary).submitArgb(image.width, image.height, image.pixels, token, null, request) ==
-                FastSamRuntimeService.Admission.ACCEPTED) { "sample_auxiliary_admission" }
+            val admission = requireNotNull(auxiliary).submitArgb(image.width, image.height, image.pixels, token, null, request)
+            // A fixture can cross the phase deadline after reservation and before FastSAM accepts it.
+            if (admission == FastSamRuntimeService.Admission.STALE) admit()
+            check(admission == FastSamRuntimeService.Admission.ACCEPTED) { "sample_auxiliary_admission" }
             return token to pending
         } catch (error: Throwable) { samples.forget(id); frameMemory.remove(id)?.let { releaseFrame(it, false) }; throw error }
     }
