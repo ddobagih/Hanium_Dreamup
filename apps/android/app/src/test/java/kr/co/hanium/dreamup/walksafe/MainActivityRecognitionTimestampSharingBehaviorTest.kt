@@ -341,7 +341,7 @@ class MainActivityRecognitionTimestampSharingBehaviorTest {
         MainActivityRefactorSource.composition(source, "frameRecognition")
         val recognition = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/frame/ArFrameRecognitionCapture.kt").readText()
         val copy = MainActivityRefactorSource.member(recognition, "copyFrameRecognitionInput")
-        assertTrue(copy.contains("val ownedFrame = OwnedYuvFrame.copyOf(image)"))
+        assertTrue(copy.contains("val ownedFrame = reused ?: OwnedYuvFrame.copyOf(image)"))
         assertTrue(copy.contains("GrayTrackingFrame.copyFromLuma("))
         assertTrue(copy.indexOf("OwnedYuvFrame.copyOf(image)") in 0 until copy.indexOf("return FrameRecognitionInput("))
         assertTrue(copy.indexOf("GrayTrackingFrame.copyFromLuma(") in 0 until copy.indexOf("return FrameRecognitionInput("))

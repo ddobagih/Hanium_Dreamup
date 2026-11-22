@@ -8817,6 +8817,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
 
     private fun resetVisualTrackingState() = synchronized(frameStateLock) {
         arSessionOwner.observe().provider?.invalidateRecognitionCameraImageTimestamps()
+        if (frameRecognitionHolder.isInitialized()) frameRecognition.clearPixelReference()
         resetTactileDotReferenceDelivery()
         tactileReferenceDelivery.resetCrosswalk()
         invalidateUnknownObjectObservations()

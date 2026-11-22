@@ -47,6 +47,64 @@ class ArFrameCaptureControllerTest {
         assertTrue(f.trace.indexOf("diagnostic") < f.trace.indexOf("runtime"))
     }
 
+    @Test fun repeatedImageReusesColorPlanesButObservesCurrentGrayQualityAndCpuReceipt() {
+        val f = Fixture()
+        // These two source timestamps belong to the same tracked API 33 camera capture.
+        f.frame.timeNs = 306_436_313_060L
+        val cpuNs = 306_430_896_883L
+        fun capture(): FrameRecognitionInput {
+            f.frame.rgb = FramePipelineTestImage(cpuNs)
+            lateinit var input: FrameRecognitionInput
+            f.draw { scope ->
+                input = requireNotNull(scope.recognition?.input)
+                assertEquals(cpuNs, scope.snapshot.cameraImageTimestampNs)
+                assertEquals(1, f.frame.rgb.closes)
+            }
+            return input
+        }
+        val first = capture()
+        val expected = first.cameraFrame.toArgb().pixels
+        first.cameraFrame.toArgb().pixels.fill(0)
+        f.elapsedMs += 7
+        val second = capture()
+        assertSame(first.cameraFrame, second.cameraFrame)
+        assertArrayEquals(expected, second.cameraFrame.toArgb().pixels)
+        assertNotSame(first.gray, second.gray)
+        assertEquals(f.elapsedMs, second.gray?.key?.capturedAtElapsedRealtimeMs)
+        assertNotSame(first.qualityObservation, second.qualityObservation)
+        assertEquals(2, f.frame.cameraAcquisitions)
+    }
+
+    @Test fun changedSourceClockGenerationCropAndRotationCannotInheritOldCapture() {
+        val f = Fixture()
+        var cpuNs = 306_430_896_883L
+        var cropLeft = 0
+        f.frame.timeNs = 306_436_313_060L
+        fun capture(): FrameRecognitionInput {
+            f.frame.rgb = FramePipelineTestImage(cpuNs).also { it.cropLeft = cropLeft }
+            lateinit var input: FrameRecognitionInput
+            f.draw { input = requireNotNull(it.recognition?.input) }
+            return input
+        }
+        var last = capture()
+        fun requiresNewPixels(change: () -> Unit) {
+            change()
+            val next = capture()
+            assertNotSame(last.cameraFrame, next.cameraFrame)
+            last = next
+        }
+        requiresNewPixels { f.frame.timeNs = 306_557_311_722L }
+        requiresNewPixels { cpuNs = 306_551_895_545L }
+        requiresNewPixels { f.arGeneration++ }
+        requiresNewPixels { f.frameGeneration++ }
+        requiresNewPixels { f.epoch = f.epoch.copy(recoveryGeneration = f.epoch.recoveryGeneration + 1) }
+        requiresNewPixels { cropLeft = 1 }
+        assertEquals(1, last.cameraFrame.cropRect.left)
+        requiresNewPixels { f.frame.rotated = true; f.geometryVersion++ }
+        assertEquals(1, last.imageQuarterTurns)
+        requiresNewPixels { f.recognition.clearPixelReference() }
+    }
+
     @Test fun failedCopyDoesNotReacquireOrQualifyDepthWithAClockFallback() {
         val f = Fixture()
         val capture = f.recognition.acquireFrameRecognitionCapture<Long>(f.provider, f.frame, false) {
@@ -226,7 +284,11 @@ class ArFrameCaptureControllerTest {
         var afterUpdate: () -> Unit = {}
         var onQuality: () -> Unit = {}
         val marker = Any()
-        val epoch = WalkRuntimeEpoch("walk", 7L)
+        var epoch = WalkRuntimeEpoch("walk", 7L)
+        var geometryVersion = 3L
+        var frameGeneration = 4
+        var arGeneration = 5L
+        var elapsedMs = 100_000L
         val frame = FakeFrame()
         val session = object : Session() {
             override fun update(): Frame {
@@ -246,7 +308,7 @@ class ArFrameCaptureControllerTest {
             override fun obstacleFeatureEnabled() = true
             override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch) = true
             override fun detectorAvailable() = true
-            override fun geometryVersion() = 3L
+            override fun geometryVersion() = this@Fixture.geometryVersion
             override fun unknownService(): FastSamRuntimeService<UnknownRuntimeAttachment>? = null
             override fun cameraQualityObservation(epoch: WalkRuntimeEpoch, observedAtElapsedRealtimeMs: Long,
                 frameAvailable: Boolean, width: Int, height: Int, yPlaneBuffer: ByteBuffer?,
@@ -258,8 +320,8 @@ class ArFrameCaptureControllerTest {
         }, false, { clockReads++; 100_000L }, { error("Optional diagnostic is disabled") })
         val controller = ArFrameRenderController(lock, object : ArFrameRenderSource<Any, Boolean> {
             override fun foreground(): Boolean { sourceReads++; return true }
-            override fun frameGeneration(): Int { assertTrue(Thread.holdsLock(lock)); return 4 }
-            override fun acquireLease() = FrameArResources(marker, session, provider, preflight, 5L)
+            override fun frameGeneration(): Int { assertTrue(Thread.holdsLock(lock)); return this@Fixture.frameGeneration }
+            override fun acquireLease() = FrameArResources(marker, session, provider, preflight, arGeneration)
             override fun bindTextureIfReady() {}
             override fun textureBound() = true
             override fun leaseIsCurrent(lease: Any): Boolean { assertSame(marker, lease); return sourceCurrent }
@@ -276,7 +338,7 @@ class ArFrameCaptureControllerTest {
             override fun clear() { trace += "clear" }
             override fun drawBackground(frame: Frame) { assertSame(this@Fixture.frame, frame); trace += "draw" }
         }, recognition, object : ArFrameClock {
-            override fun elapsedRealtimeMs(): Long { clockReads++; return 100_000L }
+            override fun elapsedRealtimeMs(): Long { clockReads++; return elapsedMs }
             override fun wallClockMs(): Long { clockReads++; return 1_000L }
         }, object : ArFrameRenderObserver<Any, Boolean> {
             override fun onRenderCallback() { trace += "heartbeat" }
@@ -312,6 +374,7 @@ class ArFrameCaptureControllerTest {
         val cameraValue = FakeCamera()
         var timeNs = 1_000_000_000L
         var cameraAcquisitions = 0
+        var rotated = false
         var depthAcquisitions = 0
         var rawFailure: Exception? = null
         var fullFailure: Exception? = null
@@ -325,6 +388,13 @@ class ArFrameCaptureControllerTest {
         override fun acquireDepthImage16Bits(): Image { fullFailure?.let { throw it }; error("Full depth unavailable") }
         override fun transformCoordinates2d(input: Coordinates2d, values: FloatArray,
             output: Coordinates2d, destination: FloatArray) {
+            if (rotated && input == Coordinates2d.IMAGE_NORMALIZED && output == Coordinates2d.VIEW) {
+                for (i in values.indices step 2) {
+                    destination[i] = -2f * values[i + 1]
+                    destination[i + 1] = 2f * values[i]
+                }
+                return
+            }
             for (i in values.indices) destination[i] = when {
                 input == Coordinates2d.IMAGE_NORMALIZED && output == Coordinates2d.VIEW -> values[i] * 2f
                 output == Coordinates2d.TEXTURE_NORMALIZED -> values[i] / 2f

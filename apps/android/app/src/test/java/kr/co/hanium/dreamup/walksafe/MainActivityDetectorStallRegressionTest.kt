@@ -249,7 +249,7 @@ class MainActivityDetectorStallRegressionTest {
         assertTrue(ReportStaticSourceInspector.appearsInOrder(owned, "copyOwnedFrame()", "close()", "return CameraFallbackFrameInput("))
         val recognition = owner("runtime/vision/frame/ArFrameRecognitionCapture")
         assertTrue(recognition.contains("packet?.image?.use(copyInput)"))
-        assertTrue(recognition.contains("val ownedFrame = OwnedYuvFrame.copyOf(image)"))
+        assertTrue(recognition.contains("val ownedFrame = reused ?: OwnedYuvFrame.copyOf(image)"))
         val invocation = owner("runtime/vision/primary/PrimaryDetectorInvocationWorker")
         assertTrue(ReportStaticSourceInspector.appearsInOrder(invocation, "val ownedFrame = copyOwnedFrame()",
             "detectorOwner.beginNativeFlight(", "detectorOwner.detectOriented(ownedFrame,"))

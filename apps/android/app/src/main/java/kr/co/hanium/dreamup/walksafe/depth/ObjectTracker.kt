@@ -548,7 +548,7 @@ class ObjectTracker(
             }
         }
         // S11-20: weak neighbors need not erase a complete, strongly separated correspondence.
-        // Count changes, tied costs and crossing paths still cannot inherit the old identities.
+        // A local count change, tied costs or crossing paths still prevent the group from inheriting IDs.
         val distinctMatches = completeDistinctMatches(candidates,
             eligibleTrackIndicesByClass.filterKeys { it !in completeAnchoredClasses },
             geometryIndicesByClass, geometries, timestampMs, detectorSourceOnly, currentTimestampMs)
@@ -920,7 +920,7 @@ class ObjectTracker(
         return track.latestDetectionGeometry?.let { track.lastDetectionAtMs to it }
     }
 
-    /** Only a complete class population can use dominant costs instead of graph degree one. */
+    /** Dominant costs require complete correspondence within the same observed population. */
     private fun completeDistinctMatches(
         candidates: List<MatchingCandidate>, tracksByClass: Map<String, List<Int>>,
         geometriesByClass: Map<String, List<Int>>, geometries: List<ObjectGeometry>,
@@ -928,8 +928,41 @@ class ObjectTracker(
     ): List<MatchingCandidate> {
         val byTrack = candidates.groupBy { it.trackIndex }
         val byGeometry = candidates.groupBy { it.geometryIndex }
-        return tracksByClass.flatMap classMatches@ { (className, trackIndices) ->
+        fun reference(index: Int): Pair<Long, ObjectGeometry>? {
+            val track = tracks[index]
+            return if (detectorSourceOnly) sourceReference(track, timestampMs, currentTimestampMs)
+                else track.latestGeometry?.let { track.lastSeenAtMs to it }
+        }
+        val populations = tracksByClass.flatMap { (className, trackIndices) ->
             val geometryIndices = geometriesByClass[className].orEmpty()
+            when {
+                trackIndices.size < 2 || geometryIndices.size < 2 -> emptyList()
+                trackIndices.size == geometryIndices.size -> listOf(MatchingPopulation(trackIndices, geometryIndices))
+                else -> {
+                    // Changing the count at one edge of the image need not split a distant pair.
+                    // Include every old and new box, even when it has no plausible match.
+                    val previous = trackIndices.associateWith { reference(it) ?: return@flatMap emptyList() }
+                    val observedAt = previous.values.first().first
+                    if (timestampMs - observedAt !in 0L..maxObservationGapMs ||
+                        previous.values.any { it.first != observedAt }) return@flatMap emptyList()
+                    val boxes = previous.mapValues { it.value.second.bboxNorm }.toMutableMap()
+                    for (index in geometryIndices) boxes[tracks.size + index] = geometries[index].bboxNorm
+                    // An unlocalized or empty observation cannot establish a clear image boundary.
+                    if (boxes.values.any {
+                            it.x !in 0f..1f || it.y !in 0f..1f || it.width <= 0f || it.height <= 0f ||
+                                it.x + it.width !in 0f..1f || it.y + it.height !in 0f..1f
+                        }) return@flatMap emptyList()
+                    val edges = trackIndices.flatMap { byTrack[it].orEmpty() }
+                    val columns = associationBands(boxes.mapValues { (_, box) -> box.x to box.x + box.width }, edges)
+                    val rows = associationBands(boxes.mapValues { (_, box) -> box.y to box.y + box.height }, edges)
+                    boxes.keys.groupBy { columns.getValue(it) to rows.getValue(it) }.values.map { nodes ->
+                        val (old, current) = nodes.partition { it < tracks.size }
+                        MatchingPopulation(old, current.map { it - tracks.size })
+                    }
+                }
+            }
+        }
+        return populations.flatMap classMatches@ { (trackIndices, geometryIndices) ->
             if (trackIndices.size < 2 || trackIndices.size != geometryIndices.size) return@classMatches emptyList()
             val winners = trackIndices.mapNotNull { index ->
                 val choices = byTrack[index].orEmpty()
@@ -945,11 +978,7 @@ class ObjectTracker(
             }
             if (winners.size != trackIndices.size ||
                 winners.map { it.geometryIndex }.toSet() != geometryIndices.toSet()) return@classMatches emptyList()
-            val references = winners.map { candidate ->
-                val track = tracks[candidate.trackIndex]
-                if (detectorSourceOnly) sourceReference(track, timestampMs, currentTimestampMs)
-                else track.latestGeometry?.let { track.lastSeenAtMs to it }
-            }
+            val references = winners.map { reference(it.trackIndex) }
             // Different observation times cannot define one shared pair trajectory.
             if (references.any { it == null } || references.map { it?.first }.distinct().size != 1 ||
                 references.any { timestampMs - requireNotNull(it).first !in 0L..maxObservationGapMs }
@@ -963,6 +992,30 @@ class ObjectTracker(
                     )) return@classMatches emptyList()
             }
             winners
+        }
+    }
+
+    private data class MatchingPopulation(val tracks: List<Int>, val geometries: List<Int>)
+
+    /** An empty image band is a boundary only if no candidate motion crosses it, including center-only alternatives. */
+    private fun associationBands(
+        intervals: Map<Int, Pair<Float, Float>>, candidates: List<MatchingCandidate>,
+    ): Map<Int, Int> {
+        val ends = intervals.mapValues { it.value.second }.toMutableMap()
+        for (candidate in candidates) {
+            val old = candidate.trackIndex
+            val current = tracks.size + candidate.geometryIndex
+            val a = intervals.getValue(old)
+            val b = intervals.getValue(current)
+            val first = if (a.first <= b.first) old else current
+            ends[first] = maxOf(ends.getValue(first), a.second, b.second)
+        }
+        var region = 0
+        var end = Float.NEGATIVE_INFINITY
+        return intervals.keys.sortedBy { intervals.getValue(it).first }.associateWith { index ->
+            if (intervals.getValue(index).first > end) region++
+            end = maxOf(end, ends.getValue(index))
+            region
         }
     }
 

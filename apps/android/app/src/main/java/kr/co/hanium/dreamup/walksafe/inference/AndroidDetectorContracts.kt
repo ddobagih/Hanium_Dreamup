@@ -46,6 +46,18 @@ class OwnedYuvFrame private constructor(
     private fun uBuffer(): ByteBuffer = ByteBuffer.wrap(u).asReadOnlyBuffer()
     private fun vBuffer(): ByteBuffer = ByteBuffer.wrap(v).asReadOnlyBuffer()
 
+    /** The caller separately establishes that both native timestamps identify the same AR capture. */
+    internal fun matchesImageLayout(image: Image): Boolean {
+        if (image.format != ImageFormat.YUV_420_888 || image.width != width || image.height != height ||
+            YuvCropRect.fromRect(image.cropRect) != cropRect || YuvColorConversion.fromImage(image) != colorConversion) return false
+        val planes = image.planes
+        if (planes.size < 3) return false
+        return planes[0].rowStride == yRowStride && planes[0].pixelStride == yPixelStride &&
+            planes[1].rowStride == uvRowStride && planes[1].pixelStride == uvPixelStride &&
+            planes[2].rowStride == uvRowStride && planes[2].pixelStride == uvPixelStride &&
+            planes[0].buffer.limit() == y.size && planes[1].buffer.limit() == u.size && planes[2].buffer.limit() == v.size
+    }
+
     companion object {
         fun copyOf(image: Image): OwnedYuvFrame = copyOf(image, image.cropRect)
 

@@ -43,6 +43,53 @@ class ObjectTrackerClosePairRegressionTest {
     }
 
     @Test
+    fun aDistantArrivalAndDeparturePreserveTheObservedPair() {
+        // Right-side people from consecutive MOT17-09 captures 145 and 146, plus the left-edge arrival.
+        // Transpose the boxes to exercise separation on the other image axis as well.
+        for (transpose in listOf(false, true)) {
+            val tracker = ObjectTracker()
+            fun person(index: Int, x: Float, y: Float, right: Float, bottom: Float): IndexedObjectGeometry {
+                val box = if (transpose) RectNorm(y, x, bottom - y, right - x)
+                    else RectNorm(x, y, right - x, bottom - y)
+                return IndexedObjectGeometry(index, shape(box))
+            }
+            val before = listOf(person(0, .497f, .212f, .689f, .941f), person(1, .661f, .117f, .820f, .964f))
+            val after = listOf(person(1, .657f, .111f, .817f, .969f), person(0, .492f, .213f, .680f, .950f))
+            val entrant = person(2, 0f, .460f, .034f, .759f)
+            val initial = tracker.updateWithAssignments(before, 1_000L).associate { it.sourceDetectionIndex to it.track.trackId }
+            val arrived = tracker.updateWithAssignments(listOf(entrant) + after, 1_033L)
+            assertEquals(initial, arrived.filter { it.sourceDetectionIndex != 2 }.associate { it.sourceDetectionIndex to it.track.trackId })
+            assertEquals(1, arrived.single { it.sourceDetectionIndex == 2 }.track.ageFrames)
+            val departed = tracker.updateWithAssignments(after.reversed(), 1_066L)
+            assertEquals(initial, departed.associate { it.sourceDetectionIndex to it.track.trackId })
+            assertTrue(departed.all { it.track.ageFrames == 3 && it.track.stable })
+        }
+    }
+
+    @Test
+    fun aPeerFromADifferentObservationTimeCannotEstablishADistantBoundary() {
+        val tracker = ObjectTracker()
+        val initial = tracker.updateSourceWithAssignments(pair(0f) + IndexedObjectGeometry(2, shape(.80f)), 1_000L)
+        val pairIds = initial.filter { it.sourceDetectionIndex != 2 }.map { it.track.trackId }.toSet()
+        val peerId = initial.single { it.sourceDetectionIndex == 2 }.track.trackId
+        assertEquals(1, tracker.applyTrackedObservations(
+            listOf(peerId to shape(.79f)), 1_050L, budgetDeferredTrackIds = pairIds,
+        ).size)
+        val next = tracker.updateSourceWithAssignments(pair(.02f), 1_100L)
+        assertEquals(2, next.size)
+        assertTrue(next.none { it.track.trackId in pairIds })
+    }
+
+    @Test
+    fun aCenterOnlyCompetitorAcrossAnEmptyImageStripStillPreventsACompletePair() {
+        val tracker = ObjectTracker()
+        val initial = tracker.updateWithAssignments(pair(0f), 1_000L).map { it.track.trackId }.toSet()
+        val current = tracker.updateWithAssignments(pair(.02f) + IndexedObjectGeometry(2, shape(.59f)), 1_100L)
+        assertEquals(3, current.size)
+        assertTrue(current.none { it.track.trackId in initial })
+    }
+
+    @Test
     fun overlappingPairStillStartsNewIdsEvenWhenEachCostWinnerIsStrong() {
         val tracker = ObjectTracker()
         fun overlapPair(shift: Float) = listOf(.20f, .32f).mapIndexed { index, x ->
@@ -78,8 +125,9 @@ class ObjectTrackerClosePairRegressionTest {
         IndexedObjectGeometry(index, shape(x + shift))
     }
 
-    private fun shape(x: Float): ObjectGeometry {
-        val bbox = RectNorm(x, .35f, .20f, .30f)
+    private fun shape(x: Float) = shape(RectNorm(x, .35f, .20f, .30f))
+
+    private fun shape(bbox: RectNorm): ObjectGeometry {
         return ObjectGeometry("person", .9f, bbox, bboxPolygon(bbox, erosionRatio = 0f), bbox.area,
             bbox.center, Point2(bbox.center.x, bbox.y + bbox.height))
     }

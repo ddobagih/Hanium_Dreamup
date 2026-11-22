@@ -6,7 +6,7 @@ import java.nio.ByteBuffer;
 /** SDK package access only; owned 2x2 YUV fixture, with observable timestamp/close calls. */
 public final class FramePipelineTestImage extends Image {
     public final long originalTimestampNs;
-    public int closes, timestampReads;
+    public int closes, timestampReads, cropLeft;
     public boolean rejectTimestamp;
     public FramePipelineTestImage(long timestampNs) { originalTimestampNs = timestampNs; }
     public int getFormat() { return 35; }
@@ -18,7 +18,7 @@ public final class FramePipelineTestImage extends Image {
         return originalTimestampNs;
     }
     public Rect getCropRect() {
-        Rect rect = new Rect(); rect.left = 0; rect.top = 0; rect.right = 2; rect.bottom = 2; return rect;
+        Rect rect = new Rect(); rect.left = cropLeft; rect.top = 0; rect.right = 2; rect.bottom = 2; return rect;
     }
     public Plane[] getPlanes() {
         return new Plane[] { plane(2, new byte[] {77,77,77,77}),
