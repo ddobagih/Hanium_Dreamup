@@ -56,7 +56,7 @@ internal object ProximityDepthDisplay {
         displayAtElapsedRealtimeMs: Long,
     ): Long? {
         val distance = output.riskDistanceM ?: return null
-        if (!output.source.metric || !distance.isFinite() || distance <= 0f) return null
+        if (output.namedDisplayDepthContested || !output.source.metric || !distance.isFinite() || distance <= 0f) return null
         val capturedAtMs = capturedAtElapsedRealtimeMs ?: return null
         val depthObservedAtMs = output.depthObservedAtMs ?: return null
         if (capturedAtMs < 0L || displayAtElapsedRealtimeMs < capturedAtMs ||

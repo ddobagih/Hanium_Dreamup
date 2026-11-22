@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.depth
 
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -17,17 +18,18 @@ private data class DepthCandidate(
     val y: Int,
     val row: Int,
     val column: Int,
-    val rowPixels: IntArray,
+    val rowPixels: List<Int>,
 ) {
-    fun isAdjacentTo(other: DepthCandidate): Boolean {
-        if (abs(row - other.row) > 1) return false
-        if (rowPixels.size == other.rowPixels.size) return abs(column - other.column) <= 1
-        // Across unequal row densities, align by the closest actual sample position first.
-        // Its immediate neighbors cover both diagonal directions without skipping grid cells.
-        return includesNeighborColumnAt(other.x) || other.includesNeighborColumnAt(x)
-    }
+    fun isAdjacentTo(other: DepthCandidate): Boolean = abs(row - other.row) <= 1 &&
+        adjacentSampleColumns(column, rowPixels, other.column, other.rowPixels)
+}
 
-    private fun includesNeighborColumnAt(pixelX: Int): Boolean {
+/** On unequal rows, align the actual sampled pixels before checking the neighboring columns. */
+internal fun adjacentSampleColumns(column: Int, rowPixels: List<Int>, otherColumn: Int, otherPixels: List<Int>): Boolean {
+    if (rowPixels.size == otherPixels.size || rowPixels.isEmpty() || otherPixels.isEmpty()) {
+        return abs(column - otherColumn) <= 1
+    }
+    fun includesNeighborColumnAt(column: Int, rowPixels: List<Int>, pixelX: Int): Boolean {
         val match = rowPixels.binarySearch(pixelX)
         if (match >= 0) return abs(column - match) <= 1
         val right = -match - 1
@@ -40,6 +42,8 @@ private data class DepthCandidate(
         return (leftDistance <= rightDistance && abs(column - left) <= 1) ||
             (rightDistance <= leftDistance && abs(column - right) <= 1)
     }
+    return includesNeighborColumnAt(column, rowPixels, otherPixels[otherColumn]) ||
+        includesNeighborColumnAt(otherColumn, otherPixels, rowPixels[column])
 }
 
 private data class DepthPixelBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -47,6 +51,12 @@ private data class DepthPixelBounds(val left: Int, val top: Int, val right: Int,
     val height get() = bottom - top + 1
     val area get() = width.toLong() * height
 }
+
+/** Calibrated normalized UV locates a pixel at its center between the texture edges. */
+internal fun depthPixelCenter(x: Int, y: Int, width: Int, height: Int) =
+    Point2((x + .5f) / width, (y + .5f) / height)
+
+internal fun depthCellAt(uv: Float, size: Int) = floor(uv * size).toInt()
 
 data class DepthImage16(
     val width: Int,
@@ -125,14 +135,14 @@ class DepthSampler {
                 (confidenceImage.width != depthImage.width || confidenceImage.height != depthImage.height))
         ) return null
 
-        val centerX = (contactDepthNorm.x * (depthImage.width - 1)).roundToInt()
-        val centerY = (contactDepthNorm.y * (depthImage.height - 1)).roundToInt()
+        val centerX = depthCellAt(contactDepthNorm.x, depthImage.width)
+        val centerY = depthCellAt(contactDepthNorm.y, depthImage.height)
+        if (centerX !in 0 until depthImage.width || centerY !in 0 until depthImage.height) return null
         val depths = mutableListOf<Float>()
         var eligiblePixels = 0
         for (y in max(0, centerY - CONTACT_RADIUS_PX)..min(depthImage.height - 1, centerY + CONTACT_RADIUS_PX)) {
             for (x in max(0, centerX - CONTACT_RADIUS_PX)..min(depthImage.width - 1, centerX + CONTACT_RADIUS_PX)) {
-                val point = Point2(x / max(1f, (depthImage.width - 1).toFloat()),
-                    y / max(1f, (depthImage.height - 1).toFloat()))
+                val point = depthPixelCenter(x, y, depthImage.width, depthImage.height)
                 if (!pointInPolygon(point, polygonDepthNorm)) continue
                 eligiblePixels += 1
                 val depth = depthImage.depthMetersAt(x, y) ?: continue
@@ -167,10 +177,11 @@ class DepthSampler {
             (confidenceImage != null && (confidenceImage.width != depthImage.width || confidenceImage.height != depthImage.height)) ||
             polygonDepthNorm.size < 3 || !pointInPolygon(pointDepthNorm, polygonDepthNorm)
         ) return null
-        val x = (pointDepthNorm.x * (depthImage.width - 1)).roundToInt()
-        val y = (pointDepthNorm.y * (depthImage.height - 1)).roundToInt()
-        val pixel = Point2(x / max(1f, (depthImage.width - 1).toFloat()),
-            y / max(1f, (depthImage.height - 1).toFloat()))
+        // Frozen camera-to-texture mapping uses pixel edges. Recover the cell and test its center.
+        val x = depthCellAt(pointDepthNorm.x, depthImage.width)
+        val y = depthCellAt(pointDepthNorm.y, depthImage.height)
+        if (x !in 0 until depthImage.width || y !in 0 until depthImage.height) return null
+        val pixel = depthPixelCenter(x, y, depthImage.width, depthImage.height)
         if (!pointInPolygon(pixel, polygonDepthNorm)) return null
         val depth = depthImage.depthMetersAt(x, y)?.takeIf { it in motionSampleOptions.minDepthM..motionSampleOptions.maxDepthM } ?: return null
         if (minConfidence != null && (confidenceImage?.confidenceAt(x, y) ?: 0f) < minConfidence) return null
@@ -197,8 +208,7 @@ class DepthSampler {
         val candidates = candidatePixels(depthImage.width, depthImage.height, polygon, bounds, options.maxSamples)
             .filter { candidate ->
                 // Centroid contraction can leave a concave mask; never sample outside the source.
-                pointInPolygon(Point2(candidate.x / max(1f, (depthImage.width - 1).toFloat()),
-                    candidate.y / max(1f, (depthImage.height - 1).toFloat())), polygonDepthNorm)
+                pointInPolygon(depthPixelCenter(candidate.x, candidate.y, depthImage.width, depthImage.height), polygonDepthNorm)
             }
         var invalidZero = 0
         var tooNear = 0
@@ -251,10 +261,10 @@ class DepthSampler {
         val maxX = polygonNorm.maxOf { it.x }.coerceIn(0f, 1f)
         val minY = polygonNorm.minOf { it.y }.coerceIn(0f, 1f)
         val maxY = polygonNorm.maxOf { it.y }.coerceIn(0f, 1f)
-        val left = floor(minX * (width - 1)).toInt().coerceIn(0, width - 1)
-        val right = floor(maxX * (width - 1)).toInt().coerceIn(0, width - 1)
-        val top = floor(minY * (height - 1)).toInt().coerceIn(0, height - 1)
-        val bottom = floor(maxY * (height - 1)).toInt().coerceIn(0, height - 1)
+        val left = ceil(minX * width - .5f).toInt().coerceAtLeast(0)
+        val right = floor(maxX * width - .5f).toInt().coerceAtMost(width - 1)
+        val top = ceil(minY * height - .5f).toInt().coerceAtLeast(0)
+        val bottom = floor(maxY * height - .5f).toInt().coerceAtMost(height - 1)
         return DepthPixelBounds(left, top, right, bottom)
     }
 
@@ -282,12 +292,12 @@ class DepthSampler {
         for (row in 0L until rowCount) {
             val columnCount = baseColumns + (if (row < remainder) 1L else 0L)
             val y = bounds.top + (((2L * row + 1L) * boxHeight - 1L) / (2L * rowCount)).toInt()
-            val rowPixels = IntArray(columnCount.toInt()) { column ->
+            val rowPixels = List(columnCount.toInt()) { column ->
                 bounds.left + (((2L * column + 1L) * boxWidth - 1L) / (2L * columnCount)).toInt()
             }
             for (column in rowPixels.indices) {
                 val x = rowPixels[column]
-                val norm = Point2(x / max(1f, (width - 1).toFloat()), y / max(1f, (height - 1).toFloat()))
+                val norm = depthPixelCenter(x, y, width, height)
                 if (pointInPolygon(norm, polygonNorm)) {
                     points += DepthCandidate(
                         x = x,
@@ -310,6 +320,12 @@ class DepthSampler {
         val totalSampleCount = candidates.size
         val sortedDepths = samples.map { it.depthM }.sorted()
         val med = percentile(sortedDepths, 0.5f) ?: return emptyStats(samples.size, totalSampleCount)
+        // With two equally represented separated surfaces an interpolated midpoint has no measured support.
+        // A large MAD from those same surfaces would otherwise let the invented distance through.
+        val lowerMiddle = sortedDepths[(sortedDepths.size - 1) / 2]
+        if (samples.size >= options.minValidSamples && med - lowerMiddle > options.minOutlierBandM) {
+            return emptyStats(samples.size, totalSampleCount, foregroundAmbiguous = true)
+        }
         val deviations = sortedDepths.map { abs(it - med) }.sorted()
         val mad = percentile(deviations, 0.5f) ?: 0f
         val band = max(options.minOutlierBandM, mad * options.outlierMadK)
@@ -357,9 +373,12 @@ class DepthSampler {
             outlierRatio = outlierRatio.coerceIn(0f, 1f),
             spatialCoverage = longAxisCoverage(candidates, kept),
             surfaceSamples = kept.map { sample -> DepthSurfaceSample(
-                Point2((sample.candidate.x + .5f) / width, (sample.candidate.y + .5f) / height),
+                depthPixelCenter(sample.candidate.x, sample.candidate.y, width, height),
                 sample.depthM, sample.confidence,
+                sample.candidate.row, sample.candidate.column, sample.candidate.rowPixels,
             ) },
+            supportedUpperDepthM = sortedDepths[sortedDepths.size -
+                max(options.minValidSamples, ceil(sortedDepths.size * .20).toInt()).coerceAtLeast(1)],
         )
     }
 
@@ -375,8 +394,6 @@ class DepthSampler {
         depth: DepthImage16, confidence: ConfidenceImage8?, polygon: List<Point2>, originalPolygon: List<Point2>,
         bounds: DepthPixelBounds, nearThresholdM: Float, minConfidence: Float?,
     ): Boolean {
-        val xScale = max(1, depth.width - 1).toFloat()
-        val yScale = max(1, depth.height - 1).toFloat()
         val nearThresholdMm = nearThresholdM * 1000f
         fun isNear(x: Int, y: Int): Boolean {
             if (x !in bounds.left..bounds.right || y !in bounds.top..bounds.bottom) return false
@@ -385,7 +402,7 @@ class DepthSampler {
             if (minConfidence != null && confidence != null && (confidence.confidenceAt(x, y) ?: 0f) < minConfidence) {
                 return false
             }
-            val point = Point2(x / xScale, y / yScale)
+            val point = depthPixelCenter(x, y, depth.width, depth.height)
             return pointInPolygon(point, polygon) && pointInPolygon(point, originalPolygon)
         }
         fun hasRun(x: Int, y: Int): Boolean =

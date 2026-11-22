@@ -320,7 +320,9 @@ class ObjectDepthRuntimePipeline(
         riskGuidanceNowElapsedRealtimeMs: Long? = capturedAtElapsedRealtimeMs,
     ): List<TrackedObjectDepth> {
         val captureTimes = depthCaptureClock.observe(snapshot, timestampMs, capturedAtElapsedRealtimeMs)
-        return tracks.filter { it.missedFrames == 0 }.mapNotNull { track ->
+        val observed = tracks.filter { it.missedFrames == 0 }
+        val people = observed.mapNotNull { it.latestGeometry }.filter { it.className.equals("person", ignoreCase = true) }
+        return observed.mapNotNull { track ->
             val geometry = track.latestGeometry ?: return@mapNotNull null
             val hasValidatedRawPair = snapshot.rawConfidenceMatchesRawDepth
             estimator.estimate(
@@ -328,6 +330,9 @@ class ObjectDepthRuntimePipeline(
                     frameId = frameId,
                     timestampMs = timestampMs,
                     geometry = geometry,
+                    competingPeople = if (people.size > 1 && geometry.className.equals("person", ignoreCase = true)) {
+                        people.filter { it !== geometry && bboxIoU(it.bboxNorm, geometry.bboxNorm) > 0f }
+                    } else emptyList(),
                     track = track,
                     mapper = mapper,
                     rawDepth = snapshot.rawDepth?.takeIf { hasValidatedRawPair },

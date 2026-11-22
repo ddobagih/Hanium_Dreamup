@@ -81,7 +81,11 @@ class UnknownSpatialFixedDataEvaluationTest {
                 assertTrue(action.message.startsWith("멈추세요."))
                 assertTrue("${item.getString("id")} measured briefing", distanceBriefing?.contains("카메라에서") == true)
             }
+            // The preregistered v6 labels use a 3 m display limit. These front-facing
+            // fixtures now fall in the integrated app's measured, display-only band.
+            val extendedDisplayCase = item.getString("id") in setOf("frontal_just_outside_3m", "approaching_outside_3m")
             rows.put(JSONObject().put("id", item.getString("id")).put("label", item.getString("label"))
+                .put("integratedExpectedShow", extendedDisplayCase || item.getBoolean("expectedShow"))
                 .put("rawCandidateCount", 1).put("worldSampleCount", samples.size).put("maskArea", mask.area)
                 .put("show", selection.show).put("warningCandidate", selection.warningCandidate).put("selectionReason", selection.reason)
                 .put("spatialDisposition", spatial.disposition.name).put("spatialReason", spatial.reason)
@@ -112,7 +116,7 @@ class UnknownSpatialFixedDataEvaluationTest {
             }
             if (row.getString("id") in listOf("broad_connected_floor", "left_side_wall", "right_side_wall",
                     "frontal_just_outside_3m", "approaching_outside_3m", "reused_depth_frontal_obstacle")) {
-                assertEquals("${row.getString("id")}: ${row.getString("selectionReason")}", false, row.getBoolean("show"))
+                assertEquals("${row.getString("id")}: ${row.getString("selectionReason")}", row.getBoolean("integratedExpectedShow"), row.getBoolean("show"))
                 assertEquals(row.getString("id"), false, row.getBoolean("warningCandidate"))
                 assertEquals(row.getString("id"), 0, row.getInt("queueActionCount"))
             }

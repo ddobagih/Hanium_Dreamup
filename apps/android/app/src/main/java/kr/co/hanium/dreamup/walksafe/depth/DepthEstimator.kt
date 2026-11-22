@@ -32,7 +32,13 @@ data class ObjectDepthInput(
     val materialPoint: VisualMaterialPoint? = null,
     /** Current visual capture's elapsed receipt, independent of AR Frame and depth clocks. */
     val capturedAtElapsedRealtimeMs: Long? = null,
+    /** Other observed people from the same visual capture whose detector boxes overlap this one. */
+    val competingPeople: List<ObjectGeometry> = emptyList(),
 )
+
+internal const val PERSON_P20_MARGIN_M = .20f
+internal const val MIN_RAW_VALID_SAMPLES = 30
+internal const val MIN_FULL_VALID_SAMPLES = 50
 
 /** Only current, valid rotation-corrected image geometry can support a screen-side phrase. */
 internal fun ObjectGeometry.cameraScreenLateralPosition(): CameraScreenLateralPosition {
@@ -219,7 +225,10 @@ class ObjectDepthEstimator(
         val userRisk = conservativeRiskDistance(input.geometry.className, stats, input.groundDistanceM,
             input.geometry.centerNorm, cameraPose?.takeIf { interpretPose })
         val spatialPoint = materialPointInAnchor(source, stats, input, cameraPose)
-        val proximityOnly = spatiallyLimited || (input.rawDepthMotionOnly && source != DepthSource.ARCORE_RAW_DEPTH)
+        val surface = cameraPose?.let { measuredSurface(stats, input.mapper, it) }
+        val competing = contestedPersonDepth(input, source, stats, surface?.points)
+        val contestedZ = competing == PersonDepthConflict.SURFACE_AND_DISPLAY_Z
+        val proximityOnly = spatiallyLimited || contestedZ || (input.rawDepthMotionOnly && source != DepthSource.ARCORE_RAW_DEPTH)
         val metricObservationAccepted = tracker.recordDistance(
             track = input.track,
             distanceM = riskDistance,
@@ -285,8 +294,9 @@ class ObjectDepthEstimator(
             ),
             nowMs = input.timestampMs,
         )
-        // S11-6-F1: limited evidence neither seeds nor extends a short-gap distance prediction.
-        if (metricObservationAccepted && !spatiallyLimited) {
+        // Named Z and its pose projections share the same depth returns. A separate ground
+        // observation can still supply this frame's display, while conflicting Z cannot seed a gap.
+        if (metricObservationAccepted && !spatiallyLimited && !contestedZ) {
             input.track.depthGap.observe(input, source, stats, riskDistance, confidence.finalScore, cameraPose,
                 spatialPoint?.second, kinematics.motionEstimate,
                 materialPoint = input.materialPoint?.takeIf { it.id === spatialPoint?.first })
@@ -303,7 +313,8 @@ class ObjectDepthEstimator(
             userFacing = userFacing,
             contactDepth = contactDepth,
         ).copy(
-            measuredSurfaceRangeM = cameraPose?.let { measuredSurfaceRange(stats, input.mapper, it) },
+            measuredSurfaceRangeM = surface?.rangeM?.takeIf { competing == null },
+            namedDisplayDepthContested = contestedZ && userRisk?.kind != RiskDistanceKind.GROUND_DISTANCE,
             riskDistanceKind = userRisk?.kind,
             horizontalDistanceM = userRisk?.horizontalM,
             spatialCoverageLimited = spatiallyLimited,
@@ -515,7 +526,7 @@ class ObjectDepthEstimator(
         val p20 = stats.p20M ?: median
         return when {
             isTactileBlockClass(className) -> p20
-            className.equals("person", ignoreCase = true) -> minOf(median, p20 + 0.20f)
+            className.equals("person", ignoreCase = true) -> minOf(median, p20 + PERSON_P20_MARGIN_M)
             else -> p20
         }
     }
@@ -658,8 +669,6 @@ class ObjectDepthEstimator(
     }
 
     private companion object {
-        const val MIN_RAW_VALID_SAMPLES = 30
-        const val MIN_FULL_VALID_SAMPLES = 50
         const val RAW_CONFIDENCE_MIN = 0.35f
         const val TARGET_SAMPLES = 160
         const val MIN_GOOD_MASK_AREA_NORM = 0.003f

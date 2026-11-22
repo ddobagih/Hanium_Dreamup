@@ -50,4 +50,27 @@ class ObstacleDistanceBriefingTest {
         assertEquals(1.8f, nearestCoherentMeasuredRange(listOf(.4f, 1.8f, 1.82f, 1.85f, 3f, 3f, 3f))!!, .00001f)
         assertNull(nearestCoherentMeasuredRange(listOf(1f, 2f, 3f, Float.NaN)))
     }
+
+    @Test fun separatedReturnsAtTheSameRangeCannotBecomeASpokenSurface() {
+        assertEquals(2f, namedSurfaceRange(setOf(4 to 4, 11 to 11, 17 to 17))!!, .001f)
+    }
+
+    @Test fun contiguousNearReturnsKeepTheNearerSpokenSurface() {
+        assertEquals(1.8f, namedSurfaceRange(setOf(9 to 10, 10 to 10, 11 to 10))!!, .001f)
+    }
+
+    private fun namedSurfaceRange(nearPixels: Set<Pair<Int, Int>>): Float? {
+        val side = 20
+        val depth = DepthImage16(side, side, IntArray(side * side) {
+            if (it % side to it / side in nearPixels) 1800 else 2000
+        })
+        val stats = DepthSampler().sampleObjectDepth(depth, null,
+            bboxPolygon(RectNorm(0f, 0f, 1f, 1f), 0f), DepthSampleOptions(minConfidence = null))
+        val mapper = LetterboxCoordinateMapper(
+            ModelInputTransform(side, side, side, side, 1f, 0f, 0f), ImageSize(side, side),
+        )
+        val pose = CameraPoseEvidence(1, 1, 0f, 0f, 0f, 0f, 0f, -1f,
+            CameraImageProjection(side, side, 10_000f, 10_000f, 10f, 10f, 1f, 0f, 0f, 0f, 1f, 0f))
+        return measuredSurfaceRange(stats, mapper, pose)
+    }
 }

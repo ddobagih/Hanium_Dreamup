@@ -23,8 +23,8 @@ class UnknownSelectionFixedDataEvaluationTest {
         val repetitions = System.getProperty("walksafe.unknownSelection.repetitions", "25").toInt()
         require(repetitions > 0)
         val inputs = input.getJSONArray("cases")
-        val expectationMode = System.getProperty("walksafe.unknownSelection.expectations", "v6-range-contract")
-        require(expectationMode in listOf("historical", "v6-range-contract", "report-only"))
+        val expectationMode = System.getProperty("walksafe.unknownSelection.expectations", "measured-display-5m")
+        require(expectationMode in listOf("historical", "v6-range-contract", "measured-display-5m", "report-only"))
         val historicalConflicts = JSONArray()
         for (index in 0 until inputs.length()) {
             val values = JSONObject(defaults.toString())
@@ -88,15 +88,21 @@ class UnknownSelectionFixedDataEvaluationTest {
             val case = inputs.getJSONObject(index)
             val selected = rows.getJSONObject(index).getJSONObject("current")
             if (expectationMode == "report-only") continue
-            if (expectationMode == "v6-range-contract") {
+            if (expectationMode == "v6-range-contract" || expectationMode == "measured-display-5m") {
                 val values = JSONObject(defaults.toString())
                 case.keys().forEach { key -> values.put(key, case.get(key)) }
                 val distance = if (values.isNull("distanceM")) null else values.getDouble("distanceM")
-                val hasInRangeMetric = DepthSource.valueOf(values.getString("source")).metric &&
-                    distance != null && distance.isFinite() && distance > 0.0 && distance <= 3.0
-                if (!hasInRangeMetric) {
-                    assertEquals("${case.getString("id")} lacks current measured range within 3 m", false, selected.getBoolean("show"))
-                    assertEquals(case.getString("id"), false, selected.getBoolean("warningCandidate"))
+                val id = case.getString("id")
+                val measured = distance?.takeIf { DepthSource.valueOf(values.getString("source")).metric && it.isFinite() && it > 0.0 }
+                val displayLimit = if (expectationMode == "v6-range-contract") 3.0 else 5.0
+                if (measured == null || measured > displayLimit) {
+                    assertEquals("$id exceeds the measured display contract", false, selected.getBoolean("show"))
+                }
+                if (measured == null || measured > 3.0) {
+                    assertEquals("$id exceeds the warning contract", false, selected.getBoolean("warningCandidate"))
+                }
+                if (expectationMode == "measured-display-5m" && id == "verified_compact_nuisance_500cm") {
+                    assertTrue("$id is visible at the measured display boundary", selected.getBoolean("show"))
                 }
                 continue
             }

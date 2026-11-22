@@ -171,8 +171,9 @@ class MaterialPointTrackingPipelineTest {
                 val row = result.observations.single()
                 val millimeters = IntArray(10_000) { if (at == rawMissingAt) 0 else depthMm }
                 row.materialPoint?.imagePointNorm?.let { point ->
-                    val x = kotlin.math.round(point.x * 99).toInt()
-                    val y = kotlin.math.round(point.y * 99).toInt()
+                    // Mark the calibrated depth cell containing the tracked texture point.
+                    val x = (point.x * 100).toInt()
+                    val y = (point.y * 100).toInt()
                     if (at == invalidPointAt) millimeters[y * 100 + x] = 0
                     if (at == differentPointDepthAt) millimeters[y * 100 + x] = 6_000
                 }
