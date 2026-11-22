@@ -198,9 +198,33 @@ class UnknownSpatialRelevanceTest {
         assertTrue(travel.reason.contains("measured_travel_direction"))
     }
 
+    @Test fun sideOfAnObjectCannotSupplyTheNearRangeForItsFartherPartInThePath() {
+        val outside = patch(x = .85f, y = 1.5f, z = .12f)
+        val first = output().copy(trackAgeFrames = 1, trackStableMs = 0)
+        val mixed = UnknownSpatialRelevance.evaluate(outside + patch(y = 1.5f, z = 1.25f), context())
+        assertTrue(mixed.nearestReliableRangeM!! < 1.2f)
+        assertEquals(1.25f, mixed.nearestCorridorSampleRangeM!!, .001f)
+        assertEquals("waiting_for_repeated_observation",
+            UnknownWalkingObstaclePolicy.select(mask(), first, 0, spatialEvidence = mixed).reason)
+        assertTrue(UnknownWalkingObstaclePolicy.select(mask(), output(), 0, spatialEvidence = mixed).warningCandidate)
+        val far = UnknownSpatialRelevance.evaluate(outside + patch(y = 1.5f, z = 3.1f), context())
+        assertEquals("outside_near_obstacle_range",
+            UnknownWalkingObstaclePolicy.select(mask(), output(), 0, spatialEvidence = far).reason)
+    }
+
+    @Test fun oneNearPointEnteringFromAnOtherwiseSidewaysObstacleCanStillWarn() {
+        val mostlyOutside = patch(x = .76f, y = 1.5f, z = .4f)
+        val evidence = UnknownSpatialRelevance.evaluate(mostlyOutside +
+            UnknownSpatialSample(Vec3(.74f, 1.5f, .4f)), context())
+        val first = output().copy(trackAgeFrames = 1, trackStableMs = 0)
+        assertTrue(UnknownWalkingObstaclePolicy.select(mask(), first, 0, spatialEvidence = evidence).warningCandidate)
+    }
+
     @Test fun oneSpuriousNearPointCannotPullFarSurfaceInsideThreeMeters() {
         val samples = patch(y = 1.5f, z = 3.2f) + UnknownSpatialSample(Vec3(0f, 1.5f, 1f))
-        assertTrue(UnknownSpatialRelevance.evaluate(samples, context()).nearestReliableRangeM!! > 3f)
+        val evidence = UnknownSpatialRelevance.evaluate(samples, context())
+        assertTrue(evidence.nearestReliableRangeM!! > 3f)
+        assertFalse(UnknownWalkingObstaclePolicy.select(mask(), output(), 0, spatialEvidence = evidence).warningCandidate)
     }
 
     @Test fun emptyAndInvalidGeometryAndEmptySamplesStayExcludedOrUncertain() {

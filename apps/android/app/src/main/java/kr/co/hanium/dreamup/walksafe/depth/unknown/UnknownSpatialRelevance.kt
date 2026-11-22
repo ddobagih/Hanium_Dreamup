@@ -29,6 +29,8 @@ data class UnknownSpatialEvidence(
     val reason: String,
     /** Optional calibrated radial upper bound for an already established depth prediction. */
     val predictionUpperRangeM: Float? = null,
+    /** Nearest observed radial sample inside the forward corridor, including narrow protrusions. */
+    val nearestCorridorSampleRangeM: Float? = null,
 )
 
 /** Conservative geometric selection. An uncertain plane or unsupported side region stays uncertain. */
@@ -83,9 +85,12 @@ object UnknownSpatialRelevance {
             return UnknownSpatialEvidence(UnknownSpatialDisposition.FLAT_FLOOR, range, confidence,
                 "tracked_below_camera_plane_and_connected_depth_floor")
         }
-        if (coordinates.any { it.forward > 0f && abs(it.lateral) <= CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M }) {
+        val nearestCorridorSample = coordinates.asSequence()
+            .filter { it.forward > 0f && abs(it.lateral) <= CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M }
+            .minOfOrNull { (it.sample.pointInAnchor - origin).norm() }
+        if (nearestCorridorSample != null) {
             return UnknownSpatialEvidence(UnknownSpatialDisposition.CORRIDOR_OBSTACLE, range, confidence,
-                "measured_corridor_surface_$direction")
+                "measured_corridor_surface_$direction", nearestCorridorSampleRangeM = nearestCorridorSample)
         }
         return uncertain("insufficient_evidence_for_spatial_exclusion_$direction", range, confidence)
     }

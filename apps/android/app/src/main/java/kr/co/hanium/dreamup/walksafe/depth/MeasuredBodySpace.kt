@@ -216,8 +216,8 @@ class MeasuredBodySpace {
         val point = imagePoint ?: return null
         val uv = capture.mapper.map(point) ?: return null
         val (depthWidth, depthHeight) = capture.dimensions(source) ?: return null
-        val dx = floor(uv.x * depthWidth).toInt()
-        val dy = floor(uv.y * depthHeight).toInt()
+        val dx = depthCellAt(uv.x, depthWidth)
+        val dy = depthCellAt(uv.y, depthHeight)
         val axial = capture.axialDepth(source,dx,dy)?.toDouble() ?: return null
         val projection = capture.projection
         val h = capture.mapper.imagePixelsToDepthUvMatrix(projection.imageWidth,projection.imageHeight) ?: return null

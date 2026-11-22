@@ -38,9 +38,14 @@ object UnknownWalkingObstaclePolicy {
         }
         val measured = output != null && output.depthAvailability == DepthAvailability.MEASURED && output.source.metric && !partialCoverage
         // riskDistanceM can be axial Z: only calibrated radial evidence establishes the 3 m limit.
-        val distance = (spatialEvidence?.nearestReliableRangeM ?: output?.rayDistanceM)
+        val surfaceRange = (spatialEvidence?.nearestReliableRangeM ?: output?.rayDistanceM)
             ?.takeIf { measured && it.isFinite() && it > 0f }
-        if (distance == null) return hide("depth_unconfirmed")
+            ?: return hide("depth_unconfirmed")
+        // Both the coherent surface and a measured part entering the path must be near.
+        // A thin protrusion can have just one sample inside the corridor.
+        val corridorSample = spatialEvidence?.nearestCorridorSampleRangeM ?: surfaceRange
+        if (!corridorSample.isFinite() || corridorSample <= 0f) return hide("depth_unconfirmed")
+        val distance = maxOf(surfaceRange, corridorSample)
         if (distance > 3f) return hide("outside_near_obstacle_range")
         val repeated = output != null && output.trackAgeFrames >= 2 && output.trackStableMs >= 250L
         if (!repeated && distance > 1.2f) return hide("waiting_for_repeated_observation")

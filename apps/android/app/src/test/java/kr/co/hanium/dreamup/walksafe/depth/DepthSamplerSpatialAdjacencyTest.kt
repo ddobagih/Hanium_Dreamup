@@ -9,6 +9,31 @@ import org.junit.Test
 
 class DepthSamplerSpatialAdjacencyTest {
     @Test
+    fun spokenSurfaceUsesSpatialNeighborsAcrossUnequalSamplingRows() {
+        // These three points face one another across the 23-column / 22-column row boundary.
+        assertEquals(1.8f, namedSurface(setOf(717 to 704, 804 to 704, 749 to 749)), .001f)
+    }
+
+    @Test
+    fun gapsBetweenUnequalRowsCannotCorroborateTheNearerSpokenSurface() {
+        // Column numbers differ by only one, but (977,749) skips the nearer cell at (931,749).
+        assertEquals(2f, namedSurface(setOf(847 to 704, 891 to 704, 977 to 749)), .001f)
+    }
+
+    private fun namedSurface(near: Set<Pair<Int, Int>>): Float {
+        val side = 1_000
+        val pixels = IntArray(side * side) { 2_000 }
+        near.forEach { (x, y) -> pixels[y * side + x] = 1_800 }
+        val stats = DepthSampler().sampleObjectDepth(DepthImage16(side, side, pixels), null,
+            bboxPolygon(RectNorm(0f, 0f, 1f, 1f), 0f), DepthSampleOptions(minConfidence = null, polygonErosionRatio = 0f))
+        val mapper = LetterboxCoordinateMapper(
+            ModelInputTransform(side, side, side, side, 1f, 0f, 0f), ImageSize(side, side))
+        val pose = CameraPoseEvidence(1, 1, 0f, 0f, 0f, 0f, 0f, -1f,
+            CameraImageProjection(side, side, 1_000_000f, 1_000_000f, 500f, 500f, 1f, 0f, 0f, 0f, 1f, 0f))
+        return requireNotNull(measuredSurface(stats, mapper, pose)).rangeM
+    }
+
+    @Test
     fun verticalForegroundAcrossUnequalRowDensitiesWithholdsBackground() {
         // At this budget adjacent rows y=704 and y=749 have 23 and 22 samples.
         // The same narrow upright object contains x=804 (column 18) and x=795 (column 17).
@@ -84,7 +109,7 @@ class DepthSamplerSpatialAdjacencyTest {
         }
 
         assertFalse(stats.foregroundAmbiguous)
-        assertEquals(454, stats.validSampleCount)
+        assertEquals(498, stats.validSampleCount)
         assertEquals(4f, stats.medianM!!, 0.000001f)
         assertEquals(4f, stats.p20M!!, 0.000001f)
     }
@@ -96,7 +121,7 @@ class DepthSamplerSpatialAdjacencyTest {
         }
 
         assertFalse(stats.foregroundAmbiguous)
-        assertEquals(454, stats.validSampleCount)
+        assertEquals(498, stats.validSampleCount)
         assertEquals(4f, stats.medianM!!, 0.000001f)
         assertEquals(4f, stats.p20M!!, 0.000001f)
     }
@@ -119,7 +144,7 @@ class DepthSamplerSpatialAdjacencyTest {
             }
 
             assertTrue(stats.foregroundAmbiguous)
-            assertEquals(456, stats.validSampleCount)
+            assertEquals(500, stats.validSampleCount)
             assertNull(stats.medianM)
             assertNull(stats.p20M)
         }

@@ -444,6 +444,7 @@ class ObjectTracker(
     private var lastSourceObservationAtMs: Long? = null
     private var lastMaskCameraTimestampNs: Long? = null
     private var maskAmbiguousIndices = emptySet<Int>()
+    private var previousUnassignedMasks = emptyList<IndexedObjectGeometry>()
 
     fun update(geometries: List<ObjectGeometry>, timestampMs: Long): List<TrackState> =
         updateInternal(geometries, timestampMs)
@@ -465,12 +466,17 @@ class ObjectTracker(
         }
         val maskGeometryIndices = if (maskAware) geometries.indices.filter { geometries[it].className == UNNAMED_OBSTACLE_CLASS }.toSet() else emptySet()
         val maskTrackIndices = if (maskAware) tracks.indices.filter { tracks[it].latestMaskAssociationEvidence != null }.toSet() else emptySet()
+        if (!maskAware || maskGeometryIndices.any { associations.getOrNull(it) == null }) previousUnassignedMasks = emptyList()
+        // Negative keys belong to last frame's unassigned silhouettes and carry no track or metric state.
+        val unassigned = previousUnassignedMasks.mapIndexed { index, item -> -(index + 1) to requireNotNull(item.association) }
         val maskResult = MaskCorrespondencePolicy.associate(
-            maskTrackIndices.map { it to requireNotNull(tracks[it].latestMaskAssociationEvidence) },
+            maskTrackIndices.map { it to requireNotNull(tracks[it].latestMaskAssociationEvidence) } + unassigned,
             maskGeometryIndices.mapNotNull { index -> associations.getOrNull(index)?.let { index to it } },
-            candidateAllowed = { old, current -> tracks[old].latestGeometry?.let {
-                !continuityIsUncertain(it, geometries[current])
-            } == true },
+            previousUnassignedMasks.firstOrNull()?.association?.frameTimestampMs,
+            candidateAllowed = { old, current ->
+                val geometry = if (old < 0) previousUnassignedMasks[-old - 1].geometry else tracks[old].latestGeometry
+                geometry != null && !continuityIsUncertain(geometry, geometries[current])
+            },
         )
         maskAmbiguousIndices = maskResult.ambiguous + maskGeometryIndices.filter { associations.getOrNull(it) == null }
         // Only an observation at this same current time can anchor a current box. Comparing
@@ -637,6 +643,7 @@ class ObjectTracker(
     }
 
     fun predictOnly() {
+        previousUnassignedMasks = emptyList()
         tracks.forEach { it.markMissed() }
         tracks.removeAll { it.missedFrames > maxMissedFrames }
     }
@@ -700,6 +707,7 @@ class ObjectTracker(
         val unique = geometries.filter { it.sourceDetectionIndex >= 0 && counts[it.sourceDetectionIndex] == 1 }
         val staleFrame = timestampMs < 0L || lastGeometryObservationAtMs?.let { timestampMs <= it } == true
         if (staleFrame) {
+            previousUnassignedMasks = emptyList()
             tracks.filter { it.latestMaskAssociationEvidence != null }.forEach { it.holdMaskAssociation(timestampMs) }
             return geometries.map { MaskTrackAssignment(it.sourceDetectionIndex, null, MaskAssociationStatus.AMBIGUOUS, "FRAME_NOT_NEW") }
         }
@@ -711,9 +719,14 @@ class ObjectTracker(
         val associations = unique.map { indexed -> indexed.association?.takeIf {
             validCameraFrame && it.validAt(timestampMs) && it.cameraTimestampNs == cameraTime
         } }
+        if (!validCameraFrame || unique.size != geometries.size) previousUnassignedMasks = emptyList()
         val observed = updateInternal(unique.map { it.geometry }, timestampMs, associations, maskAware = true)
             .filter { it.missedFrames == 0 }
         if (validCameraFrame && cameraTime != null) lastMaskCameraTimestampNs = cameraTime
+        previousUnassignedMasks = if (validCameraFrame && unique.size == geometries.size &&
+            unique.indices.all { unique[it].geometry.className != UNNAMED_OBSTACLE_CLASS || associations[it] != null }
+        ) unique.filterIndexed { i, item -> i in maskAmbiguousIndices && item.geometry.className == UNNAMED_OBSTACLE_CLASS }
+        else emptyList()
         return geometries.map { indexed ->
             val index = unique.indexOfFirst { it === indexed }
             val track = if (index >= 0 && index !in maskAmbiguousIndices)

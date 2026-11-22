@@ -128,6 +128,8 @@ data class DepthStats(
     val spatialCoverage: Float? = null,
     /** Kept measured pixels only; additional speech geometry, never a replacement risk statistic. */
     val surfaceSamples: List<DepthSurfaceSample> = emptyList(),
+    /** At least a fifth of valid untrimmed returns and the source's minimum sample count reach this Z. */
+    val supportedUpperDepthM: Float? = null,
 )
 
 data class DepthSurfaceSample(
@@ -136,6 +138,8 @@ data class DepthSurfaceSample(
     val confidence: Float?,
     internal val gridRow: Int,
     internal val gridColumn: Int,
+    /** Shared by all samples on this row, including the locations of rejected depths. */
+    internal val rowPixels: List<Int> = emptyList(),
 )
 
 /**
@@ -275,6 +279,8 @@ data class TrackedObjectDepth(
     val sourceMaxAgeMs: Long? = null,
     /** Camera to nearest coherent observed surface, never Z, ground range or a prediction. */
     val measuredSurfaceRangeM: Float? = null,
+    /** Another currently observed person's depth surface also supplies this object's displayed Z statistic. */
+    val namedDisplayDepthContested: Boolean = false,
 ) {
     /** Original numeric approach time, with the original capture/lease and retirement behavior. */
     val approachTimeMs: Long? get() = timeToCollisionMs
