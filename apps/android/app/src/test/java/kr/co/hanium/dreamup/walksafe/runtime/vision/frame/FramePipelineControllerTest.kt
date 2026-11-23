@@ -208,6 +208,20 @@ class FramePipelineControllerTest {
         }
     }
 
+    @Test fun exactWarningUsesItsCapturedViewportAndRejectsMissingOrPeripheralGeometry() {
+        for ((boxX, mapCapture) in listOf(.01f to true, .25f to false)) {
+            val f = Fixture(exactCaptureProximity = true).apply {
+                frame.tracking = true
+                metadataStaleReason = "source_age>800ms"
+                publishExactPerson(capturedAtMs = 98_000L, wallAgeMs = 2_000L, boxX = boxX, mapCapture = mapCapture)
+            }
+            f.draw()
+            assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+            assertFalse(f.proximityGateRead)
+            assertEquals(boxX, f.synthesis.detectionSnapshot.detections.single().bboxNorm.x, 0f)
+        }
+    }
+
     @Test fun excludedOriginalYoloCandidateRetainsItsDetectionIndexWithoutPublishingAWarnableOutput() {
         val f = Fixture(exactCaptureProximity = true).apply {
             frame.tracking = true
@@ -469,6 +483,7 @@ class FramePipelineControllerTest {
         })
         val publication = FramePublicationController(lock, runtime::ownsFrame, runtime::metricOutputAllowsWork,
             runtime::visualOutputAllowsWork, tactile, risk, recording, reports, { presentation }, clock)
+        val geometry = ArFrameGeometryFreezer(clock::elapsedRealtimeMs, { ImageSize(2, 2) }, { "percent" })
         val pipeline = FramePipelineController(lock, render, runtime, object : FrameDetectionSchedulingPeer<Any> {
             override fun scheduleUnknown(input: FrameRecognitionInput?, frame: Frame, snapshot: DepthFrameSnapshot, capturedElapsedMs: Long,
                 generation: Int, epoch: WalkRuntimeEpoch, lease: Any) {
@@ -479,7 +494,7 @@ class FramePipelineControllerTest {
                 primaryNative = frame; primaryInput = input; primarySnapshot = snapshot; primaryTimestampMs = timestampMs
                 primaryWallMs = wallClockMs; primaryReceiptMs = capturedElapsedMs; trace += "primary"
             }
-        }, synthesis, ArFrameGeometryFreezer(clock::elapsedRealtimeMs, { ImageSize(2,2) }, { "percent" }), object : FrameRouteEvidencePeer {
+        }, synthesis, geometry, object : FrameRouteEvidencePeer {
             override fun projectionContext(frame: Frame, capturedElapsedMs: Long): TactileProjectionContext { error("No tracked source") }
             override fun motionContext(capturedElapsedMs: Long): MotionContext { error("No tracked source") }
             override fun navigationActive() = false
@@ -487,9 +502,11 @@ class FramePipelineControllerTest {
         }, tactile, risk, recording, { presentation }, publication, { "none" }, clock,
             exactCaptureProximity = exactCaptureProximity)
 
-        fun publishExactPerson(capturedAtMs: Long, wallAgeMs: Long, geometryVersion: Long = 0L, rawYoloClassId: Int = 20) {
+        fun publishExactPerson(capturedAtMs: Long, wallAgeMs: Long, geometryVersion: Long = 0L,
+                               rawYoloClassId: Int = 20, boxX: Float = .25f, mapCapture: Boolean = true) {
             val id = 900_000_000L
             val cameraImageId = 890_000_000L
+            if (mapCapture) geometry.captureScreenMapping(FakeFrame().apply { timeNs = id }, id, capturedAtMs, geometryVersion)
             val depth = DepthFrameSnapshot(id, null, null, DepthImage16(100, 100, IntArray(10_000) { 2_000 }),
                 fullDepthTimestampNs = cameraImageId, cameraImageTimestampNs = cameraImageId)
             val mapper = FrozenImageToTextureCoordinateMapper(id, requireNotNull(FrozenImageToDepthTransform.create(id,
@@ -499,7 +516,7 @@ class FramePipelineControllerTest {
                 TactileProjectionContext(id, null, null, null, null, null, null, null, capturedAtMs),
                 MotionContext(), false, false, geometryVersion = geometryVersion)
             check(synthesis.publishSourceSnapshot(DetectionSnapshot.empty().copy(
-                detections = listOf(DetectionCandidate("person", .9f, RectNorm(.1f, .1f, .4f, .5f), rawYoloClassId = rawYoloClassId)),
+                detections = listOf(DetectionCandidate("person", .9f, RectNorm(boxX, .1f, .4f, .5f), rawYoloClassId = rawYoloClassId)),
                 identity = AndroidDetectionSnapshotFrameIdentity(id, 900L),
                 capturedAtMs = 7_000L - wallAgeMs, completedAtMs = 6_950L, imageWidth = 100, imageHeight = 100,
                 frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAtMs), null, null))
@@ -545,6 +562,10 @@ class FramePipelineControllerTest {
         override fun acquireRawDepthImage16Bits(): Image = raw
         override fun acquireRawDepthConfidenceImage(): Image = confidence
         override fun acquireDepthImage16Bits(): Image { error("Full depth unavailable") }
-        override fun transformCoordinates2d(input: Coordinates2d, values: FloatArray, output: Coordinates2d, destination: FloatArray) { values.copyInto(destination) }
+        override fun transformCoordinates2d(input: Coordinates2d, values: FloatArray, output: Coordinates2d, destination: FloatArray) {
+            if (input == Coordinates2d.IMAGE_NORMALIZED && output == Coordinates2d.VIEW) {
+                for (i in values.indices) destination[i] = values[i] * 2f
+            } else values.copyInto(destination)
+        }
     }
 }

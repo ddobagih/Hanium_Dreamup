@@ -87,6 +87,36 @@ class SpeechPriorityDeviceTest {
         message,onCompleted=t::complete,onFailed=t::fail,onCancelled=t::cancel,requiresExplicitTerminalCallback=true)
     private fun report(s:String)=instrumentation.sendStatus(0,Bundle().apply{putString("stream","SPEECH_PRIORITY $s\n")})
 
+    @Test fun overlappingMeasuredTargetsPaintBothModelColors() = main {
+        val context = instrumentation.targetContext
+        val overlay = kr.co.hanium.dreamup.walksafe.DebugBboxOverlayView(context)
+        overlay.layout(0, 0, 240, 260)
+        val moment = SystemClock.elapsedRealtime()
+        val rect = kr.co.hanium.dreamup.walksafe.depth.RectNorm(42f, 70f, 120f, 130f)
+        val sam = kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningBox(
+            rect, SelectedMeasuredWarning.Model.FASTSAM, "sam", moment)
+        val yolo = kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningBox(
+            rect, SelectedMeasuredWarning.Model.YOLO, "yolo", moment)
+        var ownsSam = true
+        assertTrue(overlay.showRecognitionWarning(sam) { ownsSam })
+        assertTrue(overlay.showRecognitionWarning(yolo) { true })
+        val bitmap = android.graphics.Bitmap.createBitmap(240, 260, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = android.graphics.Canvas(bitmap)
+            overlay.draw(canvas)
+            assertEquals(0xff00e676.toInt(), bitmap.getPixel(42, 128))
+            assertEquals(0xffff9800.toInt(), bitmap.getPixel(39, 128))
+            ownsSam = false
+            bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+            overlay.draw(canvas)
+            assertEquals(0xff00e676.toInt(), bitmap.getPixel(42, 128))
+            assertEquals(android.graphics.Color.TRANSPARENT, bitmap.getPixel(39, 128))
+        } finally {
+            overlay.clear()
+            bitmap.recycle()
+        }
+    }
+
     @Test(timeout = 55_000L)
     fun checkedSupplementalWarningsUseSingleNativeSpeechSlot() {
         val actuator = ready()
@@ -94,8 +124,9 @@ class SpeechPriorityDeviceTest {
         val duplicate = Terminal()
         try {
             val starts = mutableListOf<Long>()
+            val policy = WalkSafeFeedbackPolicy(proximityOnly = true)
             main {
-                actuator.onValidatedObstacleSpeechStart = { starts.add(it) }
+                actuator.onValidatedObstacleSpeechStart = { starts.add(it); policy.noteObstacleSpeechStarted(it) }
                 val deadline = SystemClock.elapsedRealtime() + 2_000L
                 val firstMeasured = FeedbackAction(
                     "simulated-measurement-first", PROXIMITY_WARNING_MESSAGE, MessageLevel.WARNING, null,
@@ -109,12 +140,16 @@ class SpeechPriorityDeviceTest {
                     first::complete, first::fail, { true }, first::cancel).speech)
                 assertEquals(NavigationSpeechDispatchResult.SUPPRESSED, actuator.emit(measured,
                     duplicate::complete, duplicate::fail, { true }, duplicate::cancel).speech)
+                assertTrue(policy.obstacleSpeechAllowed(SystemClock.elapsedRealtime()))
             }
             await("Original supplemental warning must reach native onDone", 18_000L) { first.done.get() == 1 }
             main {
                 first.assertCounts(1, 0, 0)
                 duplicate.assertCounts(0, 0, 0)
                 assertEquals(1, starts.size)
+                val start = starts.single()
+                assertFalse(policy.obstacleSpeechAllowed(start + 2_999L))
+                assertTrue(policy.obstacleSpeechAllowed(start + 3_000L))
                 assertEquals(
                     listOf(SpeechOutputOutcome.REQUESTED, SpeechOutputOutcome.STARTED, SpeechOutputOutcome.DONE),
                     speechEvents(actuator).filter { it.kind == SpeechOutputKind.RISK }.map { it.outcome },

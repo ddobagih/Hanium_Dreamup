@@ -32,6 +32,7 @@ internal interface RiskFeedbackAdmission {
     fun freshUnknownFeedbackBatches(nowMs: Long): List<UnknownObjectFeedbackBatch>
     fun unknownFeedbackTrackIsCurrent(trackId: String): Boolean
     fun phoneMountingOutputsAllowed(): Boolean
+    fun screenCenterAllows(output: TrackedObjectDepth): Boolean = true
 }
 
 internal interface RiskFeedbackOutput {
@@ -48,6 +49,9 @@ internal interface RiskFeedbackScheduler {
     fun nowMs(): Long
     fun isMainThread(): Boolean
     fun runOnUiThread(action: () -> Unit)
+    /** Mandatory non-inline main-queue tail; one reevaluation per UI turn. */
+    fun postRiskReevaluation(task: Runnable) = postTerminal(task, 0L)
+    fun removeRiskReevaluation(task: Runnable) = removeTerminal(task)
     fun hasTerminalView(): Boolean
     fun postTerminal(task: Runnable, delayMs: Long)
     fun removeTerminal(task: Runnable)

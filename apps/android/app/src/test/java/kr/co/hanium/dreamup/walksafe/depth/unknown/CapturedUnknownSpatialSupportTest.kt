@@ -171,6 +171,60 @@ class CapturedUnknownSpatialSupportTest {
         assertTrue(raisedAfterTravel.result.observations.single().walkingSelection!!.warningCandidate)
     }
 
+    @Test fun exactWarningRejectsOnlyCurrentCorroboratedRawFloor() {
+        val fixture = UnknownProducerFixture(128, 128, exactWarning = true)
+        val mask = fixture.rectangle(34, 40, 94, 80)
+        fun pose(at: Long, planeAt: Long = at) = fixture.pose(at).copy(forwardY = -1f, forwardZ = 0f,
+            measuredTravelVelocityInAnchorMps = Vec3(0f, 0f, -.4f),
+            imageProjection = CameraImageProjection(128, 128, 64f, 48f, 64f, 96f,
+                1f, 0f, 0f, 0f, 0f, -1f),
+            horizontalPlaneCandidates = listOf(CapturedHorizontalPlane(7L, fixture.sourceMs(planeAt),
+                listOf(Vec3(-4f, 0f, -4f), Vec3(4f, 0f, -4f), Vec3(4f, 0f, 4f), Vec3(-4f, 0f, 4f)))))
+        val floor = fixture.process(0L, 1_500, pose = pose(0L), mask = mask)
+        assertTrue(floor.result.independentWarningObjectsByMaskIndex.getValue(0).confirmedFloorOnly)
+
+        val raised = IntArray(128 * 128) { 1_500 }.also { it[60 * 128 + 64] = 1_200 }
+        val protruding = fixture.process(200L, 1_500, pose = pose(200L), mask = mask, values = raised)
+        assertFalse(protruding.result.independentWarningObjectsByMaskIndex.getValue(0).confirmedFloorOnly)
+
+        val stale = fixture.process(400L, 1_500, pose = pose(400L, 200L), mask = mask)
+        assertFalse(stale.result.independentWarningObjectsByMaskIndex.getValue(0).confirmedFloorOnly)
+
+        val full = fixture.process(600L, 1_500, pose = pose(600L), mask = mask, fullOnly = true)
+        val fullOutput = full.result.independentWarningObjectsByMaskIndex.getValue(0)
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, fullOutput.source)
+        assertFalse(fullOutput.confirmedFloorOnly)
+    }
+
+    @Test fun exactMaskCorridorVetoNeedsMotionAndTheEntireRawRegionOutside() {
+        val fixture = UnknownProducerFixture(80, 60, exactWarning = true)
+        val side = fixture.rectangle(4, 15, 12, 45)
+        fun pose(at: Long, moving: Boolean) = fixture.pose(at).let {
+            it.copy(imageProjection = it.imageProjection!!.copy(fx = 24f),
+                measuredTravelVelocityInAnchorMps = Vec3(0f, 0f, -1f).takeIf { moving })
+        }
+        val stationary = fixture.process(0, 1_500, pose = pose(0, false), mask = side)
+        assertFalse(stationary.result.independentWarningObjectsByMaskIndex.getValue(0).outsideMeasuredWalkingCorridor)
+        val walking = fixture.process(200, 1_500, pose = pose(200, true), mask = side)
+        assertTrue(walking.result.independentWarningObjectsByMaskIndex.getValue(0).outsideMeasuredWalkingCorridor)
+
+        val spansCorridor = fixture.rectangle(4, 15, 33, 45)
+        val overlaps = fixture.process(400, 1_500, pose = pose(400, true), mask = spansCorridor)
+        assertFalse(overlaps.result.independentWarningObjectsByMaskIndex.getValue(0).outsideMeasuredWalkingCorridor)
+    }
+
+    @Test fun lateExactMaskUsesOriginalElapsedAgeNotCameraClockOrInferenceCompletedTime() {
+        val fixture = UnknownProducerFixture(exactWarning = true)
+        val atLimit = fixture.process(0L, cpuClockOffsetMs = 30L, deliveryDelayMs = 2_000L)
+        val output = atLimit.result.independentWarningObjectsByMaskIndex.getValue(0)
+        assertEquals(100_000L, output.sourceObservedAtElapsedRealtimeMs)
+        assertEquals(10_000L, output.depthObservedAtMs)
+        assertEquals(false, output.depthReprojected)
+        val expired = fixture.process(200L, cpuClockOffsetMs = 30L, deliveryDelayMs = 2_001L)
+        assertEquals("source_frame_expired", expired.result.rejectionReason)
+        assertTrue(expired.result.independentWarningObjectsByMaskIndex.isEmpty())
+    }
+
     @Test fun robustRejectedProtrusionStillPreventsFloorExclusionWithoutReplacingMeasuredRange() {
         val fixture = UnknownProducerFixture(128, 128)
         val mask = fixture.rectangle(34, 40, 94, 80)
@@ -313,9 +367,11 @@ internal class UnknownProducerFixture(
     val depthWidth: Int = width,
     val depthHeight: Int = height,
     val knownPhysicalPoint: Boolean = false,
+    exactWarning: Boolean = false,
 ) {
     private var clock = 100_050L
-    private val pipeline = UnknownObjectDepthPipeline(elapsedRealtimeMs = { clock })
+    private val pipeline = UnknownObjectDepthPipeline(elapsedRealtimeMs = { clock },
+        maximumSourceAgeMs = if (exactWarning) 2_000L else 1_000L, exactCaptureProximity = exactWarning)
     private val pointId = VisualMaterialPointId()
     /** Only fixtures explicitly declaring this fixed uniform-depth scene use this point. */
     fun point(atMs: Long, cpuClockOffsetMs: Long = 0L): UnknownMaterialPointObservation {

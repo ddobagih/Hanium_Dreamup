@@ -285,6 +285,10 @@ data class TrackedObjectDepth(
     val namedDisplayDepthContested: Boolean = false,
     /** Original YOLO output class ID, never a SAM mask index. */
     val rawYoloClassId: Int? = null,
+    /** Warning-only veto supported by the whole region and measured same-capture travel. */
+    val outsideMeasuredWalkingCorridor: Boolean = false,
+    /** Warning-only floor veto for this measured region, proven by fresh, same-capture Raw Depth. */
+    val confirmedFloorOnly: Boolean = false,
 ) {
     /** Original numeric approach time, with the original capture/lease and retirement behavior. */
     val approachTimeMs: Long? get() = timeToCollisionMs

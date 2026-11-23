@@ -46,6 +46,8 @@ internal class AndroidVoiceCallbacks(
     override fun isMainThread() = mainThread()
     override fun runOnMain(action: () -> Unit) = runUi(action)
     override fun runOnUiThread(action: () -> Unit) = runUi(action)
+    override fun postRiskReevaluation(task: Runnable) = readiness.post(task)
+    override fun removeRiskReevaluation(task: Runnable) = readiness.remove(task)
     override fun canScheduleRestart() = status.initialized()
     override fun postRestart(task: Runnable, delayMs: Long) = status.post(task, delayMs)
     override fun removeRestart(task: Runnable) = status.remove(task)

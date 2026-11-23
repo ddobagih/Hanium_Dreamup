@@ -69,6 +69,10 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         val fps = runtime.expectedCameraFps(lease)
         runtime.observeRuntimeFrame(fps) { native.camera.trackingState == TrackingState.TRACKING }
         val input = source.recognition?.input?.copy(timestampEvidence = source.recognition.timestampEvidence)
+        if (input != null && FrameRecognitionAdmission.matchesDepth(input.cameraTimestampNs,
+                source.originalFrameTimestampNs, source.snapshot)) {
+            geometry.captureScreenMapping(native, source.originalFrameTimestampNs, source.capturedElapsedMs, input.geometryVersion)
+        }
         val gray = synthesis.captureVisualTrackingFrame(input, source.snapshot, source.frameGeneration, epoch)
         scheduling.scheduleUnknown(input, native, source.snapshot, source.capturedElapsedMs,
             source.frameGeneration, epoch, lease)
@@ -214,10 +218,11 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         val exactWarnings = originalMeasurements.takeIf { detection.frameEvidence?.geometryVersion == sourceLease.geometryVersion }
             .orEmpty().mapNotNull { output ->
                 val index = output.sourceDetectionIndex ?: return@mapNotNull null
-                if (index !in detection.detections.indices ||
+                if (index !in detection.detections.indices || !geometry.screenCenterAllows(output) ||
                     raw.guidance.outputs.any { current ->
                         current.sourceDetectionIndex == index && current.source.metric &&
                             current.checkedObstacleFeedbackAllowed(tactileAt) &&
+                            (current.userFacing.messageLevel == MessageLevel.STOP || geometry.screenCenterAllows(current)) &&
                             current.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE &&
                             current.userFacing.messageLevel >= MessageLevel.CAUTION &&
                             (current.userFacing.messageLevel == MessageLevel.STOP ||
@@ -252,6 +257,8 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         val automatic = AndroidRiskSelectionPolicy.selectAutomaticReportOutput(frozenOutputs)
         val independent = risk.freshIndependentOutputs(clock.elapsedRealtimeMs())
         val prioritized = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(outputs + independent.flatMap { it.outputs })
+            .filter { !exactCaptureProximity || !usesMeasuredProximity(it.className) ||
+                it.userFacing.messageLevel == MessageLevel.STOP || geometry.screenCenterAllows(it) }
         val gate = prioritized.firstOrNull { it.source.metric && !it.isMeasuredProximityWarning() &&
             (!exactCaptureProximity || it.checkedObstacleFeedbackAllowed(tactileAt)) &&
             it.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE }

@@ -6,6 +6,7 @@ import kr.co.hanium.dreamup.walksafe.AndroidRiskSelectionPolicy
 import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.CurrentTrackedFrameObservation
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
+import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackBatch
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.FeedbackAction
@@ -15,6 +16,8 @@ import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.isMeasuredProximityWarning
 import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
 import kr.co.hanium.dreamup.walksafe.feedback.toFeedbackCandidate
+import kr.co.hanium.dreamup.walksafe.feedback.SelectedMeasuredWarning
+import kr.co.hanium.dreamup.walksafe.feedback.usesMeasuredProximity
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualTrackingConfig
 import kr.co.hanium.dreamup.walksafe.inference.WalkMateClassPolicy
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
@@ -31,6 +34,7 @@ internal data class TactileFrameFeedbackDispatch(
     val distanceOutputsByDeliveryKey: Map<String, TrackedObjectDepth> = emptyMap(),
     /** Exact independent producer lease of the selected supplemental warning, if any. */
     val measuredWarningBatch: UnknownObjectFeedbackBatch? = null,
+    val measuredWarningTargets: List<SelectedMeasuredWarning> = emptyList(),
 )
 
 internal fun interface TactileFrameFeedbackActuator {
@@ -71,6 +75,9 @@ internal class AndroidTactileFrameCoordinator(
     private var warningContext: WarningRegionContext? = null
     private val warningTrackingLimits = VisualTrackingConfig()
     private val observationFrameStatistics = TactileObservationFrameStatistics()
+
+    /** Production binds captured viewport geometry. Outside-band boxes remain display/report data. */
+    @Volatile var screenCenterAdmission: (TrackedObjectDepth) -> Boolean = { true }
 
     fun processSnapshot(
         detectionSnapshot: DetectionSnapshot,
@@ -254,6 +261,9 @@ internal class AndroidTactileFrameCoordinator(
             frame.guidance.outputs, nowElapsedRealtimeMs = nowMs,
         )
         fun TrackedObjectDepth.admittedCandidate(stale: Boolean = false): FeedbackCandidate? {
+            if (feedbackPolicy.proximityOnly && usesMeasuredProximity(className) &&
+                userFacing.messageLevel < MessageLevel.STOP &&
+                (confirmedFloorOnly || outsideMeasuredWalkingCorridor || !screenCenterAdmission(this))) return null
             // Only the exact measurement publisher may opt in. Normal checked outputs retain
             // their original observation, confidence and stability requirements.
             if (isMeasuredProximityWarning() &&
@@ -283,6 +293,19 @@ internal class AndroidTactileFrameCoordinator(
             currentCandidates.filterNot { it.output.isMeasuredProximityWarning() }
         } else currentCandidates
         recordWarningObservation(structuredCurrent, warningContext, stale || !deviceGateAllowsAlerts, nowMs)
+        val warningTargets = if (feedbackPolicy.proximityOnly && deviceGateAllowsAlerts) buildList {
+            fun addTargets(candidates: List<SourcedFeedbackCandidate>, model: SelectedMeasuredWarning.Model) {
+                for (candidate in candidates) {
+                    val output = candidate.output
+                    if (output.measuredProximityRejection(nowMs) != null) continue
+                    val until = feedbackPolicy.measuredWarningDisplayDeadline(candidate.feedback, nowMs) ?: continue
+                    val capturedAt = candidate.feedback.observedAtElapsedRealtimeMs ?: continue
+                    add(SelectedMeasuredWarning(model, output.frameId, output.trackId, output.bboxNorm, capturedAt, until))
+                }
+            }
+            addTargets(currentCandidates, SelectedMeasuredWarning.Model.YOLO)
+            addTargets(independentCandidates, SelectedMeasuredWarning.Model.FASTSAM)
+        } else emptyList()
         // A callback must not claim a reservation between representative selection and its
         // cancellation. Policy entry points synchronize on this same reentrant monitor.
         val dispatch = synchronized(feedbackPolicy) {
@@ -323,6 +346,7 @@ internal class AndroidTactileFrameCoordinator(
                     val key = warning.deliveryKey
                     selected.singleOrNull { it.feedback.deliveryKey == key }?.independentBatch
                 },
+                measuredWarningTargets = warningTargets,
             )
         }
         (feedbackActuatorOverride ?: feedbackActuator).emit(dispatch)

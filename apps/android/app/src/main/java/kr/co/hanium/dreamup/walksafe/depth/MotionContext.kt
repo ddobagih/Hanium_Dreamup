@@ -35,6 +35,8 @@ data class CameraPoseEvidence(
     /** World gravity-up rotated into this anchor; neither anchor Y nor image up is gravity. */
     val gravityUpInAnchor: Vec3? = null,
     val horizontalPlaneCandidates: List<CapturedHorizontalPlane> = emptyList(),
+    /** Measured displacement in this capture's AR anchor, never compass or camera facing. */
+    val measuredTravelVelocityInAnchorMps: Vec3? = null,
 )
 
 /** Finite same-capture surface evidence, not a semantic floor classification. */

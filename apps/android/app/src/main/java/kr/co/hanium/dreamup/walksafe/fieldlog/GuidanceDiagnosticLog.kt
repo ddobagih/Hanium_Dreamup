@@ -63,7 +63,8 @@ internal object GuidanceDiagnosticPolicy {
     private val code = Regex("[A-Za-z][A-Za-z0-9_]{0,63}")
     private val numeric = setOf("age_ms", "accuracy_m", "distance_m", "rate_hz", "elapsed_ms", "observed_ms",
         "grace_onset_ms", "grace_deadline_ms", "grace_remaining_ms", "episode_id", "request_generation",
-        "heading_accuracy_deg", "retained_age_ms", "cue_revision", "http_status", "clock_hour", "range_start_hour", "range_end_hour")
+        "heading_accuracy_deg", "retained_age_ms", "cue_revision", "http_status", "clock_hour", "range_start_hour", "range_end_hour",
+        "route_revision", "guide_index", "turn_type", "segment_index", "candidate_segment_index")
     private val codes = setOf("stage", "reason", "gate_reason", "mode", "source", "tts_state", "expression_level", "authorization_kind")
     private val flags = setOf("navigation_allowed", "position_paused", "request_pending", "foreground", "current")
     fun isUuid(value: String) = uuid.matches(value)

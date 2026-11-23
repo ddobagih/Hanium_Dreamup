@@ -8,6 +8,7 @@ import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.MessagePolicyConfig
 import kr.co.hanium.dreamup.walksafe.depth.ObjectMotion
 import kr.co.hanium.dreamup.walksafe.depth.ObjectMotionEstimate
+import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.depth.Trend
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
@@ -22,6 +23,18 @@ internal const val DEMO_MEASURED_WARNING_MAX_AGE_MS = 2_000L
 internal const val MEASURED_OBSTACLE_MIN_CONFIDENCE = 0.3f
 internal const val PROXIMITY_WARNING_MESSAGE = "주변에 장애물이 있습니다. 주변을 확인하세요."
 internal const val MEASURED_PROXIMITY_WARNING_REASON = "fresh_metric_depth_alert"
+
+/** One eligible measured target, detached from detection lists, depth buffers and native frames. */
+internal data class SelectedMeasuredWarning(
+    val model: Model,
+    val frameId: Long,
+    val trackId: String,
+    val bboxNorm: RectNorm,
+    val observedAtMs: Long,
+    val validUntilMs: Long,
+) {
+    enum class Model(val label: String) { YOLO("YOLO"), FASTSAM("FastSAM") }
+}
 
 internal fun FeedbackAction.isMeasuredProximityWarning(): Boolean =
     level == MessageLevel.WARNING && message == PROXIMITY_WARNING_MESSAGE && reason == MEASURED_PROXIMITY_WARNING_REASON
@@ -44,18 +57,23 @@ internal enum class MeasuredProximityRejection {
     REFERENCE_CLASS, DISTANCE_UNAVAILABLE, OUTSIDE_2_5M, DEPTH_UNRELIABLE, INDEPENDENT_MASK_DEPTH_UNAVAILABLE,
     CAPTURE_LEASE_MISSING, CAPTURE_EXPIRED, DEPTH_CAPTURE_MISMATCH,
     EXCLUDED_YOLO_CLASS,
+    OUTSIDE_MEASURED_WALKING_CORRIDOR, CONFIRMED_FLOOR_ONLY,
 }
 
 /** Applies only to checked obstacle speech, not geometry, distance display, reports or reference cues. */
 internal fun TrackedObjectDepth.checkedObstacleFeedbackAllowed(nowMs: Long): Boolean =
-    !usesMeasuredProximity(className) || measuredProximityRejection(nowMs) == null
+    !usesMeasuredProximity(className) ||
+        measuredProximityRejection(nowMs, generalWarning = userFacing.messageLevel < MessageLevel.STOP) == null
 
 internal fun TrackedObjectDepth.hasIndependentObstacleDepth(): Boolean =
     depthAvailability == DepthAvailability.MEASURED && validSampleCount > 0 &&
         !namedDisplayDepthContested && hasSameCaptureDepth() &&
         (className != UnknownObjectFeedbackPolicy.CLASS_NAME || walkingObstacleCandidate)
 
-internal fun TrackedObjectDepth.measuredProximityRejection(nowMs: Long): MeasuredProximityRejection? {
+internal fun TrackedObjectDepth.measuredProximityRejection(
+    nowMs: Long,
+    generalWarning: Boolean = true,
+): MeasuredProximityRejection? {
     val distance = riskDistanceM
     val observed = sourceObservedAtElapsedRealtimeMs
     val until = sourceValidUntilElapsedRealtimeMs
@@ -75,6 +93,8 @@ internal fun TrackedObjectDepth.measuredProximityRejection(nowMs: Long): Measure
         nowMs !in observed..until || nowMs - observed > minOf(budget, DEMO_MEASURED_WARNING_MAX_AGE_MS) ->
             MeasuredProximityRejection.CAPTURE_EXPIRED
         namedDisplayDepthContested || !hasSameCaptureDepth() -> MeasuredProximityRejection.DEPTH_CAPTURE_MISMATCH
+        generalWarning && confirmedFloorOnly -> MeasuredProximityRejection.CONFIRMED_FLOOR_ONLY
+        generalWarning && outsideMeasuredWalkingCorridor -> MeasuredProximityRejection.OUTSIDE_MEASURED_WALKING_CORRIDOR
         else -> null
     }
 }
@@ -87,9 +107,11 @@ private fun TrackedObjectDepth.hasSameCaptureDepth(): Boolean =
 /** Supplement a measured capture without changing existing structured risk or extending its lease. */
 internal fun TrackedObjectDepth.proximityFeedbackOutput(nowMs: Long, preferStructured: Boolean = true): TrackedObjectDepth? {
     if (!usesMeasuredProximity(className)) return this
-    if (measuredProximityRejection(nowMs) != null) return null
-    if (preferStructured && !isMeasuredProximityWarning() && userFacing.messageLevel >= MessageLevel.CAUTION &&
-        !userFacing.message.isNullOrBlank() && confidence.finalScore >= checkedRiskMinConfidence) return this
+    val structured = preferStructured && !isMeasuredProximityWarning() && userFacing.messageLevel >= MessageLevel.CAUTION &&
+        !userFacing.message.isNullOrBlank() && confidence.finalScore >= checkedRiskMinConfidence
+    val generalWarning = !(structured && userFacing.messageLevel == MessageLevel.STOP)
+    if (measuredProximityRejection(nowMs, generalWarning) != null) return null
+    if (structured) return this
     if (isMeasuredProximityWarning()) return this
     return copy(
         userFacing = UserFacingDepth(null, MessageLevel.WARNING, PROXIMITY_WARNING_MESSAGE),

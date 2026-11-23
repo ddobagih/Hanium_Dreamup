@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.voice.composition
 
+import kr.co.hanium.dreamup.walksafe.navigation.InstalledRouteStartSpeechCoordinator
 import kr.co.hanium.dreamup.walksafe.navigation.session.RouteGuidanceController
 import kr.co.hanium.dreamup.walksafe.voice.input.VoiceInputSessionController
 import kr.co.hanium.dreamup.walksafe.voice.output.CommandResponseToken
@@ -29,6 +30,10 @@ internal class GuidanceSpeechPeerAdapter(
         onCompleted: () -> Unit, onFailed: () -> Unit) = output().dispatchNavigationSpeech(
         message, onCompleted, onFailed, isInstructionStillCurrent,
     )
+    override fun submitMappedTurn(message: String, isInstructionStillCurrent: () -> Boolean,
+        onCompleted: () -> Unit, onFailed: () -> Unit) = output().dispatchMappedTurnSpeech(
+        message, onCompleted, onFailed, isInstructionStillCurrent,
+    )
     override fun submitStatus(message: String, current: () -> Boolean, completed: () -> Unit,
         failed: (() -> Unit)?): Boolean =
         if (failed == null) output().speakCommandResponse(
@@ -37,10 +42,13 @@ internal class GuidanceSpeechPeerAdapter(
             message, statusExplanation = true, additionalCurrent = current, onCompleted = completed,
             onFailed = failed, onCancelled = failed, onRetired = failed,
         )
-    override fun submitInstalledStart(message: String, current: () -> Boolean, terminal: () -> Unit) =
-        output().speakCommandResponse(
+    override fun submitInstalledStart(message: String, current: () -> Boolean, terminal: () -> Unit): Boolean {
+        val ownedTerminal = terminal as? InstalledRouteStartSpeechCoordinator.SpeechTerminal
+        return output().speakCommandResponse(
             message, statusExplanation = true, additionalCurrent = current,
             onCompleted = { clearWaitingFailure(current); terminal() },
             onFailed = terminal, onCancelled = terminal, onRetired = terminal,
+            registerInstalledStartRetirement = ownedTerminal?.let { it::bindRetirement },
         )
+    }
 }

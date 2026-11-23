@@ -214,15 +214,29 @@ internal class NativePrewalkController(
             val current = {
                 val liveWalk = scope.walk()
                 val liveReadiness = liveWalk.confirmationToken?.readiness
-                // Refreshes of the same plan may replace the token every few seconds while the
-                // operator reads the prompt. Use the live token; never carry one across a check failure.
+                val postedReadiness = token.readiness
+                // A fresh measurement may replace the token during the prompt, but a different
+                // evidence source/version must obtain its own confirmation.
+                val sameAdmissionBasis = liveReadiness != null && liveReadiness.plan == postedReadiness.plan &&
+                    liveReadiness.observations.size == postedReadiness.observations.size &&
+                    liveReadiness.observations.all { (requirement, observation) ->
+                        val previous = postedReadiness.observations[requirement]
+                        previous != null && observation.evidenceVersion == previous.evidenceVersion &&
+                            observation.supportingEvidence.size == previous.supportingEvidence.size &&
+                            observation.supportingEvidence.indices.all { index ->
+                                val currentEvidence = observation.supportingEvidence[index]
+                                val previousEvidence = previous.supportingEvidence[index]
+                                currentEvidence.source == previousEvidence.source &&
+                                    currentEvidence.sourceVersion == previousEvidence.sourceVersion &&
+                                    currentEvidence.requiredVersion == previousEvidence.requiredVersion
+                            }
+                    }
                 workflow.nativePrewalkStartEpoch == epoch && workflow.nativePhoneMountingCheckRequest == request &&
                     (request.destination == null || request.destination == workflow.pendingUiDestination) &&
                     scope.foreground() && scope.reporterId() == request.actorId &&
                     scope.gatewayGeneration() == request.gatewayGeneration && liveWalk.epoch == epoch &&
                     liveWalk.state in setOf(WalkSessionState.READY, WalkSessionState.PAUSED) &&
-                    liveReadiness != null && liveReadiness.plan == token.readiness.plan &&
-                    liveReadiness.isReadyAt(elapsedRealtimeMs()) &&
+                    sameAdmissionBasis && liveReadiness?.isReadyAt(elapsedRealtimeMs()) == true &&
                     checks.startupDecision() == decision &&
                     checks.firstRunComplete() && !checks.preflightFailedOrTimedOut() && !checks.startupRetryRequired() &&
                     checks.readinessBlockReason(decision) == null &&

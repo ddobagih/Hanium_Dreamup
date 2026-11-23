@@ -36,6 +36,7 @@ class InstalledDebugConfigurationDeviceTest {
             report.put(name, observed)
         }
         val fields = installed.declaredFields.map { it.name }
+        assertFalse("The checked APK must not include the no-check clone mode", "NO_DEVICE_CHECK" in fields)
         assertFalse("DEVELOPMENT_QUICK_START_EMAIL" in fields)
         assertFalse("DEVELOPMENT_QUICK_START_PASSWORD" in fields)
         report.put("oldCredentialFieldsAbsent", true).put("targetRuntimeReflection", true)

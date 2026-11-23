@@ -54,6 +54,9 @@ internal data class PendingRouteGuide(
     val passageMarginM: Double = MINIMUM_GUIDE_PASSAGE_MARGIN_M,
 )
 
+internal fun RouteCorridorMatchResult.isBranchPending(): Boolean =
+    reason == RouteMatchReason.ACTIVE_BRANCH_RETAINED || reason == RouteMatchReason.BRANCH_SWITCH_PENDING
+
 /** Selects a route-ordered target for speech without changing the position match or arrival state. */
 internal class RouteAlignmentSelector(private val routeGuideVicinityEnabled: Boolean = false) {
     private var requestOrigin: TrustedLocation? = null
@@ -110,6 +113,9 @@ internal class RouteAlignmentSelector(private val routeGuideVicinityEnabled: Boo
         val first = segments.firstOrNull() ?: return unavailable(RouteAlignmentReason.ROUTE_INVALID)
         val nearest = segments.minByOrNull { it.projection.distanceM } ?: return unavailable(RouteAlignmentReason.NO_ROUTE_BEARING)
         if (nearest.projection.distanceM > maximumDistanceToRouteM) return unavailable(RouteAlignmentReason.ROUTE_TOO_FAR)
+        if (routeGuideVicinityEnabled && match.isBranchPending()) {
+            return unavailable(RouteAlignmentReason.BRANCH_CHANGE_PENDING)
+        }
 
         // Twice the reported radius is a search allowance, not a statistical coverage guarantee.
         val searchRadiusM = maxOf(8.0, position.horizontalAccuracyM * 2.0)

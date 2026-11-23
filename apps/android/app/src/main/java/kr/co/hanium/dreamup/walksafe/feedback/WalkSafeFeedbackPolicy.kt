@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 private const val EMERGENCY_STOP_TTC_MS = 300L
 private const val EMERGENCY_STOP_DISTANCE_M = 0.9f
-private const val OBSTACLE_SPEECH_INTERVAL_MS = 5_000L
+private const val OBSTACLE_SPEECH_INTERVAL_MS = 3_000L
 
 data class FeedbackPolicyConfig(
     val perTrackIntervalMs: Long = 2_500L,
@@ -993,6 +993,14 @@ class WalkSafeFeedbackPolicy(
 
     private fun activeQueryCandidates(candidates: List<FeedbackCandidate>, nowMs: Long): List<FeedbackCandidate> =
         eligibleCandidates(candidates.filter { isFreshAt(it, nowMs) })
+
+    /** Observation eligibility for display only; this does not reserve or rate-limit speech. */
+    internal fun measuredWarningDisplayDeadline(candidate: FeedbackCandidate, nowMs: Long): Long? {
+        if (!proximityOnly || candidate.level != MessageLevel.WARNING || !candidate.obstacleAlert ||
+            !isFreshAt(candidate, nowMs) ||
+            outputRejection(candidate) != null || !isStable(candidate)) return null
+        return observationDeadlineMs(candidate)
+    }
 
     private fun isFreshAt(candidate: FeedbackCandidate, nowMs: Long): Boolean {
         if (candidate.stale || nowMs !in 0L until Long.MAX_VALUE ||

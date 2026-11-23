@@ -12,6 +12,7 @@ import kr.co.hanium.dreamup.walksafe.inference.tracking.AdaptiveVisualTrackingBu
 import com.google.ar.core.Session
 import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
+import kr.co.hanium.dreamup.walksafe.depth.NamedWalkingCorridor
 import kr.co.hanium.dreamup.walksafe.depth.ObjectDepthRuntimePipeline
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
@@ -131,11 +132,13 @@ internal class FrameSynthesisController(
             } != false
         }
         val mapper = requireNotNull(evidence.depthMapper)
+        val corridor = NamedWalkingCorridor.from(evidence.depthSnapshot, mapper, evidence.motionContext)
         return pipeline.process(snapshot = evidence.depthSnapshot, frameId = evidence.frameId,
             timestampMs = evidence.frameTimestampMs, detections = detections, detectionSequenceId = evidence.frameId,
             detectionCompleted = true, mapper = mapper, mapperFrameId = mapper.frameId, motionContext = evidence.motionContext,
             imageQuarterTurns = evidence.imageQuarterTurns, capturedAtElapsedRealtimeMs = capturedAt).map { output ->
-            bindLegacyFeedbackToCapture(output, evidence.frameId, evidence.frameTimestampMs, capturedAt, elapsedRealtimeMs())
+            val bound = bindLegacyFeedbackToCapture(output, evidence.frameId, evidence.frameTimestampMs, capturedAt, elapsedRealtimeMs())
+            if (corridor != null && usesMeasuredProximity(bound.className)) corridor.mark(bound) else bound
         }
     }
 
@@ -171,10 +174,16 @@ internal class FrameSynthesisController(
         generation: Int, epoch: WalkRuntimeEpoch, visualSourceAllowsWork: () -> Boolean): List<TrackedObjectDepth> =
         synchronized(frameStateLock) {
             if (!authority.ownsFrame(generation, epoch) || !visualSourceAllowsWork()) emptyList()
-            else currentObjectDepthPipeline.processTrackedObservation(snapshot = evidence.depthSnapshot,
-                observation = observation, mapper = requireNotNull(evidence.depthMapper),
-                mapperFrameId = evidence.depthMapper.frameId, nowElapsedRealtimeMs = elapsedRealtimeMs(),
-                motionContext = evidence.motionContext, imageQuarterTurns = evidence.imageQuarterTurns)
+            else {
+                val mapper = requireNotNull(evidence.depthMapper)
+                val outputs = currentObjectDepthPipeline.processTrackedObservation(snapshot = evidence.depthSnapshot,
+                    observation = observation, mapper = mapper, mapperFrameId = mapper.frameId,
+                    nowElapsedRealtimeMs = elapsedRealtimeMs(), motionContext = evidence.motionContext,
+                    imageQuarterTurns = evidence.imageQuarterTurns)
+                val corridor = if (outputs.isEmpty()) null
+                    else NamedWalkingCorridor.from(evidence.depthSnapshot, mapper, evidence.motionContext)
+                if (corridor == null) outputs else outputs.map { if (usesMeasuredProximity(it.className)) corridor.mark(it) else it }
+            }
         }
 
     fun hasFreshVisualSource(nowElapsedRealtimeMs: Long): Boolean {

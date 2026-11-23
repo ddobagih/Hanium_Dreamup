@@ -8,7 +8,35 @@ internal class InstalledRouteStartSpeechCoordinator {
     )
 
     private class PendingState(val start: PendingStart) {
-        var submitted = false
+        var terminal: SpeechTerminal? = null
+    }
+
+    /** The original terminal remains responsible for finalizing its submission after retirement. */
+    internal class SpeechTerminal(private val finish: () -> Unit) : () -> Unit {
+        private var retireSpeech: (() -> Unit)? = null
+        private var finished = false
+        var retiring = false
+            private set
+
+        fun bindRetirement(retireSpeech: () -> Unit) {
+            if (finished) return
+            if (retiring) retireSpeech() else this.retireSpeech = retireSpeech
+        }
+
+        fun retire() {
+            if (retiring || finished) return
+            retiring = true
+            val retire = retireSpeech
+            retireSpeech = null
+            retire?.invoke()
+        }
+
+        override fun invoke() {
+            if (finished) return
+            finished = true
+            retireSpeech = null
+            finish()
+        }
     }
 
     private data class WaitingFailure(val owner: PendingStart, val message: String)
@@ -43,6 +71,7 @@ internal class InstalledRouteStartSpeechCoordinator {
         deferInstructions: () -> Unit,
         routeUpdate: RouteNavigatorUpdate?,
         onStage: (String) -> Unit = {},
+        verifiedTurnApproach: () -> Boolean = { false },
     ): Boolean {
         val pendingState = state ?: return false
         val owner = pendingState.start
@@ -50,8 +79,14 @@ internal class InstalledRouteStartSpeechCoordinator {
             state = null
             return false
         }
-        fun ready(): Boolean = owner.isCurrent() && locationReady()
-        if (pendingState.submitted) return true
+        fun ready(): Boolean = owner.isCurrent() && pendingState.terminal?.retiring != true && locationReady()
+        val submitted = pendingState.terminal
+        if (submitted?.retiring == true) return false
+        if (verifiedTurnApproach()) {
+            if (submitted == null) state = null else submitted.retire()
+            return false
+        }
+        if (submitted != null) return true
         if (!ready()) {
             // This reference makes no accepted-position claim; ordinary reserve/START guards remain.
             val reference = routeUpdate?.let {
@@ -65,15 +100,15 @@ internal class InstalledRouteStartSpeechCoordinator {
             deferInstructions()
             return true
         }
-        pendingState.submitted = true
-        onStage("ROUTE_START_SPEECH_REQUESTED")
-        val terminal = {
+        val terminal = SpeechTerminal {
             if (state === pendingState) {
                 state = null
                 onStage("ROUTE_START_SPEECH_TERMINAL")
                 if (ready()) resumeInstructions()
             }
         }
+        pendingState.terminal = terminal
+        onStage("ROUTE_START_SPEECH_REQUESTED")
         val accepted = submitSpeech(owner.message, ::ready, terminal)
         if (!accepted) terminal()
         return true

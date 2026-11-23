@@ -620,6 +620,23 @@ class AndroidFeedbackActuator private constructor(
         commandUtterances.forEach { markUtteranceFinished(it, completed = false) }
     }
 
+    /** Native stop is global: only stop the exact guarded command while it owns the queue. */
+    internal fun cancelGuardedCommandInteraction(startValidator: () -> Boolean) {
+        val finish = synchronized(speechEngineOperationLock) {
+            if (ttsState != TtsState.READY || speechEngineStopInProgress) return
+            val id = synchronized(pendingUtterances) {
+                pendingUtterances.singleOrNull()?.takeIf {
+                    it.startsWith("$ANNOUNCE_INTERACTION_PREFIX-") &&
+                        pendingUtterances[it]?.startValidator === startValidator
+                }
+            } ?: return
+            val terminal = takeUtteranceFinishEffects(id, completed = false, cancelled = true)
+            stopSpeechEngine()
+            terminal
+        }
+        finish()
+    }
+
     fun cancelPriorityUserTrainingFeedback() {
         val strictUtterances = synchronized(pendingUtterances) {
             utteranceCallbacks.protectedUtteranceIds()
@@ -702,6 +719,7 @@ class AndroidFeedbackActuator private constructor(
         onFailed: (() -> Unit)? = null,
         requiresExplicitTerminalCallback: Boolean = false,
         onCancelled: (() -> Unit)? = null,
+        mappedTurn: Boolean = false,
         isStillValidAtStart: () -> Boolean = { true },
     ): NavigationSpeechDispatchResult {
         if (!speechStartIsCurrent(elapsedRealtime(), validator = isStillValidAtStart)) {
@@ -720,7 +738,12 @@ class AndroidFeedbackActuator private constructor(
             onCancelled = onCancelled,
             onCloseCancelled = onCancelled,
             messageFamily = SpeechMessageFamily.NAVIGATION,
+            mappedTurn = mappedTurn,
         )
+    }
+
+    internal fun isMappedTurnPending(): Boolean = synchronized(pendingUtterances) {
+        pendingUtterances.firstRecord()?.mappedTurn == true
     }
 
     /** Cancels stale route utterances without stopping speech that replaced them. */
@@ -1187,6 +1210,7 @@ class AndroidFeedbackActuator private constructor(
         messageFamily: SpeechMessageFamily? = null,
         deferToCurrentSpeech: Boolean = false,
         supplementalObstacleWarning: Boolean = false,
+        mappedTurn: Boolean = false,
     ): NavigationSpeechDispatchResult {
         if (message.isBlank()) return NavigationSpeechDispatchResult.SUPPRESSED
         if (!speechAllowed()) return NavigationSpeechDispatchResult.UNAVAILABLE
@@ -1220,6 +1244,7 @@ class AndroidFeedbackActuator private constructor(
             messageFamily,
             deferToCurrentSpeech,
             supplementalObstacleWarning,
+            mappedTurn,
         )
     }
 
@@ -1246,6 +1271,7 @@ class AndroidFeedbackActuator private constructor(
         messageFamily: SpeechMessageFamily? = null,
         deferToCurrentSpeech: Boolean = false,
         supplementalObstacleWarning: Boolean = false,
+        mappedTurn: Boolean = false,
     ): NavigationSpeechDispatchResult {
         if (!outputGate.isCurrent()) return NavigationSpeechDispatchResult.SUPPRESSED
         // A synchronous native stop callback must not reenter TTS speak before stop returns.
@@ -1344,6 +1370,7 @@ class AndroidFeedbackActuator private constructor(
                     AdvisoryDeliveryRegistration(it, dispatchEngineGeneration, dispatchOutputGeneration)
                 },
                 supplementalObstacleWarning,
+                mappedTurn,
             )
         }
         var queueMode = TextToSpeech.QUEUE_ADD
@@ -1400,6 +1427,8 @@ class AndroidFeedbackActuator private constructor(
                 }
                 navigationReplacesAdvisory = pendingIds.isNotEmpty()
             }
+            // Do not let an expiring ordinary obstacle warning replace the active short turn.
+            if (supplementalObstacleWarning && isMappedTurnPending()) return NavigationSpeechDispatchResult.SUPPRESSED
             queueMode = when (priority) {
                 SpeechPriority.RISK -> TextToSpeech.QUEUE_FLUSH
                 SpeechPriority.INTERACTION -> if (riskPending) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
@@ -1786,6 +1815,7 @@ class AndroidFeedbackActuator private constructor(
         onCloseCancelled: (() -> Unit)?,
         advisoryDelivery: AdvisoryDeliveryRegistration?,
         supplementalObstacleWarning: Boolean,
+        mappedTurn: Boolean,
     ) {
         synchronized(pendingUtterances) {
             pendingUtterances.reserve(UtteranceRecord(
@@ -1798,6 +1828,7 @@ class AndroidFeedbackActuator private constructor(
                 startValidator = startValidator,
                 requiresExplicitTerminalCallback = requiresExplicitTerminalCallback,
                 supplementalObstacleWarning = supplementalObstacleWarning,
+                mappedTurn = mappedTurn,
             ))
             utteranceCallbacks.register(utteranceId, onCompleted, onFailed, protectsFromFollowingSpeech,
                 onCancelled, onCloseCancelled)

@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.feedback.delivery
 
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
+import kr.co.hanium.dreamup.walksafe.feedback.SelectedMeasuredWarning
 import kr.co.hanium.dreamup.walksafe.navigation.*
 
 /** Composition owns one shared policy; it never exposes mutable policy state to Main. */
@@ -12,11 +13,12 @@ internal class RiskFeedbackComponents<Receipt>(
     scheduler: RiskFeedbackScheduler,
     log: RiskFeedbackLog,
     frames: RiskFeedbackFrameDelivery<Receipt>,
+    publishMeasuredWarningTarget: ((SelectedMeasuredWarning, Long) -> Unit)? = null,
 ) {
     private val policy = WalkSafeFeedbackPolicy(proximityOnly = true)
     fun noteObstacleSpeechStarted(nowMs: Long) = policy.noteObstacleSpeechStarted(nowMs)
     val delivery = RiskFeedbackDeliveryController(policy, frameStateLock, phoneMountingObservationLock,
-        admission, output, scheduler, log, frames)
+        admission, output, scheduler, log, frames, publishMeasuredWarningTarget)
     val frameCoordinator = createProductionAndroidTactileFrameCoordinator(policy,
         TactileFrameFeedbackActuator { frames.deliver(it) })
     val frozenReportFrameCoordinator by lazy {

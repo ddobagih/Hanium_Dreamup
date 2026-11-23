@@ -20,7 +20,39 @@ import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
     private val viewportSize: () -> ImageSize,
     private val percent: (Float) -> String,
+    private val geometryVersion: () -> Long = { 0L },
 ) {
+    private val screenMapping = ScreenCenterWarningGate()
+
+    fun screenCenterAllows(output: TrackedObjectDepth): Boolean {
+        val viewport = viewportSize()
+        return screenMapping.allows(output.frameId, output.bboxNorm, viewport.width, viewport.height,
+            geometryVersion(), elapsedRealtimeMs())
+    }
+
+    fun mappedCapturedRect(frameId: Long, box: RectNorm): RectNorm? {
+        val viewport = viewportSize()
+        return screenMapping.mappedRect(frameId, box, viewport.width, viewport.height,
+            geometryVersion(), elapsedRealtimeMs())
+    }
+
+    /** Called once for the qualified CPU image while its native frame is still owned. */
+    fun captureScreenMapping(frame: Frame, frameId: Long, capturedAtMs: Long, geometry: Long) {
+        val viewport = viewportSize()
+        if (frameId != frame.timestamp || geometryVersion() != geometry ||
+            viewport.width <= 0 || viewport.height <= 0) return
+        val viewBasis = FloatArray(6)
+        try {
+            frame.transformCoordinates2d(Coordinates2d.IMAGE_NORMALIZED,
+                floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f), Coordinates2d.VIEW, viewBasis)
+            if (geometryVersion() == geometry && viewportSize() == viewport) {
+                screenMapping.capture(frameId, viewBasis, viewport.width, viewport.height, geometry, capturedAtMs)
+            }
+        } catch (_: RuntimeException) {
+            // Missing capture geometry cannot qualify warning speech or a warning overlay.
+        }
+    }
+
     private val surfaceWidth get() = viewportSize().width
     private val surfaceHeight get() = viewportSize().height
 

@@ -87,6 +87,19 @@ object RouteGuidanceDiagnostics {
         "result" to if (current) "started" else "revoked",
     )
 
+    internal fun speechLifecycle(
+        cue: RouteSpeechCueToken,
+        stage: String,
+        nowMs: Long,
+        reason: String? = null,
+    ): Map<String, Any?> = mapOf(
+        "cue_id" to cue.cueId(),
+        "stage" to stage,
+        "elapsed_ms" to nowMs,
+        "reason" to reason,
+        "mode" to if (cue.isMappedTurn) "mapped_turn" else "ordinary",
+    )
+
     private fun RouteSpeechCueToken.cueId() = "$routeRevision:$cueRevision"
 
     private fun Double?.whole(): Int? = this?.takeIf { it.isFinite() }?.roundToInt()

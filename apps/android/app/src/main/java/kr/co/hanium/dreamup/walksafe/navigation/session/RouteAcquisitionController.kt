@@ -272,7 +272,7 @@ internal class RouteAcquisitionController(
     private var initialConnectionRecovery: InitialConnectionRecovery? = null
     private var initialConnectionRecoveryNotice: Runnable? = null
     private val initialRouteRetry = InitialRouteRetryEpisode(recoveryCallbacks, elapsedRealtimeMs, ::retryInitialRouteEpisode)
-    private var suspendedNavigationResume: SuspendedNavigationResume? = null
+    @Volatile private var suspendedNavigationResume: SuspendedNavigationResume? = null
     private var disconnectedRerouteRecovery: DisconnectedRerouteRecovery? = null
     private val tmapFailureGuard = ConsecutiveTmapFailureGuard(safetyStopThreshold = 2)
 
@@ -355,6 +355,8 @@ internal class RouteAcquisitionController(
         val destination: RoutePoint,
         val destinationCoordinateEvidence: DestinationCoordinateEvidence?,
         val approvedEpoch: WalkRuntimeEpoch? = null,
+        val requestGatewayGeneration: Long? = null,
+        val retryAfterFixMs: Long? = null,
     ) {
         fun matches(currentEpoch: WalkRuntimeEpoch, generation: Int, currentDestination: RoutePoint?): Boolean =
             epoch.walkSessionId == currentEpoch.walkSessionId &&
@@ -490,8 +492,10 @@ internal class RouteAcquisitionController(
     }
 
     fun continuePendingExplicitRouteStartIfReady() {
+        continueApprovedResumeAfterGpsGate()
         val request = pendingExplicitRouteStart.currentOrNull() ?: return
         if (!explicitStartOwnerCurrent(request.context)) {
+            effects.recordStage("ROUTE_CONTINUATION_OWNER_RETIRED")
             clearPendingExplicitRouteStart()
             return
         }
@@ -515,6 +519,7 @@ internal class RouteAcquisitionController(
                 session.isUsableFor(session.actorId, wallTimeMs()) && facts.sessionCurrent(session) &&
                 !facts.activityDestroyed && !facts.deletionOwner.processingBlocked() &&
                 facts.deletionOwner.activityLeaseIsCurrent(facts.deletionActivityLease)
+            effects.recordStage("ROUTE_CONTINUATION_NAVIGATION_BLOCKED")
             if (!sameInitialOwner) clearPendingExplicitRouteStart()
             return
         }
@@ -543,8 +548,14 @@ internal class RouteAcquisitionController(
         }
         if (expireInitialRouteRecovery(routeRequestGeneration) ||
             !initialRouteRetry.eligibleAt(elapsedRealtimeMs())) return
-        if (!archive.routeSnapshotPurgeFenceAllowsRoute()) return
-        val location = trustedLocation() ?: return
+        if (!archive.routeSnapshotPurgeFenceAllowsRoute()) {
+            effects.recordStage("ROUTE_CONTINUATION_ARCHIVE_BLOCKED")
+            return
+        }
+        val location = trustedLocation() ?: run {
+            effects.recordStage("ROUTE_CONTINUATION_ORIGIN_WAIT")
+            return
+        }
         if (routeRequestInFlight.get() || facts.positionPaused ||
             LocationTrustPolicy.freshOrNull(location, elapsedRealtimeMs()) == null ||
             LocationTrustPolicy.trustedOrNull(location.latitude, location.longitude,
@@ -564,6 +575,7 @@ internal class RouteAcquisitionController(
         pendingExplicitRouteStartRequestId = null
         initialRouteRetry.cancelTimer()
         val generationBefore = routeRequestGeneration
+        effects.recordStage("ROUTE_CONTINUATION_DISPATCHED")
         continuingExplicitRouteStart = request
         try {
             requestNavigation(
@@ -866,6 +878,7 @@ internal class RouteAcquisitionController(
 
     fun cancelActiveRouteRequest(preserveExistingRoute: Boolean = true) {
         retireConfirmedArrival()
+        clearResumeIntent()
         clearPendingExplicitRouteStart()
         effects.invalidateStopConfirmation()
         clearActiveRouteRequestState(
@@ -961,7 +974,55 @@ internal class RouteAcquisitionController(
             routeRequestGeneration != requestId || !resume.matches(epoch, requestId - 1, destination) ||
             currentDestination != destination || navigationResumeSessionOrNull(resume.session) !== session
         ) return
-        suspendedNavigationResume = resume.copy(routeGeneration = requestId, session = session)
+        suspendedNavigationResume = resume.copy(routeGeneration = requestId, session = session,
+            requestGatewayGeneration = facts.gateway.generation, retryAfterFixMs = null)
+    }
+
+    private fun approvedResumeAuthorityCurrent(
+        resume: SuspendedNavigationResume,
+        epoch: WalkRuntimeEpoch,
+        session: GatewayFieldSession,
+    ): Boolean = resume.approvedEpoch == epoch && facts.lifecycle?.isRuntimeEpochCurrent(epoch) == true &&
+        currentDestination == resume.destination && facts.foreground && !facts.activityDestroyed &&
+        facts.runtimeActive && facts.locationPermissionReady &&
+        facts.rawActorId == session.actorId && facts.actorId == session.actorId &&
+        session.isUsableFor(session.actorId, wallTimeMs()) && facts.sessionCurrent(session) &&
+        archive.routeSnapshotNavigationPermissionCurrent(facts.permissionOwner, session.actorId) &&
+        !facts.deletionOwner.processingBlocked() &&
+        facts.deletionOwner.activityLeaseIsCurrent(facts.deletionActivityLease)
+
+    private fun resumeGatewayOwnerCurrent(
+        resume: SuspendedNavigationResume, gateway: GatewaySessionProcessSnapshot, session: GatewayFieldSession,
+    ): Boolean = if (resume.requestGatewayGeneration != null) {
+        resume.requestGatewayGeneration == gateway.generation && resume.session === session
+    } else navigationResumeSessionOrNull(resume.session) === session
+
+    private fun resumeRetryArchiveCurrent(): Boolean = !archive.purgeFailed && archive.resetParticipant == null &&
+        archive.leaseOrNull?.let(archive::routeSnapshotActivityIsCurrent) == true
+
+    private fun continueApprovedResumeAfterGpsGate() {
+        val resume = suspendedNavigationResume ?: return
+        val afterFixMs = resume.retryAfterFixMs ?: return
+        val epoch = requireNotNull(resume.approvedEpoch)
+        val gateway = facts.gateway
+        if (!resume.matches(epoch, routeRequestGeneration, currentDestination) ||
+            gateway.generation != resume.requestGatewayGeneration || gateway.session !== resume.session ||
+            gateway.storageBlocked || gateway.deletionRecoveryOnly ||
+            !approvedResumeAuthorityCurrent(resume, epoch, resume.session) ||
+            !resumeRetryArchiveCurrent() || isRouteActive || routeNavigator.hasRoute()) {
+            clearResumeIntent()
+            return
+        }
+        if (!facts.navigationAllowed || !facts.environmentOutputsAllowed || facts.positionPaused ||
+            archive.preparationPending || routeRequestInFlight.get() || navigationRequests.hasActiveRoute()) return
+        val location = facts.currentLocation ?: return
+        if (location.elapsedRealtimeMs <= afterFixMs ||
+            LocationTrustPolicy.freshOrNull(location, elapsedRealtimeMs()) == null ||
+            LocationTrustPolicy.trustedOrNull(location.latitude, location.longitude,
+                location.accuracyM, location.elapsedRealtimeMs) == null) return
+        // Spend this observation once. The normal request path must still admit a new HTTP call.
+        suspendedNavigationResume = resume.copy(retryAfterFixMs = null)
+        requestRoute(resume.destination, "walk_resume", destinationCoordinateEvidence = resume.destinationCoordinateEvidence)
     }
 
     fun suspendNavigationForRecovery(
@@ -982,11 +1043,15 @@ internal class RouteAcquisitionController(
                     it.copy(candidates = it.candidates.toList())
                 })
         } else if (previous != null && previous.matches(pausedEpoch, routeRequestGeneration, retainedDestination) &&
-            navigationResumeSessionOrNull(previous.session) === session
+            navigationResumeSessionOrNull(previous.session) === session &&
+            (previous.retryAfterFixMs == null || previous.requestGatewayGeneration == facts.gateway.generation &&
+                previous.session === session && facts.locationPermissionReady &&
+                archive.routeSnapshotNavigationPermissionCurrent(facts.permissionOwner, session.actorId) &&
+                resumeRetryArchiveCurrent())
         ) {
             // Repeated pause, GPS wait, or this intent's exact pending HTTP request.
             previous.copy(epoch = pausedEpoch, routeGeneration = routeRequestGeneration + 1,
-                session = session, approvedEpoch = null)
+                session = session, approvedEpoch = null, requestGatewayGeneration = null, retryAfterFixMs = null)
         } else null
         routeRequestGeneration += 1
         routeRequestInFlight.set(false)
@@ -1074,12 +1139,13 @@ internal class RouteAcquisitionController(
         rejectedAfterFixMs: AtomicReference<Long?>,
         originObservedAtMs: Long,
         outputsAllowed: Boolean,
+        approvedResume: Boolean = false,
     ): Boolean {
         // An admission refusal is terminal for this response, even if GPS recovers before UI work.
         if (rejectedAfterFixMs.get() != null) return false
         if (!outputsAllowed) {
             if (routeRequestInFlight.get() &&
-                (successfulResponseReceived || activeRouteRequestOwner?.initialExplicitStart != null)) {
+                (successfulResponseReceived || approvedResume || activeRouteRequestOwner?.initialExplicitStart != null)) {
                 rejectedAfterFixMs.compareAndSet(null, maxOf(originObservedAtMs,
                     facts.latestTrustedLocation?.elapsedRealtimeMs ?: originObservedAtMs,
                     facts.latestRawLocation?.elapsedRealtimeMs ?: originObservedAtMs))
@@ -1293,6 +1359,7 @@ internal class RouteAcquisitionController(
         completedResponse: Boolean = false,
         environmentRejectedAfterFixMs: Long? = null,
         terminalCause: RequestTerminalCause = RequestTerminalCause.OTHER,
+        allowResumeGpsRetry: Boolean = true,
     ): Boolean {
         val gateway = facts.gateway
         if (gateway.generation != expectedGatewayGeneration || gateway.session !== expectedSession) return false
@@ -1328,8 +1395,22 @@ internal class RouteAcquisitionController(
             expectedSession.isUsableFor(expectedSession.actorId) && facts.runtimeActive
         ) ownedExplicitRouteStartContextOrNull(explicit.destination, explicit.coordinateEvidence)
             ?.takeIf(::explicitStartOwnerCurrent) else null
+        val retainedResume = suspendedNavigationResume?.takeIf { resume ->
+            allowResumeGpsRetry && environmentRejectedAfterFixMs != null &&
+                (completedResponse || environmentCancelledBeforeProvider) &&
+                !preserveExistingRoute && reason == "walk_resume" &&
+                owner != null && owner.requestId == expectedRequestId && owner.reason == reason &&
+                (!owner.call.isCancelled() || environmentCancelledBeforeProvider) &&
+                resume.routeGeneration == expectedRequestId && resume.requestGatewayGeneration == expectedGatewayGeneration &&
+                resume.session === expectedSession && !gateway.storageBlocked && !gateway.deletionRecoveryOnly &&
+                approvedResumeAuthorityCurrent(resume, expectedWalkEpoch, expectedSession) &&
+                isRouteActive && !routeNavigator.hasRoute() && resumeRetryArchiveCurrent()
+        }
         if (!finishOwnedRouteRequest(expectedWalkEpoch, expectedRequestId, expectedSession.actorId,
                 preserveExistingRoute, reason)) return false
+        if (retainedResume != null) {
+            suspendedNavigationResume = retainedResume.copy(retryAfterFixMs = environmentRejectedAfterFixMs)
+        }
         if (retainedContext != null && explicit != null) {
             clearPendingExplicitRouteStart(clearConnectionRecovery = false)
             pendingExplicitRouteStart.replace(retainedContext, explicit.requestedAtElapsedRealtimeMs,
@@ -1355,6 +1436,7 @@ internal class RouteAcquisitionController(
             facts.rawActorId != expectedActorId || !routeRequestInFlight.compareAndSet(true, false)
         ) return false
         activeRouteRequestOwner = null
+        if (suspendedNavigationResume?.routeGeneration == expectedRequestId) clearResumeIntent()
         if (preserveExistingRoute && isRouteActive && routeNavigator.hasRoute()) {
             if (reason == "off_route") {
                 latestTmapOnRoute = false
@@ -1406,13 +1488,44 @@ internal class RouteAcquisitionController(
         connectionRecoveryAttempted: Boolean,
     ) {
         retireConfirmedArrival()
+        if (reason != "walk_resume") clearResumeIntent()
         val continuingStart = continuingExplicitRouteStart
         if (continuingStart == null) clearPendingExplicitRouteStart()
         if (!connectionRecoveryAttempted) disconnectedRerouteRecovery = null
-        if (!facts.navigationAllowed) return
-        if (reason != "off_route" && effects.blockRouteMutation()) return
+        effects.recordStage("ROUTE_REQUEST_ENTERED")
+        if (!facts.navigationAllowed) {
+            effects.recordStage("ROUTE_REQUEST_NAVIGATION_BLOCKED")
+            if (reason == "walk_resume" && !facts.environmentOutputsAllowed) {
+                val resume = suspendedNavigationResume
+                val epoch = resume?.approvedEpoch
+                val gateway = facts.gateway
+                val session = gateway.session
+                if (resume != null && epoch != null && session != null &&
+                    resume.matches(epoch, routeRequestGeneration, destination) &&
+                    resume.destinationCoordinateEvidence == destinationCoordinateEvidence &&
+                    !gateway.storageBlocked && !gateway.deletionRecoveryOnly &&
+                    resumeGatewayOwnerCurrent(resume, gateway, session) &&
+                    approvedResumeAuthorityCurrent(resume, epoch, session) && resumeRetryArchiveCurrent() &&
+                    !isRouteActive && !routeRequestInFlight.get() && !routeNavigator.hasRoute()
+                ) {
+                    // The checked runtime may be admitted before GPS output reopens. Own the
+                    // wait without starting any provider work or reusing a pre-gate observation.
+                    val afterFixMs = maxOf(facts.latestRawLocation?.elapsedRealtimeMs ?: 0L,
+                        facts.latestTrustedLocation?.elapsedRealtimeMs ?: 0L)
+                    suspendedNavigationResume = resume.copy(session = session,
+                        requestGatewayGeneration = gateway.generation, retryAfterFixMs = afterFixMs)
+                    presentation.navigationStatus("navigation=route_waiting trusted_gps_missing resume_request_pending")
+                }
+            }
+            return
+        }
+        if (reason != "off_route" && effects.blockRouteMutation()) {
+            effects.recordStage("ROUTE_REQUEST_MUTATION_BLOCKED")
+            return
+        }
         val preserveExistingRoute = isRouteActive && routeNavigator.hasRoute()
         if (!archive.routeSnapshotPurgeFenceAllowsRoute()) {
+            effects.recordStage("ROUTE_REQUEST_ARCHIVE_BLOCKED")
             if (archive.preparationPending && retainExplicitStartUntilTrustedLocation &&
                 !preserveExistingRoute && facts.locationPermissionReady
             ) {
@@ -1448,11 +1561,13 @@ internal class RouteAcquisitionController(
             }
         }
         if (!effects.networkAllowed(reason = "walking_route")) {
+            effects.recordStage("ROUTE_REQUEST_NETWORK_BLOCKED")
             if (!preserveExistingRoute) isRouteActive = false
             presentation.updateRouteButton()
             return
         }
         val gatewaySession = effects.sessionOrNull("walking_route") ?: run {
+            effects.recordStage("ROUTE_REQUEST_SESSION_BLOCKED")
             if (!preserveExistingRoute) isRouteActive = false
             if (!preserveExistingRoute || reason == "off_route") latestTmapOnRoute = false
             if (!preserveExistingRoute) currentDestination = null
@@ -1466,6 +1581,13 @@ internal class RouteAcquisitionController(
             gatewayProcessSnapshot.storageBlocked
         ) return
         val expectedGatewaySessionGeneration = gatewayProcessSnapshot.generation
+        if (reason == "walk_resume") {
+            val resume = suspendedNavigationResume ?: return
+            if (!resume.matches(expectedWalkEpoch, routeRequestGeneration, destination) ||
+                resume.destinationCoordinateEvidence != destinationCoordinateEvidence ||
+                !resumeGatewayOwnerCurrent(resume, gatewayProcessSnapshot, gatewaySession) ||
+                !approvedResumeAuthorityCurrent(resume, expectedWalkEpoch, gatewaySession)) return
+        }
         GatewayCapacityProcessState.fenceSessionGeneration(
             expectedGatewaySessionGeneration,
         )
@@ -1521,6 +1643,9 @@ internal class RouteAcquisitionController(
         initialConnectionRecovery?.requestId = requestId
         initialRouteRetry.bindRequest(requestId)
         bindResumedNavigationRequest(expectedWalkEpoch, requestId, gatewaySession, destination, reason)
+        val approvedResume = suspendedNavigationResume?.takeIf {
+            reason == "walk_resume" && it.routeGeneration == requestId
+        }
         val successfulResponseReceived = AtomicBoolean(false)
         val environmentRejectedAfterFixMs = AtomicReference<Long?>(null)
         fun isCurrentRouteOwner(): Boolean {
@@ -1528,13 +1653,20 @@ internal class RouteAcquisitionController(
             return isRouteRequestLeaseCurrent(expectedWalkEpoch, requestId) &&
                 currentSession.generation == expectedGatewaySessionGeneration &&
                 currentSession.session === gatewaySession &&
-                facts.actorId == gatewaySession.actorId
+                facts.actorId == gatewaySession.actorId &&
+                (reason != "walk_resume" || approvedResume != null &&
+                    approvedResume.requestGatewayGeneration == expectedGatewaySessionGeneration &&
+                    (!routeRequestInFlight.get() || suspendedNavigationResume === approvedResume) &&
+                    !currentSession.storageBlocked && !currentSession.deletionRecoveryOnly &&
+                    approvedResumeAuthorityCurrent(approvedResume, expectedWalkEpoch, gatewaySession))
         }
         fun isCurrentRouteRequest(): Boolean {
             if (!isCurrentRouteOwner()) return false
             return routeResponseEnvironmentCurrent(successfulResponseReceived.get(),
                 environmentRejectedAfterFixMs, origin.elapsedRealtimeMs,
-                outputsAllowed = !facts.runtimeActive || facts.environmentOutputsAllowed)
+                outputsAllowed = !facts.runtimeActive || facts.environmentOutputsAllowed &&
+                    (approvedResume == null || facts.navigationAllowed),
+                approvedResume = approvedResume != null)
         }
         fun showCurrentUnstartedRequestFailure(message: String, failureMetadata: String? = null) {
             if (!isCurrentRouteOwner() || !facts.foreground || facts.activityDestroyed) return
@@ -1543,14 +1675,15 @@ internal class RouteAcquisitionController(
             presentation.speakStatus(message)
         }
         fun finishCurrentRouteRequest(completedResponse: Boolean = false,
-            terminalCause: RequestTerminalCause = RequestTerminalCause.OTHER): Boolean {
+            terminalCause: RequestTerminalCause = RequestTerminalCause.OTHER,
+            allowResumeGpsRetry: Boolean = true): Boolean {
             if (expireInitialRouteRecovery(requestId)) return false
             val cause = if (terminalCause == RequestTerminalCause.OTHER && completedResponse &&
                 successfulResponseReceived.get() && archive.preparationPending)
                 RequestTerminalCause.ARCHIVE_PREPARATION_WITH_VALID_RESPONSE else terminalCause
             if (!finishRouteRequestIfCurrent(expectedWalkEpoch, requestId,
                     expectedGatewaySessionGeneration, gatewaySession, preserveExistingRoute, reason,
-                    completedResponse, environmentRejectedAfterFixMs.get(), cause)) return false
+                    completedResponse, environmentRejectedAfterFixMs.get(), cause, allowResumeGpsRetry)) return false
             // A current valid provider reply is a success even when sensors defer its installation.
             if (completedResponse && successfulResponseReceived.get() && facts.sessionCurrent(gatewaySession)) {
                 tmapFailureGuard.recordSuccess()
@@ -1559,6 +1692,8 @@ internal class RouteAcquisitionController(
             presentation.updateRouteButton()
             presentation.navigationStatus(if (preserveExistingRoute) {
                 "navigation=route_request_finished existing_route_retained"
+            } else if (suspendedNavigationResume?.retryAfterFixMs != null) {
+                "navigation=route_waiting trusted_gps_missing resume_request_pending"
             } else if (pendingExplicitRouteStart.currentOrNull() != null) {
                 "navigation=route_waiting trusted_gps_missing start_request_pending"
             } else {
@@ -1571,6 +1706,9 @@ internal class RouteAcquisitionController(
                 pendingExplicitRouteStart.currentOrNull() != null && facts.navigationAllowed
             ) {
                 continuePendingExplicitRouteStartIfReady()
+            }
+            if (suspendedNavigationResume?.retryAfterFixMs != null) {
+                continueApprovedResumeAfterGpsGate()
             }
             return true
         }
@@ -1804,6 +1942,7 @@ internal class RouteAcquisitionController(
                         val deletionOwner = facts.deletionOwner
                         val activityLease = facts.deletionActivityLease
                         val onboarding = gatewayProcessSnapshot.restoredFirstRunSnapshot
+                        val archiveGpsGateRefused = approvedResume?.let { AtomicBoolean(false) }
                         fun storageAdmissionCurrent(): Boolean {
                             val gateway = facts.gateway
                             return lane.isCurrent(lease, operation) &&
@@ -1815,7 +1954,11 @@ internal class RouteAcquisitionController(
                                 gateway.restoredFirstRunSnapshot == onboarding &&
                                 !deletionOwner.processingBlocked() && deletionOwner.activityLeaseIsCurrent(activityLease) &&
                                 archive.routeSnapshotNavigationPermissionCurrent(permissionOwner, gatewaySession.actorId) &&
-                                isCurrentRouteRequest()
+                                isCurrentRouteRequest().also { admitted ->
+                                    if (!admitted && environmentRejectedAfterFixMs.get() != null) {
+                                        archiveGpsGateRefused?.set(true)
+                                    }
+                                }
                         }
                         effects.recordStage("ROUTE_ARCHIVE_BEGIN")
                         archive.submitRouteSnapshotResponseStorage(lane, lease,
@@ -1824,13 +1967,18 @@ internal class RouteAcquisitionController(
                             postToUi completeSnapshot@{
                                 if (expireInitialRouteRecovery(requestId)) return@completeSnapshot
                                 effects.recordStage("ROUTE_ARCHIVE_COMPLETE")
+                                // Read before this ACK checks admission: a null result can also be
+                                // a real storage failure or a retired I/O lease, not a GPS refusal.
+                                val gpsGateRefusedStorage = archiveGpsGateRefused?.get() == true
                                 if (!storageAdmissionCurrent() ||
                                     !routeResponseInstallLeaseCurrent(requestId, ::isCurrentRouteRequest) ||
                                     !facts.sessionCurrent(gatewaySession) || !isRouteActive ||
                                     archive.walkScope != scope || !facts.navigationAllowed ||
                                     !archive.routeSnapshotPurgeFenceAllowsRoute()
                                 ) {
-                                    finishCurrentRouteRequest(completedResponse = true)
+                                    finishCurrentRouteRequest(completedResponse = true,
+                                        allowResumeGpsRetry = approvedResume != null && (gpsGateRefusedStorage ||
+                                            storedRouteSnapshot?.let { it.expiresAtEpochMs > wallTimeMs() } == true))
                                     return@completeSnapshot
                                 }
                                 val completedLocation = facts.currentLocation
@@ -1899,6 +2047,7 @@ internal class RouteAcquisitionController(
                                 latestTmapOnRoute = false
                                 routeRequestInFlight.set(false)
                                 activeRouteRequestOwner = null
+                                if (approvedResume != null && suspendedNavigationResume === approvedResume) clearResumeIntent()
                                 effects.recordStage("ROUTE_INSTALLED")
                                 presentation.updateRouteButton()
                                 presentation.navigationStatus(
@@ -1961,6 +2110,7 @@ internal class RouteAcquisitionController(
                         } else RequestTerminalCause.OTHER
                         // Restore the exact request before an authentication probe can replace its session.
                         if (!finishCurrentRouteRequest(terminalCause = cause)) return@postToUi
+                        effects.recordStage("ROUTE_REQUEST_FAILED")
                         if (!interruptedProviderFailure && !transientInitialFailure) clearPendingExplicitRouteStart()
                         val failureGuard = effects.failureAdmission(gatewaySession,
                             navigationFailure.isUserSessionAuthentication)

@@ -79,12 +79,13 @@ class SupplementalObstacleWarningDeliveryTest {
         val startedAt = f.runtime.now
         f.runtime.start(original.id)
         f.runtime.start(original.id)
+        f.runtime.advanceBy(160L) // DONE must not move the START-based deadline.
         f.runtime.done(original.id)
         assertEquals(listOf(startedAt), starts)
         assertFalse(f.policy.hasClaimedFeedbackDelivery(action))
         assertEquals(1, f.events.count { it == "risk_feedback_emitted" })
 
-        f.runtime.advanceBy(4_999L)
+        f.runtime.advanceBy(2_839L)
         assertNull(f.publish(f.measurement()))
         assertEquals(1, f.runtime.spoken.size)
         f.runtime.advanceBy(1L)
@@ -92,7 +93,7 @@ class SupplementalObstacleWarningDeliveryTest {
         val next = f.runtime.spoken.last()
         f.runtime.start(next.id)
         f.runtime.done(next.id)
-        assertEquals(listOf(startedAt, startedAt + 5_000L), starts)
+        assertEquals(listOf(startedAt, startedAt + 3_000L), starts)
         assertNull(f.publish(f.measurement()))
     }
 
@@ -100,6 +101,7 @@ class SupplementalObstacleWarningDeliveryTest {
         val revocations: List<RiskFixture.(FeedbackAction) -> Unit> = listOf(
             { _ -> safetyDecision = { WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.SAFE_STOP_LATCHED, epoch) } },
             { _ -> measuredScopeCurrent = false },
+            { _ -> screenCenterAllowed = false },
             { _ -> epoch = WalkRuntimeEpoch("retired-walk", 0) },
             { _ -> gate = false },
             { _ -> publish(null, frameGate = false) },
@@ -135,7 +137,7 @@ class SupplementalObstacleWarningDeliveryTest {
         f.runtime.done(first.id)
         val startedAt = f.runtime.now
         assertEquals(listOf(startedAt), starts)
-        f.runtime.advanceBy(4_999L)
+        f.runtime.advanceBy(2_999L)
         assertNull(f.publish(f.measurement()))
         assertNull(f.publish(f.structured(MessageLevel.CAUTION)))
         f.runtime.advanceBy(1L)
@@ -143,7 +145,7 @@ class SupplementalObstacleWarningDeliveryTest {
         val next = f.runtime.spoken.last()
         f.runtime.start(next.id)
         f.runtime.done(next.id)
-        assertEquals(listOf(startedAt, startedAt + 5_000L), starts)
+        assertEquals(listOf(startedAt, startedAt + 3_000L), starts)
     }
 
     @Test fun rawClassAndMissingMetricEvidenceCannotReachEitherObstacleSpeechRoute() {
@@ -229,6 +231,91 @@ class SupplementalObstacleWarningDeliveryTest {
             assertSame(structured, structured.proximityFeedbackOutput(f.runtime.now))
         }
     }
+
+    @Test fun overlappingMeasuredTargetsPublishIndependentlyOfNativeSpeechAndCooldown() {
+        val targets = mutableListOf<SelectedMeasuredWarning>()
+        val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, _ -> targets += target }
+        val starts = mutableListOf<Long>()
+        f.onSupplementalStart(starts)
+        f.runtime.ready()
+        val epoch = requireNotNull(f.epoch)
+        val scope = FeedbackRejectionProducerScope(epoch, 4, 7, geometryVersion = 9L)
+        val sam = f.measurement().copy(className = UnknownObjectFeedbackPolicy.CLASS_NAME, trackId = "unknown:1:7")
+        val batch = requireNotNull(UnknownObjectFeedbackBatch.exactProximity(sam.frameId, sam.timestampMs,
+            f.runtime.now * 1_000_000L, f.runtime.now, epoch, listOf(sam)))
+        f.unknownBatches = listOf(batch)
+        fun dispatch(yolo: TrackedObjectDepth?, current: Boolean = true) = f.coordinator.dispatchFeedback(
+            deliveryFrame(listOfNotNull(yolo)), false, true, f.runtime.now,
+            TactileFrameFeedbackActuator { f.controller.emitTactileFrameFeedback(it, scope, { current }, { true }) },
+            f.unknownBatches)
+
+        dispatch(null)
+        assertEquals(listOf(SelectedMeasuredWarning.Model.FASTSAM), targets.map { it.model })
+        val speech = f.runtime.spoken.single()
+        f.runtime.start(speech.id)
+        f.runtime.done(speech.id)
+        f.runtime.advanceBy(350L)
+        targets.clear()
+        assertNull(dispatch(f.measurement()).action)
+        assertEquals(setOf(SelectedMeasuredWarning.Model.FASTSAM, SelectedMeasuredWarning.Model.YOLO),
+            targets.map { it.model }.toSet())
+        assertEquals(listOf(speech), f.runtime.spoken)
+
+        targets.clear()
+        dispatch(f.measurement(), current = false)
+        assertTrue(targets.isEmpty())
+        f.safetyDecision = { WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.NOT_CONFIGURED, epoch) }
+        dispatch(f.measurement())
+        assertTrue(targets.isEmpty())
+    }
+
+    @Test fun mappedTurnHoldsOrdinaryWarningButNotStop() {
+        val f = fixture()
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED,
+            f.actor.speakNavigation("다음 교차로에서 왼쪽으로 도세요.", mappedTurn = true))
+        val turn = f.runtime.spoken.single()
+        f.runtime.start(turn.id)
+        val ordinary = requireNotNull(f.publish(f.measurement()))
+        assertFalse(f.policy.hasClaimedFeedbackDelivery(ordinary))
+        assertEquals(listOf(turn), f.runtime.spoken)
+        val stop = requireNotNull(f.publish(f.structured(MessageLevel.STOP)))
+        assertEquals(stop.message, f.runtime.spoken.last().message)
+    }
+
+
+    @Test fun receiptReevaluationCoalescesToLatestCaptureOnTheUiTail() {
+        val published = mutableListOf<String>()
+        val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, _ -> published += target.trackId }
+        f.runtime.ready()
+        f.onMainThread = false
+        val scope = FeedbackRejectionProducerScope(requireNotNull(f.epoch), 4, 7, geometryVersion = 9L)
+        fun offer(track: String): Any {
+            val receipt = Any()
+            f.currentReceipt = receipt
+            val current = { f.currentReceipt === receipt }
+            val frame = deliveryFrame(listOf(f.measurement().copy(trackId = track)))
+            f.controller.rememberSpeechReadyRiskInput(frame, false, false, current, { true },
+                sourceReceipt = receipt, nowElapsedRealtimeMs = { f.runtime.now })
+            f.coordinator.dispatchFeedback(frame, false, true, f.runtime.now, TactileFrameFeedbackActuator {
+                f.controller.emitConsumedTactileFrameFeedback(it, scope, current, current)
+            })
+            return receipt
+        }
+
+        offer("superseded")
+        val latest = offer("latest")
+        assertTrue(f.runtime.spoken.isEmpty())
+        assertTrue(published.isEmpty())
+        assertEquals(1, f.riskReevaluations.size)
+        f.onMainThread = true
+        f.riskReevaluations.removeFirst().run()
+        assertSame(latest, f.lastDispatchedReceipt)
+        assertEquals(1, f.frameDispatches)
+        assertEquals(listOf("latest"), published)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, f.runtime.spoken.single().message)
+        assertTrue(f.riskReevaluations.isEmpty())
+    }
+
 
     private fun fixture() = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)).also { it.runtime.ready() }
 

@@ -8,6 +8,219 @@ import org.junit.Test
 
 /** Real Navigator and controller; SDK admission, UI scheduling and speech terminals are explicit ports. */
 class RouteGuidanceControllerTest {
+    @Test fun checkedTenMeterTurnStartsAcrossCompassInvalidationButNotRouteReplacement() {
+        val f = GuidanceFixture(vicinityEnabled = true)
+        f.installTurn()
+        f.controller.updateRouteGuidance(f.fix)
+        val speech = f.sent.single()
+        assertTrue(speech.mappedTurn)
+        assertEquals("안내 지점 부근입니다. 경로 기준으로 3시 방향으로 꺾으세요.", speech.message)
+        assertTrue(speech.current())
+
+        f.now += 100L
+        f.revision++
+        f.invalidation = true
+        f.heading = RouteCompassHeadingResult(null, RouteCompassHeadingReason.HEADING_ACCURACY)
+        f.validatingStarted = true
+        assertTrue("The actual START must not need the compass's prior owner or observation", speech.current())
+        f.install()
+        assertFalse("A fresh route install always revokes the previous turn", speech.current())
+    }
+
+    @Test fun rightCrosswalkReferenceStartsAndFinishesWithoutUsingTheBodyHeading() {
+        val f = GuidanceFixture(vicinityEnabled = true, recordDiagnostics = true)
+        f.installTurn(turnType = 213)
+        f.controller.updateRouteGuidance(f.fix)
+        val cue = f.sent.single()
+        assertFalse("A crossing reference uses ordinary NAV, not protected turn speech", cue.mappedTurn)
+        assertEquals("경로 기준 3시 방향에 횡단보도가 있습니다. 주변을 확인하세요.", cue.message)
+        val decision = f.recorded.single { it.first == "route_turn_decision" }.second
+        assertEquals("crosswalk_approach_selected", decision["reason"])
+
+        f.now += 200L
+        f.revision++
+        f.invalidation = true
+        f.heading = RouteCompassHeadingResult(null, RouteCompassHeadingReason.HEADING_ACCURACY)
+        f.validatingStarted = true
+        assertTrue(cue.current())
+        f.validatingStarted = false
+        f.now += 800L
+        cue.done()
+        val terminal = f.recorded.single { it.first == "route_speech" && it.second["stage"] == "DONE" }.second
+        assertEquals(decision["cue_id"], terminal["cue_id"])
+    }
+
+    @Test fun crossingNativeStartStillRejectsInterruptedPositionOrReplacedPositionOwner() {
+        for (invalidate in listOf<(GuidanceFixture) -> Unit>(
+                { it.nav.onPositioningEvidenceInterrupted() },
+                { it.positioningGeneration++ },
+            )) {
+            val f = GuidanceFixture(vicinityEnabled = true)
+            f.installTurn(turnType = 213)
+            f.controller.updateRouteGuidance(f.fix)
+            val crossing = f.sent.single()
+            assertTrue(crossing.current())
+            invalidate(f)
+            f.validatingStarted = true
+            assertFalse(crossing.current())
+        }
+    }
+
+    @Test fun verifiedManeuverOrCrossingDoesNotWaitForUnsubmittedInstalledSummary() {
+        for (turnType in listOf(13, 14, 213)) {
+            val f = GuidanceFixture(vicinityEnabled = true)
+            f.installTurn(turnType = turnType)
+            f.installedStart.install("Installed route summary") { true }
+            f.controller.updateRouteGuidance(f.fix)
+            assertTrue(f.installedSent.isEmpty())
+            assertTrue(f.sent.single().current())
+            assertEquals(turnType == 13, f.sent.single().mappedTurn)
+        }
+    }
+
+    @Test fun verifiedApproachRetiresOnlyItsOwnSubmittedInstalledSummary() {
+        for (turnType in listOf(13, 213)) {
+            val f = GuidanceFixture(vicinityEnabled = true)
+            f.installTurn(turnType = turnType)
+            f.installedStart.install("Installed route summary") { true }
+            assertTrue(f.controller.holdRouteInstructionsForStartAnnouncement(locationReady = { true }))
+            val summary = f.installedSent.single()
+            assertTrue(summary.current())
+
+            f.controller.updateRouteGuidance(f.fix)
+            assertFalse(summary.current())
+            assertEquals(1, f.retiredInstalledStarts)
+            assertTrue(f.sent.single().current())
+            assertEquals(listOf("ROUTE_START_SPEECH_REQUESTED", "ROUTE_START_SPEECH_TERMINAL"), f.startStages)
+
+            val replacement = f.installedStart.install("Replacement summary") { true }
+            summary.done()
+            summary.failed()
+            assertSame(replacement, f.installedStart.pending)
+            assertEquals(2, f.startStages.size)
+        }
+    }
+
+    @Test fun nonImminentGuidanceStillWaitsForInstalledSummaryTerminal() {
+        val f = GuidanceFixture(vicinityEnabled = true)
+        f.install()
+        f.installedStart.install("Installed route summary") { true }
+        f.controller.updateRouteGuidance(f.fix)
+        val summary = f.installedSent.single()
+        assertTrue(summary.current())
+        assertTrue(f.sent.isEmpty())
+        summary.done()
+        f.pending.single().second.run()
+        assertTrue(f.sent.single().current())
+        assertEquals(0, f.retiredInstalledStarts)
+    }
+
+    @Test fun selectedTurnKeepsOneDiagnosticIdFromSelectionThroughDone() {
+        val f = GuidanceFixture(vicinityEnabled = true, recordDiagnostics = true)
+        f.installTurn()
+        f.controller.updateRouteGuidance(f.fix)
+        val turn = f.sent.single()
+        val selection = f.recorded.single { it.first == "route_turn_decision" }.second
+        assertEquals("turn_selected", selection["reason"])
+        assertNotNull(selection["cue_id"])
+        assertFalse(selection.containsValue(turn.message))
+
+        f.now += 100L
+        f.validatingStarted = true
+        assertTrue(turn.current())
+        f.validatingStarted = false
+        f.now += 400L
+        turn.done()
+        val lifecycle = f.recorded.filter { it.first == "route_speech" }.map { it.second }
+        assertEquals(listOf("GENERATED", "SUBMITTED", "STARTED", "DONE"), lifecycle.map { it["stage"] })
+        assertEquals(setOf(selection["cue_id"]), lifecycle.map { it["cue_id"] }.toSet())
+        assertFalse(lifecycle.any { it.containsValue(turn.message) })
+    }
+
+    @Test fun mappedTurnPrecedesSummaryAndDoesNotCarryPendingRecovery() {
+        val f = GuidanceFixture(vicinityEnabled = true)
+        f.installTurn(announceStartSummary = true)
+        var recoveryDelivered = false
+        f.controller.updateRouteRecoverySpeech(emitAnnouncements = true) {
+            RouteGuidanceController.RouteRecoverySpeech({ true }, { recoveryDelivered = true })
+        }
+        f.controller.updateRouteGuidance(f.fix)
+        val turn = f.sent.single()
+        assertTrue(turn.mappedTurn)
+        assertEquals("안내 지점 부근입니다. 경로 기준으로 3시 방향으로 꺾으세요.", turn.message)
+        assertTrue(turn.current())
+        turn.done()
+
+        assertFalse(recoveryDelivered)
+        assertEquals(2, f.sent.size)
+        val information = f.sent.last()
+        assertFalse(information.mappedTurn)
+        assertEquals("전체 경로는 약 200m입니다.", information.message)
+    }
+
+    @Test fun gpsRecoveryAfterCrossingOrTurnDoesNotReplayItAndRequiresNoticeCompletion() {
+        for (turnType in listOf(13, 213)) {
+            val f = GuidanceFixture(vicinityEnabled = true).apply { captureStatus = true }
+            f.installTurn(turnType = turnType)
+            f.controller.updateRouteGuidance(f.fix)
+            val cue = f.sent.single()
+            f.validatingStarted = true
+            assertTrue(cue.current())
+            f.validatingStarted = false
+            cue.done()
+
+            var recoveryDelivered = 0
+            f.controller.restrictGpsNavigation {}
+            f.controller.resumeGpsNavigation {}
+            f.controller.updateRouteRecoverySpeech(emitAnnouncements = true) {
+                RouteGuidanceController.RouteRecoverySpeech({ true }, { recoveryDelivered++ })
+            }
+            f.now += 250L
+            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+            assertEquals(listOf(cue), f.sent)
+            val failedNotice = f.statusSent.single()
+            assertEquals("위치가 다시 확인되어 방향 안내를 이어갑니다.", failedNotice.message)
+            assertTrue(failedNotice.current())
+            assertEquals(0, recoveryDelivered)
+            failedNotice.failed()
+            failedNotice.done()
+            assertEquals(0, recoveryDelivered)
+            assertTrue(f.controller.resumePending)
+
+            f.now += f.nav.instructionRetryIntervalMs
+            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+            val recovery = f.statusSent.last()
+            assertNotSame(failedNotice, recovery)
+            assertTrue(recovery.current())
+            recovery.done()
+            recovery.done()
+            assertFalse(f.controller.resumePending)
+
+            repeat(3) {
+                f.now += 250L
+                f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+            }
+            assertEquals(1, recoveryDelivered)
+            assertEquals(listOf(cue), f.sent)
+            assertEquals(2, f.statusSent.size)
+        }
+    }
+
+    @Test fun normalFacingCueStillNeedsItsCurrentCompassOwnerAtStart() {
+        for (invalidationPending in listOf(false, true)) {
+            val f = GuidanceFixture()
+            f.install()
+            f.controller.updateRouteGuidance(f.fix)
+            val speech = f.sent.single()
+            assertFalse(speech.mappedTurn)
+            assertTrue(speech.message.contains("약 12시 방향"))
+            assertTrue(speech.current())
+            if (invalidationPending) f.invalidation = true else f.revision++
+            f.validatingStarted = true
+            assertFalse(speech.current())
+        }
+    }
+
     @Test fun arrivalAcceptanceWaitsForOneTerminalAndRetiresItsTimeout() {
         for (failure in listOf(false, true)) {
             val f = GuidanceFixture(); f.captureStatus = true
@@ -46,7 +259,7 @@ class RouteGuidanceControllerTest {
         f.pending.single().second.run()
         old.done(); old.failed()
         assertEquals(1, timedOut)
-        assertEquals(listOf(0L), f.failedCommands)
+        assertEquals(listOf(1L), f.failedCommands)
         assertEquals(1, f.statusSent.size)
     }
 
@@ -195,6 +408,8 @@ class RouteGuidanceControllerTest {
 internal class GuidanceFixture(
     suppliedLifecycle: WalkSessionLifecycle? = null,
     suppliedRun: NavigationRunState? = null,
+    vicinityEnabled: Boolean = false,
+    recordDiagnostics: Boolean = false,
 ) {
     var now = 1_000L
     var scopeReads = 0
@@ -219,12 +434,19 @@ internal class GuidanceFixture(
         handle(WalkSessionEvent.StartRequested(requireNotNull(snapshot().confirmationToken)))
     }
     val epoch get() = lifecycle.snapshot().epoch
-    val nav = suppliedRun?.navigator ?: RouteNavigator(nowElapsedRealtimeMs = { now })
+    val nav = suppliedRun?.navigator ?: RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = vicinityEnabled),
+        nowElapsedRealtimeMs = { now })
     val run = suppliedRun ?: NavigationRunState(nav)
     val fix = point(50.0).let { TrustedLocation(it.latitude, it.longitude, 2f, now) }
     val pending = mutableListOf<Pair<Long, Runnable>>()
     val sent = mutableListOf<Submission>()
     val statusSent = mutableListOf<Submission>()
+    val installedStart = InstalledRouteStartSpeechCoordinator()
+    val installedSent = mutableListOf<Submission>()
+    val startStages = mutableListOf<String>()
+    var retiredInstalledStarts = 0
+        private set
+    private var activeInstalledStart: Submission? = null
     var confidenceLease: RouteGuidanceController.ConfidenceLease? = null
     var captureStatus = false
     var beginArrival: (RouteNavigatorDecisionToken) -> RouteGuidanceController.ArrivalCompletion? = { null }
@@ -234,14 +456,23 @@ internal class GuidanceFixture(
     var unavailableMessage: () -> String = { "위치 정보를 받지 못했습니다." }
     val lastResults = mutableListOf<String>()
     val events = mutableListOf<String>()
+    val recorded = mutableListOf<Pair<String, Map<String, Any?>>>()
     val diagnostics = object : RouteGuidanceController.Diagnostics {
         override val debug = false
-        override val recording = false
+        override val recording = recordDiagnostics
         override fun log(tag: String, message: String) = Unit
-        override fun record(event: String, values: Map<String, Any?>) = Unit
+        override fun record(event: String, values: Map<String, Any?>) {
+            recorded += event to values
+        }
         override fun confidenceLine(snapshot: PositioningSnapshot) = ""
     }
-    data class Submission(val message: String, val current: () -> Boolean, val done: () -> Unit, val failed: () -> Unit)
+    data class Submission(
+        val message: String,
+        val current: () -> Boolean,
+        val done: () -> Unit,
+        val failed: () -> Unit,
+        val mappedTurn: Boolean = false,
+    )
     val controller = RouteGuidanceController(run,
         object : RouteGuidanceController.ScopeReader {
             override val lifecycle get() = this@GuidanceFixture.lifecycle.also { scopeReads++ }
@@ -270,11 +501,11 @@ internal class GuidanceFixture(
             override fun facing(nowMs: Long) = heading(nowMs)?.observation
         }, object : RouteGuidanceController.SpeechPort {
             override val commandGeneration get() = this@GuidanceFixture.commandGeneration
-            override val commandPending = false
+            override val commandPending get() = activeInstalledStart != null
             override val validatingStarted get() = this@GuidanceFixture.validatingStarted
             override val statusText: String? = null
-            override fun busy() = false
-            override fun outputBusy() = false
+            override fun busy() = activeInstalledStart != null
+            override fun outputBusy() = activeInstalledStart != null
             override fun inputActive() = false
             override fun canSpeakNavigation(nowMs: Long) = true
             override fun cancelNavigation() { events += "cancel" }
@@ -284,13 +515,33 @@ internal class GuidanceFixture(
                 onCompleted: () -> Unit, onFailed: () -> Unit): Boolean {
                 sent += Submission(message, isInstructionStillCurrent, onCompleted, onFailed); return true
             }
+            override fun submitMappedTurn(message: String, isInstructionStillCurrent: () -> Boolean,
+                onCompleted: () -> Unit, onFailed: () -> Unit): Boolean {
+                sent += Submission(message, isInstructionStillCurrent, onCompleted, onFailed, mappedTurn = true)
+                return true
+            }
             override fun submitStatus(message: String, current: () -> Boolean, completed: () -> Unit,
                 failed: (() -> Unit)?): Boolean {
                 check(captureStatus) { "Unexpected status speech" }
+                this@GuidanceFixture.commandGeneration++ // Direct status registers a response; deferral does not.
                 statusSent += Submission(message, current, completed, { failed?.invoke() })
                 return true
             }
-            override fun submitInstalledStart(message: String, current: () -> Boolean, terminal: () -> Unit): Boolean = error("No start owner")
+            override fun submitInstalledStart(message: String, current: () -> Boolean, terminal: () -> Unit): Boolean {
+                lateinit var submission: Submission
+                fun finish() {
+                    if (activeInstalledStart === submission) activeInstalledStart = null
+                    terminal()
+                }
+                submission = Submission(message, current, ::finish, ::finish)
+                installedSent += submission
+                activeInstalledStart = submission
+                (terminal as InstalledRouteStartSpeechCoordinator.SpeechTerminal).bindRetirement {
+                    retiredInstalledStarts++
+                    submission.failed()
+                }
+                return true
+            }
         }, object : RouteGuidanceController.Effects {
             override fun beginArrival(token: RouteNavigatorDecisionToken) = this@GuidanceFixture.beginArrival(token)
             override fun navigationStatus(text: String) = Unit
@@ -300,11 +551,11 @@ internal class GuidanceFixture(
             override fun progressBeep(nowMs: Long, offRoute: Boolean, arrived: Boolean) = Unit
             override fun pausedHaptic() = Unit
             override fun deviationHaptic() = Unit
-            override fun preparationStage(stage: String) = Unit
+            override fun preparationStage(stage: String) { startStages += stage }
             override fun clearWaitingFailure(current: () -> Boolean) = Unit
             override fun showLastResult(message: String) { lastResults += message }
             override fun unavailableLocationMessage() = unavailableMessage()
-        }, diagnostics, InstalledRouteStartSpeechCoordinator(), object : RouteCallbackScheduler {
+        }, diagnostics, installedStart, object : RouteCallbackScheduler {
             override fun post(task: Runnable) { pending += now to task }
             override fun postDelayed(task: Runnable, delayMs: Long) { pending += now + delayMs to task }
             override fun remove(task: Runnable) { pending.removeAll { it.second === task } }
@@ -318,5 +569,14 @@ internal class GuidanceFixture(
             listOf(WalkingRouteGuidePoint(0, point(100.0), null, 100, 100, turnType = 11))))
         run.markRequestActive(); run.selectDestination(point(200.0))
     }
+    fun installTurn(announceStartSummary: Boolean = false, turnType: Int = 13) {
+        install()
+        nav.setRoute(WalkingRoute("TEST", WalkingRouteSummary(200, 200), listOf(point(0.0), point(200.0)),
+            listOf(
+                WalkingRouteGuidePoint(0, point(0.0), null, 0, 0, pointType = "SP"),
+                WalkingRouteGuidePoint(1, point(59.9), null, 60, 140, turnType = turnType),
+            )), announceStartSummary = announceStartSummary)
+    }
+
     private fun point(eastM: Double) = RoutePoint(37.0, 127.0 + eastM / 88_804.0)
 }

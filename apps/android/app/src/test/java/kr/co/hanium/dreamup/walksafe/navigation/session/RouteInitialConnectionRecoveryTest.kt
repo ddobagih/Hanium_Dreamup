@@ -34,6 +34,71 @@ class RouteInitialConnectionRecoveryTest {
         assertEquals(100_000L + ROUTE_SNAPSHOT_TTL_MS, saved.expiresAtEpochMs)
     }
 
+    @Test fun approvedSameAccountResumeWaitsForNewGpsAfterHttpOrArchiveRefusal() {
+        for (archiveRefusal in listOf(false, true)) {
+            val f = Fixture()
+            f.startApprovedResume()
+            if (!archiveRefusal) f.beforeResponse = { f.outputsAllowed = false }
+            f.runWorker(); f.runUi()
+            if (archiveRefusal) {
+                assertEquals("ROUTE_ARCHIVE_BEGIN", f.stages.last())
+                f.outputsAllowed = false
+                f.runIo(); f.runUi()
+            }
+            assertEquals(2, f.executedCalls)
+            assertFalse(f.run.navigator.hasRoute())
+            assertNull(f.controller.explicitStart)
+            assertTrue(f.statuses.last().contains("resume_request_pending"))
+            f.beforeResponse = {}
+            f.outputsAllowed = true
+            f.controller.continuePendingExplicitRouteStartIfReady()
+            assertEquals("The old GPS fix belongs to the rejected response", 2, f.transportCalls)
+            f.now += 200
+            f.location = f.fix.copy(latitude = f.fix.latitude + 0.00001, elapsedRealtimeMs = f.now)
+            f.controller.continuePendingExplicitRouteStartIfReady()
+            f.controller.continuePendingExplicitRouteStartIfReady()
+            assertEquals(3, f.transportCalls)
+            assertSame(f.session, f.requestedSessions.last())
+            assertEquals(f.location?.latitude, f.requestedOrigins.last().latitude)
+            f.runWorker(); f.runUi()
+            assertFalse(f.run.navigator.hasRoute())
+            f.runIo(); f.runUi()
+            assertTrue(f.run.navigator.hasRoute())
+            assertEquals("ROUTE_INSTALLED", f.stages.last())
+        }
+    }
+
+    @Test fun approvedResumeWithGpsAlreadyBlockedWaitsBeforeStartingProviderWork() {
+        val f = Fixture()
+        f.startApprovedResume(gpsAllowed = false)
+        assertEquals(1, f.transportCalls)
+        assertTrue(f.statuses.last().contains("resume_request_pending"))
+        f.outputsAllowed = true
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals(1, f.transportCalls)
+        f.now += 200
+        f.location = f.fix.copy(elapsedRealtimeMs = f.now)
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals(2, f.transportCalls)
+        f.runWorker(); f.runUi(); f.runIo(); f.runUi()
+        assertTrue(f.run.navigator.hasRoute())
+    }
+
+    @Test fun approvedResumeCannotSpendAMoreRecentGpsFixAfterGatewayGenerationChanges() {
+        val f = Fixture()
+        f.startApprovedResume()
+        f.beforeResponse = { f.outputsAllowed = false }
+        f.runWorker(); f.runUi()
+        assertTrue(f.statuses.last().contains("resume_request_pending"))
+        f.generation++
+        f.outputsAllowed = true
+        f.now += 200
+        f.location = f.fix.copy(elapsedRealtimeMs = f.now)
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals(2, f.transportCalls)
+        assertFalse(f.run.navigator.hasRoute())
+    }
+
     @Test fun freshActiveReadinessCannotInvalidatePendingRouteStorageOrArrivalPurge() {
         val f = Fixture()
         f.prepareArchive()
@@ -230,6 +295,36 @@ class RouteInitialConnectionRecoveryTest {
         f.runWorker(); f.runUi()
         assertEquals(2_000L, f.controller.explicitStart!!.requestedAtElapsedRealtimeMs)
         assertTrue(f.spoken.isEmpty())
+    }
+
+    private fun Fixture.startApprovedResume(gpsAllowed: Boolean = true) {
+        prepareArchive()
+        controller.requestRoute(destination, "user_destination", true)
+        runWorker(); runUi(); runIo(); runUi()
+        assertTrue(run.navigator.hasRoute())
+        archive.updateRouteSnapshotWalkOwnership(lifecycle.handle(WalkSessionEvent.EnteredBackground))
+        foreground = false
+        controller.suspendNavigationForRecovery(AndroidNavigationCancellation(false, false))
+        assertFalse(run.navigator.hasRoute())
+        now += 1_000
+        location = fix.copy(elapsedRealtimeMs = now - 100)
+        foreground = true
+        archive.updateRouteSnapshotWalkOwnership(lifecycle.handle(WalkSessionEvent.EnteredForeground))
+        val pausedEpoch = lifecycle.snapshot().epoch
+        val readiness = WalkSessionReadinessCollector(pausedEpoch,
+            WalkSessionReadinessPlan(WalkSessionAction.RESUME_WALK, WalkSessionMode.FULL)).apply {
+            plan.requiredRequirements.forEach { record(WalkSessionReadinessObservation(
+                pausedEpoch, it, WalkSessionReadinessStatus.READY)) }
+        }
+        archive.updateRouteSnapshotWalkOwnership(lifecycle.handle(WalkSessionEvent.RecoveryRecheckCompleted(readiness.build(now))))
+        val approval = requireNotNull(lifecycle.snapshot().confirmationToken)
+        archive.updateRouteSnapshotWalkOwnership(lifecycle.handle(
+            WalkSessionEvent.ResumeConfirmationReceived(WalkSessionResumeConfirmation.START, approval)))
+        runIo(); runUi()
+        val resumedEpoch = requireNotNull(lifecycle.currentRuntimeEpochOrNull())
+        outputsAllowed = gpsAllowed
+        controller.completeAdmittedResume(resumedEpoch, publishCompletion = {})
+        assertEquals(if (gpsAllowed) 2 else 1, transportCalls)
     }
 
     private fun disconnected(): Fixture {

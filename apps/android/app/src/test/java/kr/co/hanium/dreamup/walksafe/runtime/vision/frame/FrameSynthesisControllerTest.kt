@@ -1,10 +1,13 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.frame
 
 import java.nio.ByteBuffer
-import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
+import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
 import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
 import kr.co.hanium.dreamup.walksafe.inference.tracking.*
+import kr.co.hanium.dreamup.walksafe.navigation.FrozenImageToDepthTransform
+import kr.co.hanium.dreamup.walksafe.navigation.TactileProjectionContext
+import kr.co.hanium.dreamup.walksafe.runtime.DetectionFrameEvidence
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import org.junit.Assert.*
@@ -92,6 +95,36 @@ class FrameSynthesisControllerTest {
         assertTrue(FrameRecognitionAdmission.allowsVisualWork(900L, 1_000L, snapshot) { visual++; true })
         assertEquals(1, samples)
         assertEquals(1, visual)
+    }
+
+    @Test fun exactYoloUsesFullRawRegionAndCurrentMeasuredTravelForExclusion() {
+        val frameId = 1_000_000_000L
+        val cpuImageNs = 980_000_000L
+        val mapper = FrozenImageToTextureCoordinateMapper(frameId, requireNotNull(FrozenImageToDepthTransform.create(
+            frameId, listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f))),
+            ImageSize(80, 60))
+        fun output(moving: Boolean, fartherEdge: Float, protruding: Boolean): TrackedObjectDepth {
+            val f = Fixture()
+            val depths = IntArray(80 * 60) { 1_500 }
+            if (protruding) depths[30 * 80 + 8] = 500
+            val pose = CameraPoseEvidence(7L, 1_000L, 0f, 1.5f, 0f, 0f, 0f, -1f,
+                CameraImageProjection(80, 60, 24f, 60f, 40f, 30f, 1f, 0f, 0f, 0f, 1f, 0f),
+                gravityUpInAnchor = Vec3(0f, 1f, 0f), measuredTravelVelocityInAnchorMps = Vec3(0f, 0f, -1f).takeIf { moving })
+            val depth = DepthFrameSnapshot(frameId, DepthImage16(80, 60, depths),
+                ConfidenceImage8(80, 60, ByteArray(80 * 60) { 255.toByte() }), null,
+                rawDepthTimestampNs = cpuImageNs, cameraPoseEvidence = pose,
+                cameraImageTimestampNs = cpuImageNs, rawConfidenceTimestampNs = cpuImageNs)
+            val evidence = DetectionFrameEvidence(frameId, 1_000L, depth, mapper,
+                TactileProjectionContext(frameId, null, null, null, null, null, null, null, 100_000L),
+                MotionContext(), false, false)
+            val detections = listOf(DetectionCandidate("person", .9f, RectNorm(.05f, .25f, fartherEdge - .05f, .5f)))
+            return f.owner.processFrozenDepth(DetectionSnapshot.empty().copy(detections = detections,
+                frameEvidence = evidence, capturedAtElapsedRealtimeMs = 100_000L), evidence, detections, 4, f.epoch).single()
+        }
+        assertTrue(output(moving = true, fartherEdge = .15f, protruding = false).outsideMeasuredWalkingCorridor)
+        assertFalse(output(moving = false, fartherEdge = .15f, protruding = false).outsideMeasuredWalkingCorridor)
+        assertFalse(output(moving = true, fartherEdge = .44f, protruding = false).outsideMeasuredWalkingCorridor)
+        assertFalse(output(moving = true, fartherEdge = .15f, protruding = true).outsideMeasuredWalkingCorridor)
     }
 
     private class Fixture {

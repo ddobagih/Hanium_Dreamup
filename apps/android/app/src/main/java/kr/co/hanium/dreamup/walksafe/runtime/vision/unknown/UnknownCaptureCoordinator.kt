@@ -101,6 +101,11 @@ internal class UnknownCaptureCoordinator(
             trackId.startsWith("unknown:${context.identity}:") && isUnknownContextCurrent(context)
         } == true else true
 
+    /** Display holds follow producer retirement but not an ordinary metric freshness gap. */
+    internal fun ownsFeedbackTrack(trackId: String): Boolean = unknownProcessingContext?.let { context ->
+        trackId.startsWith("unknown:${context.identity}:") && isUnknownCaptureOwnerCurrent(context)
+    } == true
+
     private fun isCurrentFrameGeneration(generation: Int, epoch: WalkRuntimeEpoch): Boolean =
         scopeReader.ownsFrame(generation, epoch)
     private fun currentRuntimeMetricOutputAllowsWork(arGeneration: Long): Boolean =

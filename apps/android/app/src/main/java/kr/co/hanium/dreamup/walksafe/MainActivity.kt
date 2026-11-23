@@ -2,6 +2,9 @@ package kr.co.hanium.dreamup.walksafe
 
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceResumeAction
 import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
+import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningBox
+import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningHold
+import kr.co.hanium.dreamup.walksafe.feedback.SelectedMeasuredWarning
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackBoxProjection
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 
@@ -1360,7 +1363,10 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
     }
     private val frameRecognition: ArFrameRecognitionCapture by frameRecognitionHolder
     private val frameGeometry: ArFrameGeometryFreezer by lazy {
-        ArFrameGeometryFreezer(SystemClock::elapsedRealtime, { ImageSize(surfaceWidth, surfaceHeight) }, ::percent)
+        ArFrameGeometryFreezer(
+            SystemClock::elapsedRealtime, { ImageSize(surfaceWidth, surfaceHeight) }, ::percent,
+            geometryVersion = { frameSynthesisOwner.geometryVersion },
+        )
     }
     private val frameRenderController: ArFrameRenderController<ArSessionLease, ArSessionPurpose> by lazy {
         ArFrameRenderController(frameStateLock, object : ArFrameRenderSource<ArSessionLease, ArSessionPurpose> {
@@ -1542,7 +1548,7 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun gateText(gate: DeviceGateState) = gate.statusText()
             override fun emitFeedback(dispatch: TactileFrameFeedbackDispatch, scope: FeedbackRejectionProducerScope,
                 startIsCurrent: () -> Boolean, producerIsCurrent: () -> Boolean) {
-                emitTactileFrameFeedback(dispatch, scope, startIsCurrent, producerIsCurrent)
+                riskFeedbackComponents.delivery.emitConsumedTactileFrameFeedback(dispatch, scope, startIsCurrent, producerIsCurrent)
             }
             override fun rememberFrame(frame: TactileSnapshotFrameResult, stale: Boolean, qualitative: Boolean,
                 producerIsCurrent: () -> Boolean, alertsAllowed: (Long) -> Boolean, receipt: TactileResultReceipt,
@@ -2546,6 +2552,7 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
         override fun unknownFeedbackTrackIsCurrent(trackId: String) =
             unknownCaptureCoordinatorLazy.isInitialized() && unknownCaptureCoordinator.feedbackTrackIsCurrent(trackId)
         override fun phoneMountingOutputsAllowed() = phoneMountingOutputsAllowed
+        override fun screenCenterAllows(output: TrackedObjectDepth) = frameGeometry.screenCenterAllows(output)
     },
     output = RiskVoicePeerAdapter({ speechOutputController }, { voiceInputController }),
     scheduler = voiceCallbacks,
@@ -2566,7 +2573,10 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
             this@MainActivity.dispatchConsumedTactileFrameFeedback(receipt, frame, stale, deviceGateAllowsAlerts, nowMs,
                 feedbackActuatorOverride, independentFreshOutputs, warningContext)
     },
-)
+    publishMeasuredWarningTarget = ::showRecognitionWarningTarget,
+).also {
+    it.frameCoordinator.screenCenterAdmission = frameGeometry::screenCenterAllows
+}
 
     private val tactileCapture: TactileFrameCaptureController<TactileResultSource, TactileResultReceipt> by lazy {
         TactileFrameCaptureController(
@@ -9246,12 +9256,14 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     internal fun postNativeDestinationStart(
         destination: DestinationSearchResult,
         post: (Runnable) -> Unit = { callback ->
-            val target = if (nativeUiPage == NativeUiPage.GUIDANCE)
-                nativeScreenPresenter.guidanceBinding().nativeGuidanceStatusText else nativeScreenPresenter.guidanceBinding().nativeDestinationConfirmationText
+            // Continue from the main queue even if the prior confirmation view was detached.
             if (BuildConfig.DEBUG) {
                 noteRouteContinuation("CONTINUATION_POSTED")
-                target.post { noteRouteContinuation("CONTINUATION_CALLBACK"); callback.run() }
-            } else target.post(callback)
+                routeCallbackScheduler.post(Runnable {
+                    noteRouteContinuation("CONTINUATION_CALLBACK")
+                    callback.run()
+                })
+            } else routeCallbackScheduler.post(callback)
         },
         navigationAdmitted: () -> Boolean = {
             currentNavigationCollectionAllowsWork().also { allowed ->
@@ -15047,6 +15059,37 @@ generation != cameraFallbackGeneration
         if (restoreFocus) nativeScreenPresenter.guidanceBinding().guidanceRecognitionButton.requestFocus()
     }
 
+    /** Present the original projection of an eligible warning, independently of TTS. */
+    private fun showRecognitionWarningTarget(warning: SelectedMeasuredWarning, observedAt: Long) {
+        if (!recognitionDisplayOwnerCurrent() || !::recognitionOverlay.isInitialized) return
+        val owner = recognitionDisplayOwner ?: return
+        val panel = recognitionDisplayGeneration
+        val feedback = feedbackLifecycleGeneration
+        val detector = primaryDetectorOwner.projection().frameGeneration
+        val arGeneration = arSessionOwner.observe().generation
+        val width = surfaceWidth
+        val height = surfaceHeight
+        val geometry: Long
+        val rect = synchronized(frameStateLock) {
+            geometry = visualGeometryVersion
+            frameGeometry.mappedCapturedRect(warning.frameId, warning.bboxNorm)
+        } ?: return
+        fun ownerIsCurrent(): Boolean =
+            recognitionDisplayGeneration == panel && recognitionDisplayOwner == owner &&
+                recognitionDisplayOwnerCurrent() && isWalkSessionRuntimeActive() && feedbackLifecycleGeneration == feedback &&
+                primaryDetectorOwner.projection().let { it.frameGeneration == detector && !it.closing } &&
+                arSessionOwner.observe().let { it.generation == arGeneration && it.purpose == ArSessionPurpose.RUNTIME } &&
+                surfaceWidth == width && surfaceHeight == height &&
+                synchronized(frameStateLock) { visualGeometryVersion == geometry } &&
+                (warning.model != SelectedMeasuredWarning.Model.FASTSAM ||
+                    (unknownCaptureCoordinatorLazy.isInitialized() && unknownCaptureCoordinator.ownsFeedbackTrack(warning.trackId)))
+        val box = RecognitionWarningBox(rect, warning.model, warning.trackId, warning.observedAtMs)
+        val shown = recognitionOverlay.showRecognitionWarning(box, ::ownerIsCurrent)
+        if (shown && BuildConfig.DEBUG) android.util.Log.d("WalkSafeObstacle",
+            "model=${warning.model.label} stage=warning_box frame=${warning.frameId} " +
+                "track=${warning.trackId} eligible_at_ms=$observedAt min_hold_ms=${RecognitionWarningHold.MIN_VISIBLE_MS}")
+    }
+
     private fun observeRecognitionCamera(timestampNs: Long, capturedAtMs: Long) {
         if (recognitionDisplayOpen && timestampNs > 0L && timestampNs != recognitionCameraTimestampNs) {
             recognitionCameraTimestampNs = timestampNs
@@ -15102,20 +15145,15 @@ generation != cameraFallbackGeneration
         if (recognitionStatus.text.toString() != text) recognitionStatus.text = text
         // Conceal a frozen camera texture on pause/loss without pausing or clearing the camera itself.
         recognitionOverlay.setBackgroundColor(if (running && cameraFresh) android.graphics.Color.TRANSPARENT else android.graphics.Color.BLACK)
-        val boxes = visible.mapIndexedNotNull { index, item -> item.rect?.let { rect ->
-            DebugBboxOverlayView.DebugOverlayBox(android.graphics.RectF(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
-                "${index + 1}. ${item.label(now)}", false, item.name)
-        } }
-        if (boxes.isEmpty()) recognitionOverlay.clear() else recognitionOverlay.updateMapped(boxes,
-            requireNotNull(frame).capturedAtMs, frame.capturedAtMs, animate = false)
+        // Informational frames update counts, but only eligible warning subjects own this overlay.
+        recognitionOverlay.postInvalidateOnAnimation()
         recognitionDiagnostics.note(generation, when {
             !running -> RecognitionStageReason.DISPLAY_RENDER_INACTIVE
             !cameraFresh -> RecognitionStageReason.DISPLAY_RENDER_CAMERA_STALE
             frame == null || frame.count == null -> RecognitionStageReason.DISPLAY_RENDER_PENDING
             !frame.current(now) -> RecognitionStageReason.DISPLAY_RENDER_EXPIRED
             visible.isEmpty() -> RecognitionStageReason.DISPLAY_RENDER_NO_VISIBLE_ITEMS
-            boxes.isEmpty() -> RecognitionStageReason.DISPLAY_RENDER_TEXT_ONLY
-            else -> RecognitionStageReason.DISPLAY_RENDER_BOXES
+            else -> RecognitionStageReason.DISPLAY_RENDER_TEXT_ONLY
         })
         val deadlines = (visible + unknown).flatMap { listOfNotNull(it.validUntilMs, it.distanceUntilMs) } +
             listOfNotNull(frame?.let { it.capturedAtMs + GuidanceRecognitionDisplay.MAX_AGE_MS },

@@ -48,7 +48,7 @@ internal object GuidanceRecognitionDisplay {
             if (output?.source == DepthSource.ARCORE_FULL_DEPTH) "판단 거리(Full 추정)" else "판단 거리(Raw)")
     }
 
-    /** Historical panel text only. Rendering it again does not renew the source. */
+    /** Historical panel text only. Neither displaying it nor rendering it again renews the source. */
     fun captureDistanceUntil(output: TrackedObjectDepth, capturedAtMs: Long, nowMs: Long): Long? {
         if (output.depthAvailability != DepthAvailability.MEASURED || output.validSampleCount <= 0 ||
             !(output.confidence.hardGate > 0f && output.confidence.freshnessQuality > 0f)) return null
@@ -57,6 +57,8 @@ internal object GuidanceRecognitionDisplay {
         val budget = output.sourceMaxAgeMs ?: return null
         val lease = output.sourceValidUntilElapsedRealtimeMs ?: return null
         if (budget <= 0L || observed > Long.MAX_VALUE - budget || nowMs > Long.MAX_VALUE - remaining) return null
+        // Use the earlier physical observation if the source clock attributes it earlier than the
+        // camera capture does, and never let the panel outlive the producer's own lease/budget.
         val frameAge = output.timestampMs - requireNotNull(output.depthObservedAtMs)
         val originalObservedAt = minOf(observed, capturedAtMs - frameAge)
         return minOf(nowMs + remaining, originalObservedAt + budget, lease).takeIf { it >= nowMs }

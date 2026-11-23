@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.navigation
 
+import kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -96,6 +97,107 @@ class DirectionalCrosswalkRouteContractTest {
     }
 
     @Test
+    fun slowOutgoingFixesAdvanceToTheFollowingGuideWithoutApexOrPassageAnnouncement() {
+        val route = capturedRoute()
+        var now = 1_000L
+        val navigator = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true),
+            nowElapsedRealtimeMs = { now }).apply { setRoute(route) }
+        val guide = route.guidePoints[1].point
+        val incoming = route.polyline[3]
+        val outgoing = route.polyline[5]
+        fun observe(point: RoutePoint, heading: Double = 55.7): RouteNavigatorUpdate {
+            now += 1_000
+            return navigator.update(TrustedLocation(point.latitude, point.longitude, 2f, now), now, false,
+                facingObservation = RouteFacingObservation(heading, 5.0, now))
+        }
+        val action = observe(interpolate(incoming, guide, 0.32), 180.0)
+        assertTrue(action.instruction.orEmpty(), action.instruction.orEmpty().contains("경로 기준 3시 방향으로 꺾으세요"))
+        assertFalse(action.instruction.orEmpty().contains("건너세요"))
+        assertTrue(action.speechCueToken?.isCrosswalkApproach == true)
+        assertTrue(navigator.reserveInstruction(action))
+        assertTrue(navigator.isInstructionCurrent(action, now, null))
+        assertTrue(navigator.isInstructionCompletionCurrent(action, now))
+        navigator.acknowledgeInstruction(action, now)
+        assertFalse(navigator.isInstructionCompletionCurrent(action, now))
+        repeat(10) {
+            val stationary = observe(interpolate(incoming, guide, 0.72), 270.0)
+            assertNull(stationary.instruction)
+        }
+        val first = observe(interpolate(guide, outgoing, 0.26))
+        assertEquals("crosswalk_passage_wait", first.reason)
+        assertNull(first.instruction)
+        val next = observe(interpolate(guide, outgoing, 0.38))
+        assertEquals("crosswalk_passed", next.reason)
+        assertEquals(2, next.guideIndex)
+        assertNotNull(next.instruction)
+        assertTrue(navigator.reserveInstruction(next))
+        navigator.acknowledgeInstruction(next, now)
+        assertFalse(navigator.isInstructionCompletionCurrent(next, now))
+    }
+
+    @Test
+    fun rawFixOutsideTenMetersCannotAuthorizeTheManeuverEvenWithACloseRouteMatch() {
+        val route = capturedRoute()
+        val navigator = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply { setRoute(route) }
+        val crossing = route.guidePoints[1].point
+        val close = interpolate(route.polyline[3], crossing, 0.32)
+        val raw = crossing.copy(latitude = crossing.latitude - 11.0 / 111_194.92664455874)
+        val update = navigator.update(TrustedLocation(raw.latitude, raw.longitude, 5f, 1_000L), 1_000L, false,
+            FilteredRoutePosition(close, 2.0, 1_000L), facingObservation = null)
+        assertNotNull(navigator.currentAcceptedRouteMatchFor(1_000L))
+        assertTrue(update.instruction.orEmpty(), update.instruction.orEmpty().contains("3시 방향에 횡단보도"))
+        assertNoCrossingCommand(update.instruction.orEmpty())
+    }
+
+    @Test
+    fun crossingCodeCannotCommandRightWhenTheLocalRouteActuallyTurnsLeft() {
+        val original = capturedRoute()
+        val crossing = original.guidePoints[1].point
+        val points = original.polyline.mapIndexed { index, point ->
+            if (index <= 4) point else point.copy(longitude = 2 * crossing.longitude - point.longitude)
+        }
+        val route = original.copy(polyline = points)
+        val navigator = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply { setRoute(route) }
+        val near = interpolate(route.polyline[3], crossing, 0.32)
+        val update = navigator.update(TrustedLocation(near.latitude, near.longitude, 2f, 1_000), 1_000, false)
+        assertTrue(update.instruction.orEmpty(), update.instruction.orEmpty().contains("3시 방향에 횡단보도"))
+        assertNoCrossingCommand(update.instruction.orEmpty())
+    }
+
+    @Test
+    fun stationaryOutgoingFixProducesOneRecheckAndMovementResumesWithoutRepeatingIt() {
+        val route = capturedRoute()
+        var now = 1_000L
+        val navigator = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true),
+            nowElapsedRealtimeMs = { now }).apply { setRoute(route) }
+        val guide = route.guidePoints[1].point
+        val outgoing = route.polyline[5]
+        fun observe(point: RoutePoint): RouteNavigatorUpdate {
+            now += 1_000
+            return navigator.update(TrustedLocation(point.latitude, point.longitude, 2f, now), now, false,
+                facingObservation = RouteFacingObservation(55.7, 5.0, now))
+        }
+        observe(interpolate(route.polyline[3], guide, 0.3))
+        val still = interpolate(guide, outgoing, 0.26)
+        val waiting = (0..16).map { observe(still) }
+        assertTrue(waiting.any { it.reason == "crosswalk_passage_wait" })
+        assertEquals(1, waiting.count { it.reason == "crosswalk_passage_recheck" && it.instruction != null })
+        assertTrue(waiting.none { it.guideIndex == 2 || it.instruction.orEmpty().contains("통과 여부") })
+        assertEquals(RouteNavigatorUserDecision.LOCATION_RECHECK, navigator.pendingUserDecision())
+        val next = observe(interpolate(guide, outgoing, 0.40))
+        assertEquals(2, next.guideIndex)
+        assertNull(navigator.pendingUserDecision())
+    }
+
+    private fun capturedRoute(): WalkingRoute =
+        requireNotNull(javaClass.getResourceAsStream("/navigation/directional-crosswalk-213.json"))
+            .bufferedReader().use { decode(JSONObject(it.readText())) }
+
+    private fun interpolate(from: RoutePoint, to: RoutePoint, fraction: Double) =
+        RoutePoint(from.latitude + (to.latitude - from.latitude) * fraction,
+            from.longitude + (to.longitude - from.longitude) * fraction)
+
+    @Test
     fun plainCrosswalkMissingCodeAndUnknownCodeCannotCertifyTheCorner() {
         listOf(null, 11, 211, 218, 999).forEach { code ->
             val error = assertThrows(GatewayResponseProtocolException::class.java) { decode(payload(code)) }
@@ -115,6 +217,10 @@ class DirectionalCrosswalkRouteContractTest {
 
     private fun assertReferenceOnly(text: String) {
         assertTrue(text, text.contains(CROSSWALK_REFERENCE_NOTICE_KO))
+        assertNoCrossingCommand(text)
+    }
+
+    private fun assertNoCrossingCommand(text: String) {
         listOf("건너세요", "꺾으세요", "이동하세요", "직진하세요", "신호가", "초록", "원문").forEach {
             assertFalse(text, text.contains(it))
         }

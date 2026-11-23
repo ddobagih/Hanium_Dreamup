@@ -11,6 +11,7 @@ import com.google.ar.core.exceptions.NotTrackingException
 import com.google.ar.core.exceptions.NotYetAvailableException
 import com.google.ar.core.exceptions.ResourceExhaustedException
 import com.google.ar.core.Session
+import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownTravelDirection
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
 
@@ -24,6 +25,7 @@ class ArCoreFrameProvider(
 ) : Closeable {
     private var motionAnchor: Anchor? = null
     private var motionReferenceId = 0L
+    private val travelDirection = UnknownTravelDirection(denseCameraHistory = true)
     private var closed = false
     private var semanticAcquisitionEnabled = false
     private val cameraTimestampOwner = Any()
@@ -363,7 +365,7 @@ class ArCoreFrameProvider(
             val focalLength = intrinsics.focalLength
             val principalPoint = intrinsics.principalPoint
             val imageDimensions = intrinsics.imageDimensions
-            CameraPoseEvidence(
+            val evidence = CameraPoseEvidence(
                 referenceId = motionReferenceId,
                 timestampMs = frame.timestamp / 1_000_000L,
                 positionX = x,
@@ -404,6 +406,8 @@ class ArCoreFrameProvider(
                     }
                 },
             )
+            val travel = travelDirection.update(evidence)
+            if (travel == null) evidence else evidence.copy(measuredTravelVelocityInAnchorMps = travel)
         } catch (_: Exception) {
             clearCameraMotion()
             null
@@ -413,6 +417,7 @@ class ArCoreFrameProvider(
     private fun clearCameraMotion() {
         val anchor = motionAnchor
         motionAnchor = null
+        travelDirection.reset()
         runCatching { anchor?.detach() }
     }
 

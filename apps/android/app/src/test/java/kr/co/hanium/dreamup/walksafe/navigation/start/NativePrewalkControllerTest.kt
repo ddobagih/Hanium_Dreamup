@@ -176,6 +176,24 @@ class NativePrewalkControllerTest {
         assertEquals(1, f.events.count { it == "completeStartupConfirmation" })
     }
 
+    @Test fun visibleStartDoesNotAcceptAReplacementReadinessEvidenceVersion() {
+        val f = ready().apply { awaitUserStart = true }
+        f.prewalk.beginFromHome()
+        f.completeReadiness()
+        f.prewalk.continueIfReady()
+        f.startupPosts.single().invoke()
+        val (current, confirmed) = f.userStartConfirmations.single()
+        f.now++
+        val readiness = requireNotNull(f.walk.readiness)
+        f.walk = f.walk.copy(readiness = readiness.copy(assessedAtElapsedRealtimeMs = f.now,
+            observations = readiness.observations.mapValues { (_, observation) ->
+                observation.copy(evidenceVersion = "changed-admission-basis")
+            }))
+        assertFalse(current())
+        confirmed()
+        assertFalse(f.events.contains("completeStartupConfirmation"))
+    }
+
     @Test fun readyPreparationCompletesOnlyAfterItsCurrentPostedConfirmation() {
         val f = ready()
         f.prewalk.beginFromHome()

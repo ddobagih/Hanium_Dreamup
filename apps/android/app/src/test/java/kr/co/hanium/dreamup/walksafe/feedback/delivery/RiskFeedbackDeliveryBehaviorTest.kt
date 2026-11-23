@@ -11,6 +11,34 @@ import org.junit.Test
 
 /** Production policy + production actuator native START/DONE path; fake only device/effect boundaries. */
 class RiskFeedbackDeliveryBehaviorTest {
+    @Test fun retiringGuardedIntroCannotStopReplacementCommandAudio() {
+        val f = RiskFixture()
+        f.runtime.ready()
+        val introGuard = { true }
+        var introCancelled = 0
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED, f.actor.speakGuardedHomeCommandInteraction(
+            "경로 안내를 시작합니다.", introGuard, onFailed = { fail("Unexpected intro failure") },
+            onCancelled = { introCancelled++ }))
+        val intro = f.runtime.spoken.single()
+        f.runtime.start(intro.id)
+        f.actor.cancelGuardedCommandInteraction(introGuard)
+        assertEquals(1, introCancelled)
+        assertEquals(1, f.runtime.stops)
+
+        var confirmationDone = 0
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED, f.actor.speakGuardedHomeCommandInteraction(
+            "확인 후 출발해 주세요.", { true }, onFailed = { fail("Unexpected confirmation failure") },
+            onCompleted = { confirmationDone++ }))
+        val confirmation = f.runtime.spoken.last()
+        f.runtime.start(confirmation.id)
+        f.actor.cancelGuardedCommandInteraction(introGuard)
+        f.runtime.done(intro.id)
+        assertEquals(1, f.runtime.stops)
+        assertEquals(1, introCancelled)
+        f.runtime.done(confirmation.id)
+        assertEquals(1, confirmationDone)
+    }
+
     @Test fun distanceFollowsNativeStopCompletionAndUsesCurrentSourceOnly() {
         for (expire in listOf(false, true)) {
             val f = RiskFixture(); f.runtime.ready()
@@ -369,12 +397,18 @@ class RiskFeedbackDeliveryBehaviorTest {
     }
 }
 
-internal class RiskFixture(val policy: WalkSafeFeedbackPolicy = WalkSafeFeedbackPolicy()) {
+internal class RiskFixture(
+    val policy: WalkSafeFeedbackPolicy = WalkSafeFeedbackPolicy(),
+    publishMeasuredWarningTarget: ((SelectedMeasuredWarning, Long) -> Unit)? = null,
+) {
     val runtime=DeliveryNativeRuntime();val lock=Any();val mountingLock=Any()
     var generation=7;var foreground=true;var epoch:WalkRuntimeEpoch?=WalkRuntimeEpoch("risk-walk",0)
     var gate=true;var mounted=true;var recognizing=false;var clockReads=0;var frameDispatches=0
     var currentReceipt:Any?=null;var lastDispatchedReceipt:Any?=null
     var measuredScopeCurrent = true
+    var screenCenterAllowed = true
+    var onMainThread = true
+    val riskReevaluations = ArrayDeque<Runnable>()
     var safetyDecision: (Long) -> WalkRuntimeSafetyDecision = {
         WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.ALLOW_SAFETY_OUTPUT, epoch)
     }
@@ -390,6 +424,7 @@ internal class RiskFixture(val policy: WalkSafeFeedbackPolicy = WalkSafeFeedback
             "evaluateSafety"->safetyDecision(a[0] as Long)
             "qualitativeAllowsWork","deviceGateAllowsAlerts"->gate
             "measuredCaptureScopeCurrent"->measuredScopeCurrent && (a[0] as FeedbackRejectionProducerScope).epoch == epoch
+            "screenCenterAllows"->screenCenterAllowed
             "freshUnknownFeedbackBatches"->unknownBatches;"unknownFeedbackTrackIsCurrent"->true
             "phoneMountingOutputsAllowed"->{assertTrue(Thread.holdsLock(mountingLock));mounted}
             else->error(n)
@@ -403,7 +438,9 @@ internal class RiskFixture(val policy: WalkSafeFeedbackPolicy = WalkSafeFeedback
             else->error(n)
         } },
         scheduler=port {n,a->when(n){
-            "nowMs"->{clockReads++;runtime.now};"isMainThread","hasTerminalView"->true
+            "nowMs"->{clockReads++;runtime.now};"isMainThread"->onMainThread;"hasTerminalView"->true
+            "postRiskReevaluation"->{riskReevaluations.addLast(a[0] as Runnable);null}
+            "removeRiskReevaluation"->{riskReevaluations.remove(a[0] as Runnable);null}
             "runOnUiThread"->{@Suppress("UNCHECKED_CAST") (a[0] as ()->Unit).invoke();null}
             "postTerminal"->{timers[a[0] as Runnable]=a[1] as Long;null}
             "removeTerminal"->{timers.remove(a[0]);null}
@@ -423,7 +460,7 @@ internal class RiskFixture(val policy: WalkSafeFeedbackPolicy = WalkSafeFeedback
                 lastDispatchedReceipt=receipt
                 return dispatchTactileFrameFeedback(frame,stale,deviceGateAllowsAlerts,nowMs,feedbackActuatorOverride,independentFreshOutputs,warningContext)
             }
-        })
+        }, publishMeasuredWarningTarget = publishMeasuredWarningTarget)
     fun completedBatch(): UnknownObjectFeedbackBatch {
         val measured = deliveryRiskOutput().copy(trackId = "unknown:1:7", className = UnknownObjectFeedbackPolicy.CLASS_NAME,
             walkingObstacleCandidate = true, userFacing = UserFacingDepth(null, MessageLevel.CAUTION, "독립 물체 경고"))
