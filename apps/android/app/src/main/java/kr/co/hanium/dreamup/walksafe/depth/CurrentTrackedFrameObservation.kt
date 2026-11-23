@@ -16,6 +16,10 @@ class CurrentTrackedFrameObservation private constructor(
     val timestampMs: Long get() = targetKey.frameId / 1_000_000L
     val trackedObservations: List<VisualTrackingObservation>
         get() = observations.filter { it.status == VisualTrackingStatus.TRACKED }
+    val displayOnlyDetections: List<DetectionCandidate>
+        get() = observations.mapNotNull { if (it.status == VisualTrackingStatus.LOST) it.displayGeometry else null }
+    /** Visible RGB boxes in source order. Depth, guidance and identity use trackedObservations. */
+    val overlayDetections: List<DetectionCandidate> get() = observations.mapNotNull { it.displayGeometry }
 
     fun isFreshAt(nowElapsedRealtimeMs: Long): Boolean =
         nowElapsedRealtimeMs >= targetKey.capturedAtElapsedRealtimeMs &&

@@ -134,9 +134,12 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         } else null
         val observation = if (tracking != null && evidence != null)
             CurrentTrackedFrameEvidence.fromTrackingResult(detection, tracking, evidence, clock.elapsedRealtimeMs()) else null
-        val overlays = observation?.observation?.trackedObservations.orEmpty().mapNotNull { it.geometry }
+        val displayOnly = observation?.observation?.displayOnlyDetections.orEmpty()
+        val visible = observation?.observation?.overlayDetections.orEmpty()
+        val overlays = if (displayOnly.isEmpty()) visible else observation?.observation?.trackedObservations.orEmpty().mapNotNull { it.geometry }
+        val overlayCount = visible.size
         var diagnostics = q.selection.debugState.copy(selection = "current_visual_observation",
-            detectionCount = overlays.size, holdApplied = false)
+            detectionCount = overlayCount, holdApplied = false)
         synthesis.recordTrackingStatus(tracking, overlays.size)
         if (!runtime.visualOutputAllowsWork(lease, native.timestamp, q.tracking)) return null
         val tactileAt = clock.elapsedRealtimeMs()
@@ -185,14 +188,15 @@ internal class FramePipelineController<L : Any, Q, S, R>(
             source.originalFrameTimestampNs, currentFrameTracking)
         diagnostics = presentation().showOverlay(FrameOverlayPresentationInput(uiScope, observation != null, q.gray?.key?.frameId,
             detection.capturedAtElapsedRealtimeMs, q.gray?.key?.capturedAtElapsedRealtimeMs, best, diagnostics,
-            overlays.size), { native.timestamp }) { overlayOutput ->
+            overlayCount), { native.timestamp }) { overlayOutput ->
             geometry.buildDebugOverlayBoxes(native, overlays, overlayOutput, q.gray?.sourceWidth, q.gray?.sourceHeight,
-                q.gray?.key?.capturedAtElapsedRealtimeMs)
+                q.gray?.key?.capturedAtElapsedRealtimeMs, displayOnly)
         } ?: return null
-        presentation().showRecognition(uiScope) {
+        presentation().showRecognition(uiScope, hasBoundaryBoxes = displayOnly.isNotEmpty()) { includeBoundaryBoxes ->
             geometry.recognitionFrame(native, overlays, outputs, q.gray?.sourceWidth, q.gray?.sourceHeight,
                 detection.capturedAtElapsedRealtimeMs ?: source.capturedElapsedMs, source.capturedElapsedMs,
-                detection.completedAtMs != null, "기존 인식 결과 · 숫자는 위험 판단에 사용된 거리")
+                detection.completedAtMs != null, "기존 인식 결과 · 숫자는 위험 판단에 사용된 거리",
+                if (includeBoundaryBoxes) displayOnly else emptyList())
         }
         // Native input is synchronous only; delayed presentation receives this SDK-free packet.
         val frozenUiScope = uiScope.copy(originalFrameTimestampNs = source.originalFrameTimestampNs)

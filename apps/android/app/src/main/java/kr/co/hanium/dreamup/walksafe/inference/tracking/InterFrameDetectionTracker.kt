@@ -312,7 +312,15 @@ class InterFrameDetectionTracker(
                             state.failure = estimate.failure
                             break
                         }
-                        if (!valid(transform(detection, estimate.transformNorm))) {
+                        val moved = transform(detection, estimate.transformNorm)
+                        if (!valid(moved)) {
+                            if (completed && target.key == targetKey && config.backend == VisualTrackingBackend.OPENCV_PYRAMIDAL_LK) {
+                                visibleBoundaryBox(detection, moved, target, estimate)?.let { visible ->
+                                    state.visibleBoundaryBox = visible
+                                    state.boundaryTarget = target.key
+                                    current.boundaryTarget = target.key
+                                }
+                            }
                             state.failure = VisualTrackingFailure.OUT_OF_FRAME
                             break
                         }
@@ -323,7 +331,7 @@ class InterFrameDetectionTracker(
                         state.quality = minOf(state.quality, estimate.quality)
                         state.lastKey = target.key
                         state.materialPoint = estimate.materialPoint?.takeIf { point ->
-                            contains(transform(detection, estimate.transformNorm), Point2(point.x / source.width, point.y / source.height))
+                            contains(moved, Point2(point.x / source.width, point.y / source.height))
                         }
                         if (state.materialPoint == null) {
                             // Every backfill edge has the same ownership boundary as a live frame.
@@ -416,6 +424,9 @@ class InterFrameDetectionTracker(
                         ?.let(observation::bindMaterialPointHandoff)
                 }
             }
+        }
+        if (completed && budgetFailure == null && current.boundaryTarget == targetKey) {
+            bindVisibleBoundaryBoxes(current, observations, targetKey)
         }
         return result(sourceKey, targetKey, observations, started, edges, budget,
             previous === current && edges == 0 && budget.pixelComparisons == 0L && budgetFailure == null,
@@ -584,6 +595,68 @@ class InterFrameDetectionTracker(
             (maskArea == null || (maskArea.isFinite() && maskArea in 0f..1f))
     }
 
+    /** The fit succeeded but the exact affine box is out of view. Only its visible image portion
+     * may be displayed. The regular track still fails and frees its slot for the next candidate. */
+    private fun visibleBoundaryBox(original: DetectionCandidate, moved: DetectionCandidate, frame: GrayTrackingFrame,
+        estimate: VisualMotionEstimate): DetectionCandidate? {
+        if (original.className != "truck" && original.className != "passenger_car") return null
+        val fit = estimate.transformNorm
+        val determinant = fit.a * fit.d - fit.b * fit.c
+        if (original.polygonNorm.isNotEmpty() || original.maskAreaNorm != null ||
+            !estimate.quality.isFinite() || estimate.quality <= 0f || !estimate.residual.isFinite() ||
+            !determinant.isFinite() || determinant <= 0f) return null
+        val source = original.bboxNorm
+        val box = moved.bboxNorm
+        val right = box.x + box.width
+        val bottom = box.y + box.height
+        if (!box.x.isFinite() || !box.y.isFinite() || !right.isFinite() || !bottom.isFinite() ||
+            box.width <= 0f || box.height <= 0f) return null
+        var outside = 0
+        if (box.x < 0f) {
+            if (source.x != 0f || -box.x.toDouble() * frame.width > 0.5) return null
+            outside++
+        }
+        if (box.y < 0f) {
+            if (source.y != 0f || -box.y.toDouble() * frame.height > 0.5) return null
+            outside++
+        }
+        if (right > 1f) {
+            if (source.x + source.width != 1f || (right.toDouble() - 1) * frame.width > 0.5) return null
+            outside++
+        }
+        if (bottom > 1f) {
+            if (source.y + source.height != 1f || (bottom.toDouble() - 1) * frame.height > 0.5) return null
+            outside++
+        }
+        if (outside != 1) return null
+        val left = maxOf(0f, box.x)
+        val top = maxOf(0f, box.y)
+        val visible = RectNorm(left, top, minOf(1f, right) - left, minOf(1f, bottom) - top)
+        return moved.copy(bboxNorm = visible).takeIf(::valid)
+    }
+
+    private fun bindVisibleBoundaryBoxes(batch: Batch, rows: List<VisualTrackingObservation>, target: VisualFrameKey) {
+        for ((index, state) in batch.states.withIndex()) {
+            val visible = state.visibleBoundaryBox ?: continue
+            if (state.boundaryTarget != target || rows[index].failure != VisualTrackingFailure.OUT_OF_FRAME) continue
+            // A display-only candidate may never replace a measured peer. Use the existing
+            // tracking competition IoU, also vetoing duplicates that overlapped from the source.
+            val competes = batch.states.indices.any { peerIndex ->
+                if (peerIndex == index) false else {
+                    val peer = batch.states[peerIndex]
+                    val peerBox = rows[peerIndex].geometry ?: when {
+                        peer.boundaryTarget == target -> peer.visibleBoundaryBox
+                        peer.lastKey == target && peer.failure == VisualTrackingFailure.OBJECT_COMPETITION ->
+                            transform(batch.detections[peerIndex], peer.transform)
+                        else -> null
+                    }
+                    peerBox != null && iou(visible.bboxNorm, peerBox.bboxNorm) > COMPETITION_IOU
+                }
+            }
+            if (!competes) rows[index].bindVisibleBoundaryBox(visible)
+        }
+    }
+
     private fun transform(detection: DetectionCandidate, transform: VisualAffineTransform): DetectionCandidate {
         val rect = detection.bboxNorm
         val transformedRect = if (transform.translationOnly) {
@@ -613,7 +686,7 @@ class InterFrameDetectionTracker(
             val originalSecond = batch.detections[indexes[j]]
             if (iou(originalFirst.bboxNorm, originalSecond.bboxNorm) >= 0.30f) continue
             if (iou(transform(originalFirst, first.transform).bboxNorm,
-                    transform(originalSecond, second.transform).bboxNorm) > 0.65f) {
+                    transform(originalSecond, second.transform).bboxNorm) > COMPETITION_IOU) {
                 first.failure = VisualTrackingFailure.OBJECT_COMPETITION
                 second.failure = VisualTrackingFailure.OBJECT_COMPETITION
             }
@@ -656,6 +729,7 @@ class InterFrameDetectionTracker(
     }
 
     private companion object {
+        const val COMPETITION_IOU = 0.65f
         const val MATERIAL_POINT_MIN_QUALITY = 0.65f
 
         /** Budget/geometry outcomes are not evidence that an admitted object visually disappeared. */
@@ -743,6 +817,7 @@ class InterFrameDetectionTracker(
     ) {
         // Bounded by maxTrackedObjects, and independent of later consumption/retirement.
         val handoffOrigins: List<PointHandoff> = handoffs.toList()
+        var boundaryTarget: VisualFrameKey? = null
     }
 
     private data class PointHandoff(
@@ -767,5 +842,7 @@ class InterFrameDetectionTracker(
         var quality: Float = 1f,
         var residual: Float? = null,
         var failure: VisualTrackingFailure? = null,
+        var visibleBoundaryBox: DetectionCandidate? = null,
+        var boundaryTarget: VisualFrameKey? = null,
     )
 }
