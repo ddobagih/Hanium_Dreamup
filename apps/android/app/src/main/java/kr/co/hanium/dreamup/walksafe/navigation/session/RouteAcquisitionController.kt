@@ -1475,6 +1475,7 @@ internal class RouteAcquisitionController(
         val requestedDestinationName = facts.selectedDestination?.takeIf { it.point == destination }?.name
             ?: destination.name
         val origin = facts.currentLocation
+        effects.recordStage(if (origin == null) "ROUTE_ORIGIN_WAIT" else "ROUTE_ORIGIN_READY")
         if (origin == null) {
             latestTmapOnRoute = false
             if (!preserveExistingRoute) {

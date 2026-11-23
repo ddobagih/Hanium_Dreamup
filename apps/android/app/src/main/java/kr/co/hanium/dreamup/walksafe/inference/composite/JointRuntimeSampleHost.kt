@@ -155,6 +155,7 @@ class JointRuntimeSampleHost<T> internal constructor(
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "WalkSafeSamplePrimary") },
     private val thermalSupported: Boolean = false,
     private val heapSnapshot: () -> JointRuntimeManagedHeapSnapshot = ParentDirectBufferArena::currentManagedHeap,
+    internal val diagnostic: ((String) -> Unit)? = null,
 ) {
     private val begun = AtomicBoolean()
     private val cancelled = AtomicBoolean()
@@ -179,6 +180,7 @@ class JointRuntimeSampleHost<T> internal constructor(
     internal var auxiliary: FastSamRuntimeService<T>? = null; private set
     internal lateinit var candidate: JointRuntimeCandidate; private set
     internal val warmEvidence = mutableListOf<JointPairSampleEvidence>()
+    internal var lastStep = "fixture_integrity"
     private var creationEntered = false
     private var hooks = JointRuntimeSampleHooks<T>()
     private var cleanupStarted = false
@@ -238,12 +240,14 @@ class JointRuntimeSampleHost<T> internal constructor(
             borrowed = fixtures.borrow()
             require(entries().all { jointPairArgbDigest(it.image) == it.argbDigest }) { "sample_fixture_input_changed" }
             memoryCandidate = ledger.beginCandidate("${phaseBudget.phase}-${epoch}") ?: resource("sample_candidate_memory_busy")
+            lastStep = "cohort_acquire"
             beginEntered = true
             val nativeDone = nativeReleased
             val nativeReceipt = ports.begin(budget.deadlineMs) { !cancelled.get() && current() }
             beginReturned = true
             nativeReceipt.whenComplete { _, error -> if (error == null) nativeDone.complete(Unit) else nativeDone.completeExceptionally(error) }
             admit()
+            lastStep = "primary_open"
             val options = requireNotNull(config.unifiedWalksafe).runtime.copy(delegate = value.primary.backend.delegate,
                 numThreads = value.primary.numThreads, fallbackToCpu = false, gpuPrecisionLossAllowed = false, gpuSerializationCacheEnabled = true)
             var error: Throwable? = null
@@ -262,6 +266,7 @@ class JointRuntimeSampleHost<T> internal constructor(
             check(loaded.detectorAvailable && loaded.configLoaded && !loaded.fallbackUsed && loaded.detector != null &&
                 loaded.actualReleasedFuture != null && !loaded.actualReleasedFuture.toCompletableFuture().isDone) { "sample_primary_unavailable_${loaded.reason}" }
             admit()
+            lastStep = "auxiliary_open"
             val optionsAux = FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.valueOf(value.auxiliary.backend.name),
                 value.auxiliary.numThreads, false, Math.multiplyExact(budget.deadlineMs, 1_000_000L), 800,
                 true, false, true, Math.multiplyExact(budget.deadlineMs, 1_000_000L))
@@ -272,10 +277,13 @@ class JointRuntimeSampleHost<T> internal constructor(
             if (!hooks.onAuxiliaryCreated(service)) throw CancellationException("Auxiliary reservation retired")
             requireAuxiliary(await(service.start()))
             val first = entries().first()
+            lastStep = "primary_warmup"
             val p = primarySample(first, VisionPurpose.WARMUP, true)
             warmEvidence += primaryEvidence(first, p, JointPairSamplePhase.WARMUP, false)
+            lastStep = "auxiliary_warmup"
             val a = auxiliarySample(first, VisionPurpose.WARMUP, true)
             warmEvidence += auxiliaryEvidence(first, a, JointPairSamplePhase.WARMUP, false)
+            lastStep = "pair_identity"
             snapshot(requireNotNull(p.output.result.timing.modelRuntime), a.runtime)
         } catch (error: Throwable) {
             if (!beginEntered || !beginReturned && (error is JointRuntimeSampleNoNativeStart || VisionRuntimeFailures.busy(error) != null))
@@ -294,7 +302,9 @@ class JointRuntimeSampleHost<T> internal constructor(
     internal fun <V> consumePrimary(fixture: JointRuntimeSampleFixture, purpose: VisionPurpose, raw: Boolean,
         consume: (JointPairPrimarySample) -> V): V {
         admit()
-        check(jointPairArgbDigest(fixture.image) == fixture.argbDigest) { "sample_fixture_input_changed" }
+        // The trial verified the immutable bundle before acquiring native ownership. Rehash
+        // the exact ARGB at every evidence-bearing sample, not in the timed live-like path.
+        if (raw) check(jointPairArgbDigest(fixture.image) == fixture.argbDigest) { "sample_fixture_input_changed" }
         val reservation = primaryFrameReservation(fixture)
         var success = false
         try {
@@ -306,14 +316,16 @@ class JointRuntimeSampleHost<T> internal constructor(
         check(output.output.result.inferenceCompleted && !output.output.result.partial &&
             output.output.result.timing.modelKey == config.primaryModelKey &&
             output.output.result.timing.completedModels == listOf(config.primaryModelKey)) { "sample_primary_incomplete" }
-        if (raw) check(output.output.rawOutput?.let { it.size == JointRuntimeChoicePolicy.PRIMARY_RAW_VALUE_COUNT && it.all(Float::isFinite) } == true) { "sample_primary_raw_invalid" }
-        check(JointRuntimeChoicePolicy.validHash(output.inputDigest)) { "sample_primary_input_digest" }
+        if (raw) {
+            check(output.output.rawOutput?.let { it.size == JointRuntimeChoicePolicy.PRIMARY_RAW_VALUE_COUNT && it.all(Float::isFinite) } == true) { "sample_primary_raw_invalid" }
+            check(output.inputDigest?.let(JointRuntimeChoicePolicy::validHash) == true) { "sample_primary_input_digest" }
+        }
         success = true; return consume(output)
         } finally { releaseFrame(reservation, success) }
     }
     private fun submitAuxiliary(fixture: JointRuntimeSampleFixture, purpose: VisionPurpose, raw: Boolean): Pair<FastSamFrameToken, CompletableFuture<FastSamResult<T>>> {
         val at = admit(); val id = ids.incrementAndGet()
-        check(jointPairArgbDigest(fixture.image) == fixture.argbDigest) { "sample_fixture_input_changed" }
+        if (raw) check(jointPairArgbDigest(fixture.image) == fixture.argbDigest) { "sample_fixture_input_changed" }
         val reservation = frameReservation(JointRuntimeMemoryRole.AUXILIARY, fixture)
         frameMemory[id] = reservation
         val image = fixture.image
@@ -325,7 +337,7 @@ class JointRuntimeSampleHost<T> internal constructor(
             val admission = requireNotNull(auxiliary).submitArgb(image.width, image.height, image.pixels, token, null, request)
             // A fixture can cross the phase deadline after reservation and before FastSAM accepts it.
             if (admission == FastSamRuntimeService.Admission.STALE) admit()
-            check(admission == FastSamRuntimeService.Admission.ACCEPTED) { "sample_auxiliary_admission" }
+            check(admission == FastSamRuntimeService.Admission.ACCEPTED) { "sample_auxiliary_admission_${admission.name}" }
             return token to pending
         } catch (error: Throwable) { samples.forget(id); frameMemory.remove(id)?.let { releaseFrame(it, false) }; throw error }
     }
@@ -413,7 +425,7 @@ class JointRuntimeSampleHost<T> internal constructor(
         phase: JointPairSamplePhase, verified: Boolean): JointPairSampleEvidence {
         val runtime = requireNotNull(sample.output.result.timing.modelRuntime)
         return JointPairSampleEvidence(VisionRole.PRIMARY.name, phase, fixture.definition.id, fixture.definition.sha256,
-            fixture.argbDigest, sample.inputDigest, requireNotNull(runtime.modelInstanceId), requireNotNull(runtime.cohortId),
+            fixture.argbDigest, requireNotNull(sample.inputDigest), requireNotNull(runtime.modelInstanceId), requireNotNull(runtime.cohortId),
             listOf(JointRuntimeChoicePolicy.PRIMARY_RAW_VALUE_COUNT), admit(), true, true, verified)
     }
     internal fun auxiliaryEvidence(fixture: JointRuntimeSampleFixture, sample: FastSamResult<T>,
@@ -483,6 +495,7 @@ class JointRuntimeSampleHost<T> internal constructor(
     internal fun loadedPrimary() = requireNotNull(load)
 
     internal fun measure(minimumMs: Long, maximumMs: Long): JointRuntimeSampleWindow {
+        lastStep = "concurrent_measurement"
         val start = admit(); val stop = minOf(budget.deadlineMs, Math.addExact(start, maximumMs))
         check(stop - start >= minimumMs) { "sample_measurement_budget" }
         var p: CompletableFuture<JointPairPrimarySample>? = null
@@ -543,17 +556,18 @@ class JointRuntimeSampleHost<T> internal constructor(
     }
 
     fun measureProvisional(value: JointRuntimeCandidate, phaseBudget: JointRuntimePhaseBudget,
+        isCurrent: () -> Boolean): JointRuntimeProvisionalMeasurement =
+        measureProvisionalWork(value, phaseBudget, isCurrent).also { awaitRelease(isCurrent) }
+
+    internal fun measureProvisionalWork(value: JointRuntimeCandidate, phaseBudget: JointRuntimePhaseBudget,
         isCurrent: () -> Boolean): JointRuntimeProvisionalMeasurement {
-        var result: JointRuntimeProvisionalMeasurement? = null
         try {
             require(phaseBudget.phase == JointRuntimeSearchPhase.PROVISIONAL)
             open(value, phaseBudget, isCurrent)
             val window = measure(JointRuntimeSearchPolicy.MINIMUM_PROVISIONAL_DURATION_MS, JointRuntimeSearchPolicy.MAXIMUM_PROVISIONAL_DURATION_MS)
-            result = JointRuntimeProvisionalMeasurement(value, window.completedAtMs - window.startedAtMs, window.primarySubmitted,
+            return JointRuntimeProvisionalMeasurement(value, window.completedAtMs - window.startedAtMs, window.primarySubmitted,
                 window.auxiliarySubmitted, window.primaryTimes, window.auxiliaryTimes, value.primary, value.auxiliary, false, window.thermalStatus)
         } finally { finish(false) }
-        awaitRelease(isCurrent)
-        return requireNotNull(result)
     }
 
     internal fun awaitRelease(isCurrent: () -> Boolean) {
@@ -624,7 +638,8 @@ class JointRuntimeSampleHost<T> internal constructor(
             return JointRuntimeSampleHost(config, binding, Runtime.getRuntime().availableProcessors(), fixtures,
                 ParentDirectBufferArena.process().memoryLedger, auxiliaryEpoch, listener,
                 AndroidJointRuntimeSamplePorts(scoped, owner, diagnostic, authority), SystemClock::elapsedRealtime,
-                thermalSupported = Build.VERSION.SDK_INT >= 29)
+                thermalSupported = Build.VERSION.SDK_INT >= 29,
+                diagnostic = { android.util.Log.i("WalkSafeJointRuntime", it) })
         }
         private fun finite(values: java.nio.FloatBuffer): Boolean { while (values.hasRemaining()) if (!values.get().isFinite()) return false; return true }
         private fun knownRemoteRelease(error: Throwable): Boolean {
@@ -690,7 +705,8 @@ private class AndroidJointRuntimeSamplePorts<T>(context: Context, private val ow
     override fun primarySample(model: TfliteAndroidFrameDetector, fixture: JointRuntimeSampleFixture,
         purpose: VisionPurpose, deadlineMs: Long, raw: Boolean): JointPairPrimarySample {
         val start = SystemClock.elapsedRealtime(); val prepared = preprocessor.preprocessBilinear(fixture.image, 768)
-        val digest = jointPairTensorDigest(prepared.inputBuffer)
+        // The digest is strict evidence, not part of live preprocessing/inference turnaround.
+        val digest = if (raw) jointPairTensorDigest(prepared.inputBuffer) else null
         return JointPairPrimarySample(model.inferPreparedUnifiedForCalibration(prepared, SystemClock.elapsedRealtime() - start,
             YuvPreprocessingStrategy.FUSED_YUV_TO_TENSOR, raw, purpose, deadlineMs), digest)
     }

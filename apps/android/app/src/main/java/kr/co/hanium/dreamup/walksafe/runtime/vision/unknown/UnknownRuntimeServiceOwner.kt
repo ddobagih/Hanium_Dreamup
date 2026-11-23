@@ -42,8 +42,12 @@ internal class UnknownRuntimeServiceOwner(
     private val onResult: (FastSamResult<UnknownRuntimeAttachment>) -> Unit,
     private val onDiscard: (FastSamFrameToken, String) -> Unit,
     private val onEvent: (UnknownRuntimeServiceEvent) -> Unit,
+    exactCaptureProximity: Boolean = false,
 ) {
     private val ownerLock = Any()
+    // Applies only to LIVE_CAMERA submissions; replay/calibration keep their own deadlines.
+    private val liveResultMaxAgeMs = if (exactCaptureProximity) UnknownCaptureCoordinator.MAX_HISTORICAL_SAM_AGE_MS
+        else MAX_SOURCE_AGE_MS
     private class WalkingRequest(val source: UnknownWalkingSource,
         val config: () -> TwoModelRuntimeConfig?, val candidate: () -> RuntimeCandidate?)
     @Volatile private var walkingRequest: WalkingRequest? = null
@@ -522,7 +526,7 @@ internal class UnknownRuntimeServiceOwner(
                 if (selected?.backend == RuntimeBackend.CPU) FastSamRuntimeOptions.Backend.CPU else FastSamRuntimeOptions.Backend.GPU,
                 joint?.candidate?.auxiliary?.numThreads ?:
                     (selected?.numThreads ?: candidate.numThreads).coerceIn(1, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
-                joint == null, clock.elapsedRealtimeNanos() + 60_000_000_000L, MAX_SOURCE_AGE_MS, false, false, true),
+                joint == null, clock.elapsedRealtimeNanos() + 60_000_000_000L, liveResultMaxAgeMs, false, false, true),
                 listener(epoch, errorsOnMain = true))
             attempt.service = service
             if (!ownsPreparation(attempt) || !walkingCurrent(request)) { requestRelease(service); return@execute }
@@ -721,7 +725,7 @@ internal class UnknownRuntimeServiceOwner(
             val selected = profile?.candidate ?: RuntimeCandidate(RuntimeBackend.GPU, primaryCandidate.numThreads)
             val restored = factory.createService(serviceEpoch,
                 FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.valueOf(selected.backend.name), selected.numThreads,
-                    profile == null, deadlineMs * 1_000_000L, MAX_SOURCE_AGE_MS, false, false, true),
+                    profile == null, deadlineMs * 1_000_000L, liveResultMaxAgeMs, false, false, true),
                 listener(serviceEpoch, errorsOnMain = false))
             val registered = synchronized(ownerLock) {
                 if (preparation !== attempt || attempt.terminal.get() || release != null) false

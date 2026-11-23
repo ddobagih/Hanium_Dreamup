@@ -87,6 +87,45 @@ class SpeechPriorityDeviceTest {
         message,onCompleted=t::complete,onFailed=t::fail,onCancelled=t::cancel,requiresExplicitTerminalCallback=true)
     private fun report(s:String)=instrumentation.sendStatus(0,Bundle().apply{putString("stream","SPEECH_PRIORITY $s\n")})
 
+    @Test(timeout = 55_000L)
+    fun checkedSupplementalWarningsUseSingleNativeSpeechSlot() {
+        val actuator = ready()
+        val first = Terminal()
+        val duplicate = Terminal()
+        try {
+            val starts = mutableListOf<Long>()
+            main {
+                actuator.onValidatedObstacleSpeechStart = { starts.add(it) }
+                val deadline = SystemClock.elapsedRealtime() + 2_000L
+                val firstMeasured = FeedbackAction(
+                    "simulated-measurement-first", PROXIMITY_WARNING_MESSAGE, MessageLevel.WARNING, null,
+                    MEASURED_PROXIMITY_WARNING_REASON, deadline,
+                )
+                val measured = FeedbackAction(
+                    "simulated-measurement", PROXIMITY_WARNING_MESSAGE, MessageLevel.WARNING, null,
+                    "fresh_metric_depth_alert", deadline,
+                )
+                assertEquals(NavigationSpeechDispatchResult.ACCEPTED, actuator.emit(firstMeasured,
+                    first::complete, first::fail, { true }, first::cancel).speech)
+                assertEquals(NavigationSpeechDispatchResult.SUPPRESSED, actuator.emit(measured,
+                    duplicate::complete, duplicate::fail, { true }, duplicate::cancel).speech)
+            }
+            await("Original supplemental warning must reach native onDone", 18_000L) { first.done.get() == 1 }
+            main {
+                first.assertCounts(1, 0, 0)
+                duplicate.assertCounts(0, 0, 0)
+                assertEquals(1, starts.size)
+                assertEquals(
+                    listOf(SpeechOutputOutcome.REQUESTED, SpeechOutputOutcome.STARTED, SpeechOutputOutcome.DONE),
+                    speechEvents(actuator).filter { it.kind == SpeechOutputKind.RISK }.map { it.outcome },
+                )
+            }
+            report("supplemental_pending_duplicate_blocked=true validated_start=1 native_done=1 inputs=SIMULATED")
+        } finally {
+            main { actuator.close() }
+        }
+    }
+
     @Test(timeout=90_000) fun playingRouteThenInteractionArePreemptedAndStaleCancellationCannotStopRisk() {
         val a=ready();val nav=Terminal();val user=Terminal();val risk=Terminal();val suppressed=Terminal();val resumed=Terminal()
         try {

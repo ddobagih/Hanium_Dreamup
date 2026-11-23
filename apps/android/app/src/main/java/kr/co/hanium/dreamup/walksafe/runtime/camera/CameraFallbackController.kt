@@ -70,6 +70,7 @@ internal interface CameraFallbackImageAccess {
     fun hasImage(): Boolean
     fun <T> inspectLuma(block: (ByteBuffer?, Int?, Int?) -> T): T
     fun copyOwnedFrame(): OwnedYuvFrame?
+    fun captureBoxProjection(): CameraFallbackBoxProjection? = null
     fun close()
 }
 
@@ -83,6 +84,8 @@ internal class CameraFallbackFrameCapture(image: CameraFallbackImageAccess) {
     val height = image.height
 
     fun hasImage(): Boolean = image?.hasImage() == true
+
+    fun captureBoxProjection() = image?.captureBoxProjection()
 
     fun <T> inspectLuma(block: (ByteBuffer?, Int?, Int?) -> T): T {
         return requireNotNull(image) { "camera_fallback_capture_closed" }.inspectLuma(block)
@@ -467,6 +470,11 @@ private class ImageProxyFallbackAccess(
     override fun copyOwnedFrame(): OwnedYuvFrame? {
         if (!hasImage()) return null
         return OwnedYuvFrame.copyOf(requireNotNull(image), proxy.cropRect)
+    }
+    override fun captureBoxProjection(): CameraFallbackBoxProjection? {
+        val pixels = image ?: return null
+        if (pixels.width != proxy.width || pixels.height != proxy.height) return null
+        return CameraFallbackBoxProjection.capture(proxy.imageInfo.sensorToBufferTransformMatrix, pixels.width, pixels.height)
     }
     override fun close() { proxy.close(); image = null }
 }

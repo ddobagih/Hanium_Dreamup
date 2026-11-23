@@ -14,8 +14,9 @@ class InstalledDebugConfigurationDeviceTest {
     @Test fun installedStandardDebugKeepsReadinessAndLoginBypassesDisabled() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val installed = context.classLoader.loadClass("${context.packageName}.BuildConfig")
+        val installed = context.classLoader.loadClass(BuildConfig::class.java.name)
         fun value(name: String): Any = installed.getField(name).get(null)!!
+        assertEquals(context.packageName, value("APPLICATION_ID"))
         assertEquals(true, value("DEBUG"))
         val expected = linkedMapOf<String, Any>(
             "DEVELOPMENT_QUICK_START" to false,

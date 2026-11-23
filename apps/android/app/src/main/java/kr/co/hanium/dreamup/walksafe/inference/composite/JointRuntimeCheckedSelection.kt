@@ -47,6 +47,7 @@ internal class JointRuntimeSelectionOwnership<R : Closeable, F : Closeable>(refe
 
 internal interface JointRuntimeCheckSequenceTrial<R : Closeable> : Closeable {
     val actualReleased: CompletionStage<Unit>
+    val lastStep: String
     fun provisional(candidate: JointRuntimeCandidate, budget: JointRuntimePhaseBudget): JointRuntimeProvisionalMeasurement
     fun references(budget: JointRuntimePhaseBudget): R
     fun cancel(reason: String)
@@ -60,6 +61,9 @@ internal interface JointRuntimeCheckSequencePorts<F : Closeable, R : Closeable> 
     fun observeRelease(token: Any, released: CompletionStage<Unit>)
     fun releaseObserved(token: Any)
     fun progress(phase: JointRuntimeSearchPhase, candidate: JointRuntimeCandidate?)
+    fun trialFinished(phase: JointRuntimeSearchPhase, candidate: JointRuntimeCandidate?, step: String,
+        elapsedMs: Long, measurement: JointRuntimeProvisionalMeasurement?, failure: JointRuntimeSearchFailure?,
+        workError: Throwable?, releaseConfirmed: Boolean)
 }
 internal data class JointRuntimeCheckSequenceResult<F : Closeable, R : Closeable>(
     val plan: JointRuntimeFinalPlan?, val fixtures: F?, val references: R?, val reason: String,
@@ -93,19 +97,28 @@ internal class JointRuntimeCheckSequence<F : Closeable, R : Closeable>(
                 if (workEnd - nowMs() < MINIMUM_TRIAL_REMAINING_MS) break
                 val maximumTrialMs = if (candidate.auxiliary.backend == RuntimeBackend.GPU)
                     MAXIMUM_GPU_TRIAL_MS else MAXIMUM_TRIAL_MS
-                val budget = JointRuntimePhaseBudget(phase.phase, nowMs(), minOf(workEnd, nowMs() + maximumTrialMs))
+                val trialStarted = nowMs()
+                val budget = JointRuntimePhaseBudget(phase.phase, trialStarted, minOf(workEnd, trialStarted + maximumTrialMs))
                 ports.progress(phase.phase, candidate)
                 val trial = ports.createTrial(fixtures, phase.phase)
                 val token = Any()
                 var measurement: JointRuntimeProvisionalMeasurement? = null
+                var assessment: JointRuntimeProvisionalAssessment? = null
                 var failure: Throwable? = null
                 try {
                     register(trial, token)
                     measurement = trial.provisional(candidate, budget)
+                    assessment = policy.assessProvisional(requireNotNull(measurement))
                 } catch (error: Throwable) { failure = error }
-                finally { release(trial, token, phase.deadlineMs) }
+                finally {
+                    try { release(trial, token, phase.deadlineMs) }
+                    finally {
+                        ports.trialFinished(phase.phase, candidate, trial.lastStep, nowMs() - trialStarted,
+                            measurement, assessment?.failure, failure, gate.releaseConfirmed)
+                    }
+                }
                 admit() // Dirty storage, stale source and unknown release stop the whole search.
-                if (failure == null) measurement?.let { policy.assessProvisional(it).measurement?.let(measured::add) }
+                assessment?.measurement?.let(measured::add)
             }
             check(measured.isNotEmpty()) { "no_measured_provisional_candidate" }
             admit()
@@ -116,7 +129,13 @@ internal class JointRuntimeCheckSequence<F : Closeable, R : Closeable>(
             var failure: Throwable? = null
             try { register(referenceTrial, token); references = referenceTrial.references(referenceBudget) }
             catch (error: Throwable) { failure = error }
-            finally { release(referenceTrial, token, minOf(deadlineMs, referenceBudget.deadlineMs + JointRuntimeSearchPolicy.CLEANUP_MS)) }
+            finally {
+                try { release(referenceTrial, token, minOf(deadlineMs, referenceBudget.deadlineMs + JointRuntimeSearchPolicy.CLEANUP_MS)) }
+                finally {
+                    ports.trialFinished(referenceBudget.phase, null, referenceTrial.lastStep, nowMs() - referenceBudget.startedAtMs,
+                        null, null, failure, gate.releaseConfirmed)
+                }
+            }
             admit()
             if (failure != null) throw requireNotNull(failure)
             check(policy.finishReference(references != null, nowMs())) { "reference_accuracy_unconfirmed" }

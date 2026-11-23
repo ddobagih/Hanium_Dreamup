@@ -369,11 +369,15 @@ class RiskFeedbackDeliveryBehaviorTest {
     }
 }
 
-internal class RiskFixture {
-    val runtime=DeliveryNativeRuntime();val policy=WalkSafeFeedbackPolicy();val lock=Any();val mountingLock=Any()
+internal class RiskFixture(val policy: WalkSafeFeedbackPolicy = WalkSafeFeedbackPolicy()) {
+    val runtime=DeliveryNativeRuntime();val lock=Any();val mountingLock=Any()
     var generation=7;var foreground=true;var epoch:WalkRuntimeEpoch?=WalkRuntimeEpoch("risk-walk",0)
     var gate=true;var mounted=true;var recognizing=false;var clockReads=0;var frameDispatches=0
     var currentReceipt:Any?=null;var lastDispatchedReceipt:Any?=null
+    var measuredScopeCurrent = true
+    var safetyDecision: (Long) -> WalkRuntimeSafetyDecision = {
+        WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.ALLOW_SAFETY_OUTPUT, epoch)
+    }
     var unknownBatches = emptyList<UnknownObjectFeedbackBatch>()
     val events=mutableListOf<String>();val timers=linkedMapOf<Runnable,Long>()
     val actor=AndroidFeedbackActuator(runtime=runtime,hapticAllowed={true})
@@ -383,8 +387,9 @@ internal class RiskFixture {
         admission=port { n,a -> when(n){
             "generation"->generation;"lifecycleCurrent"->foreground&&a[0]==generation
             "runtimeEpochOrNull"->epoch;"runtimeEpochCurrent"->a[0]==epoch
-            "evaluateSafety"->WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.ALLOW_SAFETY_OUTPUT,epoch)
+            "evaluateSafety"->safetyDecision(a[0] as Long)
             "qualitativeAllowsWork","deviceGateAllowsAlerts"->gate
+            "measuredCaptureScopeCurrent"->measuredScopeCurrent && (a[0] as FeedbackRejectionProducerScope).epoch == epoch
             "freshUnknownFeedbackBatches"->unknownBatches;"unknownFeedbackTrackIsCurrent"->true
             "phoneMountingOutputsAllowed"->{assertTrue(Thread.holdsLock(mountingLock));mounted}
             else->error(n)

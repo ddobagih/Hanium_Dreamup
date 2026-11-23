@@ -36,6 +36,8 @@ class JointRuntimeCheckSequenceTest {
         assertTrue(measured.drop(1).any { it.primary.backend == RuntimeBackend.GPU || it.auxiliary.backend == RuntimeBackend.GPU })
         assertEquals(1, referenceCalls)
         assertEquals(1, trials.first().closes)
+        assertEquals("controlled_native_prepare_failure", outcomes.first().error?.message)
+        assertTrue(outcomes.first().released)
         result.references!!.close(); result.fixtures!!.close()
     }
 
@@ -45,6 +47,30 @@ class JointRuntimeCheckSequenceTest {
         assertNull(result.plan); assertNull(result.references); assertNull(result.fixtures)
         assertEquals(0, referenceCalls); assertEquals(1, fixtures.closed)
         assertTrue(result.releaseConfirmed)
+    }
+
+    @Test fun inBudgetMeasurementSurvivesReleaseAfterTheWorkDeadline() = Fixture().run {
+        firstReleaseUsesCleanupReserve = true
+        val result = sequence.run()
+        assertNotNull(result.plan)
+        val firstWork = budgets.first()
+        val first = outcomes.first()
+        assertTrue(first.elapsedMs > firstWork.deadlineMs - firstWork.startedAtMs)
+        assertTrue(first.released)
+        assertNotNull(first.measurement)
+        assertNull(first.failure)
+        assertTrue(events.indexOf("released-0") < events.indexOf("create-1"))
+        result.references!!.close(); result.fixtures!!.close()
+    }
+
+    @Test fun logsTheAssessmentOfACompletedButSlowCandidateWithoutSelectingIt() = Fixture().run {
+        slowMeasurements += policy.candidates.indices
+        val result = sequence.run()
+        assertNull(result.plan)
+        assertEquals(policy.candidates.size, outcomes.size)
+        assertTrue(outcomes.all { it.released && it.error == null && it.measurement != null &&
+            it.failure?.detail == "provisional_runtime_headroom" })
+        assertEquals(0, referenceCalls)
     }
 
     @Test fun perTrialDeadlineLeavesTenSecondsForReleaseAndSkipsNewTrialsBelowTwentyFiveSeconds() = Fixture().run {
@@ -79,6 +105,7 @@ class JointRuntimeCheckSequenceTest {
     @Test fun anExceptionalHostDrainDoesNotBecomeAReleaseReceipt() = Fixture().run {
         releaseFailure = true
         val result = sequence.run()
+        assertFalse(outcomes.single().released)
         assertFalse(result.releaseConfirmed); assertEquals(1, trials.size)
         assertTrue(result.reason.contains("release_unconfirmed"))
         assertFalse(gate.releaseConfirmed); assertEquals(1, fixtures.closed)
@@ -137,6 +164,9 @@ class JointRuntimeCheckSequenceTest {
     }
 
     private class Resource : Closeable { var closed = 0; override fun close() { closed++ } }
+    private data class Outcome(val elapsedMs: Long, val measurement: JointRuntimeProvisionalMeasurement?,
+        val failure: JointRuntimeSearchFailure?, val error: Throwable?, val released: Boolean)
+
     private class Fixture {
         var now = 1_000L
         val deadline = 301_000L
@@ -148,10 +178,13 @@ class JointRuntimeCheckSequenceTest {
         val budgets = mutableListOf<JointRuntimePhaseBudget>()
         val measured = mutableListOf<JointRuntimeCandidate>()
         val failMeasurements = mutableSetOf<Int>()
+        val slowMeasurements = mutableSetOf<Int>()
+        val outcomes = mutableListOf<Outcome>()
         val releasedTokens = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
         val deferred = mutableListOf<() -> Unit>()
         var loads = 0; var referenceCalls = 0; var lateAcknowledgements = 0
         var consumeTrialBudget = false; var holdRelease = false; var expireCleanup = false; var releaseFailure = false
+        var firstReleaseUsesCleanupReserve = false
         var referenceFails = false; var dirtyAuthority = false; var deferObservedCallbacks = false
         var beforeMeasurement: (Int) -> Unit = {}
         var afterClose: (Int) -> Unit = {}
@@ -174,17 +207,24 @@ class JointRuntimeCheckSequenceTest {
             }
             override fun releaseObserved(token: Any) = acknowledged(token)
             override fun progress(phase: JointRuntimeSearchPhase, candidate: JointRuntimeCandidate?) {}
+            override fun trialFinished(phase: JointRuntimeSearchPhase, candidate: JointRuntimeCandidate?, step: String,
+                elapsedMs: Long, measurement: JointRuntimeProvisionalMeasurement?, failure: JointRuntimeSearchFailure?,
+                workError: Throwable?, releaseConfirmed: Boolean) {
+                outcomes += Outcome(elapsedMs, measurement, failure, workError, releaseConfirmed)
+            }
         })
         inner class Trial(val id: Int, val phase: JointRuntimeSearchPhase) : JointRuntimeCheckSequenceTrial<Resource> {
             val released = CompletableFuture<Unit>()
             override val actualReleased: CompletionStage<Unit> get() = released
+            override val lastStep = "test_trial"
             var token: Any? = null; var closes = 0; var cancels = 0
             override fun provisional(candidate: JointRuntimeCandidate, budget: JointRuntimePhaseBudget): JointRuntimeProvisionalMeasurement {
                 events += "measure-$id"; measured += candidate; budgets += budget
                 beforeMeasurement(id)
                 now = if (consumeTrialBudget) budget.deadlineMs else now + 3_000
                 check(id !in failMeasurements) { "controlled_native_prepare_failure" }
-                return JointRuntimeProvisionalMeasurement(candidate, 2_000, 2, 2, listOf(100.0, 150.0), listOf(200.0, 250.0),
+                val primaryMs = if (id in slowMeasurements) 700.0 else 150.0
+                return JointRuntimeProvisionalMeasurement(candidate, 2_000, 2, 2, listOf(100.0, primaryMs), listOf(200.0, 250.0),
                     candidate.primary, candidate.auxiliary, false, 0)
             }
             override fun references(budget: JointRuntimePhaseBudget): Resource {
@@ -195,6 +235,7 @@ class JointRuntimeCheckSequenceTest {
             override fun cancel(reason: String) { cancels++ }
             override fun close() {
                 closes++; events += "close-$id"; now += 100
+                if (id == 0 && firstReleaseUsesCleanupReserve) now = budgets.first().deadlineMs + 500
                 if (expireCleanup) now = deadline + 1
                 if (releaseFailure) released.completeExceptionally(IllegalStateException("unproven_host_drain"))
                 else if (!holdRelease) released.complete(Unit)

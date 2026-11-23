@@ -15,6 +15,7 @@ import java.util.concurrent.CompletionStage
 import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeContext
+import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeException
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class JointRuntimeCheckResult(val selection: JointRuntimeCheckedSelection?, val reason: String,
@@ -134,8 +135,9 @@ class AndroidJointRuntimeCheck(
                         epochs.incrementAndGet(), FastSamRuntimeService.Listener<Unit> { })
                     return object : JointRuntimeCheckSequenceTrial<JointRuntimeReferenceSet> {
                         override val actualReleased get() = host.actualReleasedFuture
+                        override val lastStep get() = host.lastStep
                         override fun provisional(candidate: JointRuntimeCandidate, budget: JointRuntimePhaseBudget) =
-                            host.measureProvisional(candidate, budget, ::current)
+                            host.measureProvisionalWork(candidate, budget, ::current)
                         override fun references(budget: JointRuntimePhaseBudget) = JointRuntimeReferenceSet.capture(host, budget, ::current)
                         override fun cancel(reason: String) = host.cancel(reason)
                         override fun close() = host.finish(false)
@@ -147,6 +149,20 @@ class AndroidJointRuntimeCheck(
                     Log.i(TAG, "phase=$phase candidate=$candidate")
                     emit(if (phase == JointRuntimeSearchPhase.REFERENCE) "인식 결과를 비교할 기준 자료를 확인하고 있습니다."
                         else "내장 시험 자료로 두 인식 모델의 실행 조합을 점검하고 있습니다.")
+                }
+                override fun trialFinished(phase: JointRuntimeSearchPhase, candidate: JointRuntimeCandidate?, step: String,
+                    elapsedMs: Long, measurement: JointRuntimeProvisionalMeasurement?, failure: JointRuntimeSearchFailure?,
+                    workError: Throwable?, releaseConfirmed: Boolean) {
+                    val outcome = when {
+                        !releaseConfirmed -> "release_unconfirmed"
+                        workError != null || failure != null -> "rejected"
+                        else -> "completed_unverified"
+                    }
+                    Log.i(TAG, "phase=$phase outcome=$outcome step=$step candidate=$candidate elapsed_ms=$elapsedMs " +
+                        "releaseConfirmed=$releaseConfirmed assessment=${failure?.kind}:${failure?.detail} " +
+                        "work=${workError?.let(::jointRuntimeErrorTag)}${measurement?.let { formatJointRuntimeTimings(
+                            it.durationMs, it.primarySubmittedFrames, it.auxiliarySubmittedFrames,
+                            it.primaryTurnaroundMs, it.auxiliaryTurnaroundMs, it.thermalStatus) }.orEmpty()}")
                 }
             }
             val check = JointRuntimeCheckSequence(JointRuntimeSearchPolicy(now(), deadlineMs,
@@ -217,4 +233,30 @@ private class JointRuntimeCheckReleasePublisher(private val gate: JointRuntimeCo
             main.post { callback() }
         }
     }
+}
+
+/** Only fixed code tokens and exception types; never platform exception text, identities or tensors. */
+internal fun jointRuntimeErrorTag(error: Throwable): String = buildString {
+    var next: Throwable? = error
+    repeat(4) {
+        val cause = next ?: return@buildString
+        if (isNotEmpty()) append('/')
+        append(cause.javaClass.simpleName.take(60))
+        val code = when (cause) {
+            is JointRuntimeSampleFailure -> cause.failure.detail
+            is VisionRuntimeException -> cause.reason
+            else -> cause.message
+        }
+        if (code != null && code.length <= 80 && jointRuntimeDiagnosticCode.matches(code)) append(':').append(code)
+        next = cause.cause
+    }
+}
+
+private val jointRuntimeDiagnosticCode = Regex("(sample_|vision_|final_|reference_|stale_|closed_|execution_deadline_)[A-Za-z0-9_]{1,64}")
+
+internal fun formatJointRuntimeTimings(durationMs: Long, primarySubmitted: Int, auxiliarySubmitted: Int,
+    primary: List<Double>, auxiliary: List<Double>, thermalStatus: Int): String {
+    fun p95(times: List<Double>) = if (times.isEmpty()) null else JointRuntimeChoicePolicy.percentile95(times)
+    return " duration_ms=$durationMs primary=${primary.size}/$primarySubmitted auxiliary=${auxiliary.size}/$auxiliarySubmitted" +
+        " primary_p95_ms=${p95(primary)} auxiliary_p95_ms=${p95(auxiliary)} thermal=$thermalStatus"
 }

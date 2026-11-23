@@ -185,26 +185,25 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
 
     override fun renderGuidanceActions(presentation: DestinationGuidancePresentation, activityForeground: Boolean) = with(panels.destination) {
         val resume = presentation.resumeAction
-        val active = presentation.stage in setOf(kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceDisplayStage.ACTIVE,
-            kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceDisplayStage.PARTIALLY_AVAILABLE)
+        val active = resume == DestinationGuidanceResumeAction.NONE &&
+            presentation.stage in setOf(kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceDisplayStage.ACTIVE,
+                kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceDisplayStage.PARTIALLY_AVAILABLE)
         show(nativeGuidanceVoiceButton, true)
         show(nativeGuidancePauseButton, active || resume != DestinationGuidanceResumeAction.NONE)
-        nativeGuidancePauseButton.text = if (active) "일시정지" else "안내 재개"
+        nativeGuidancePauseButton.text = when {
+            active -> "일시정지"
+            resume == DestinationGuidanceResumeAction.RECHECK -> "보행 재개 상태 다시 확인"
+            resume == DestinationGuidanceResumeAction.NOTICE -> "안전 제한 안내 확인"
+            resume == DestinationGuidanceResumeAction.CONFIRM -> "보행 안내 재개 확인"
+            else -> "안내 재개"
+        }
         nativeGuidancePauseButton.contentDescription = nativeGuidancePauseButton.text
         nativeGuidancePauseButton.isEnabled = activityForeground && resume !in setOf(DestinationGuidanceResumeAction.PREPARING, DestinationGuidanceResumeAction.PENDING)
         show(guidanceTouchGuardButton, active || resume != DestinationGuidanceResumeAction.NONE)
-        val available = presentation.retryAvailable || resume != DestinationGuidanceResumeAction.NONE
-        show(nativeGuidanceRetryButton, available && !active && resume == DestinationGuidanceResumeAction.NONE)
-        nativeGuidanceRetryButton.isEnabled = available && activityForeground &&
-            resume !in setOf(DestinationGuidanceResumeAction.PREPARING, DestinationGuidanceResumeAction.PENDING)
-        val retryLabel = when (resume) {
-            DestinationGuidanceResumeAction.PREPARING -> "재개 준비 중"
-            DestinationGuidanceResumeAction.NOTICE -> "안전 제한 안내 확인"
-            DestinationGuidanceResumeAction.CONFIRM -> "보행 안내 재개 확인"
-            DestinationGuidanceResumeAction.PENDING -> "재개 확인 중"
-            DestinationGuidanceResumeAction.NONE -> "다시 시도"
-        }
-        if (nativeGuidanceRetryButton.text?.toString() != retryLabel) nativeGuidanceRetryButton.text = retryLabel
+        show(nativeGuidanceRetryButton, presentation.retryAvailable && !active && resume == DestinationGuidanceResumeAction.NONE)
+        nativeGuidanceRetryButton.isEnabled = presentation.retryAvailable && activityForeground &&
+            resume == DestinationGuidanceResumeAction.NONE
+        if (nativeGuidanceRetryButton.text?.toString() != "다시 시도") nativeGuidanceRetryButton.text = "다시 시도"
         val label = "안내 종료"
         if (nativeGuidanceCancelButton.text?.toString() != label) nativeGuidanceCancelButton.text = label
         if (nativeGuidanceCancelButton.contentDescription?.toString() != label) {

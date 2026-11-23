@@ -187,6 +187,14 @@ object PostLoginDeviceCheckPolicy {
         binding: PostLoginDeviceCheckBinding,
         foreground: Boolean,
         observation: PostLoginDeviceCheckObservation,
+    ): PostLoginDeviceCheckSnapshot = evaluate(snapshot, binding, foreground, observation, requireWakePhrase = true)
+
+    internal fun evaluate(
+        snapshot: PostLoginDeviceCheckSnapshot,
+        binding: PostLoginDeviceCheckBinding,
+        foreground: Boolean,
+        observation: PostLoginDeviceCheckObservation,
+        requireWakePhrase: Boolean,
     ): PostLoginDeviceCheckSnapshot {
         if (!isCurrent(snapshot, binding)) return snapshot
         if (snapshot.state != PostLoginDeviceCheckState.RUNNING) return snapshot
@@ -196,12 +204,13 @@ object PostLoginDeviceCheckPolicy {
         if (observation.requiredPermissions == PostLoginDeviceCheckSignal.UNAVAILABLE) {
             return fail(snapshot, PostLoginDeviceCheckFailure.REQUIRED_PERMISSION)
         }
-        if (observation.wakePhraseRecognition == PostLoginDeviceCheckSignal.UNAVAILABLE) {
+        if (requireWakePhrase && observation.wakePhraseRecognition == PostLoginDeviceCheckSignal.UNAVAILABLE) {
             return fail(snapshot, PostLoginDeviceCheckFailure.WAKE_PHRASE_UNAVAILABLE)
         }
-        if (hasPendingAutomaticProbe(observation)) return snapshot
+        if (hasPendingAutomaticProbe(observation, requireWakePhrase)) return snapshot
 
-        val disabledFeatures = observation.unsupportedFeatures.toSet()
+        val disabledFeatures = if (requireWakePhrase) observation.unsupportedFeatures.toSet()
+            else observation.unsupportedFeatures + PostLoginDeviceCheckFeature.HANDS_FREE_VOICE
         return if (disabledFeatures.isEmpty()) {
             snapshot.copy(
                 state = PostLoginDeviceCheckState.FULL,
@@ -271,6 +280,7 @@ object PostLoginDeviceCheckPolicy {
     // Location quality is still measured again by the live prewalk environment gate.
     private fun hasPendingAutomaticProbe(
         observation: PostLoginDeviceCheckObservation,
+        requireWakePhrase: Boolean,
     ): Boolean = listOf(
         observation.minimumAndroidVersion,
         observation.requiredPermissions,
@@ -281,8 +291,8 @@ object PostLoginDeviceCheckPolicy {
         observation.detector,
         observation.cameraPipeline,
         observation.koreanTextToSpeech,
-        observation.wakePhraseRecognition,
     ).any { it == PostLoginDeviceCheckSignal.PENDING } ||
+        (requireWakePhrase && observation.wakePhraseRecognition == PostLoginDeviceCheckSignal.PENDING) ||
         observation.metricDepth == PostLoginMetricDepthState.PENDING
 
     private fun fail(

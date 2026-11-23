@@ -26,10 +26,12 @@ internal data class FramePublicationPacket<L : Any, R>(
     val bestOutput: TrackedObjectDepth?,
     val reportOutput: TrackedObjectDepth?,
     val automaticReportOutput: TrackedObjectDepth?,
-    val independentBatches: List<UnknownObjectFeedbackBatch>,
     val feedbackGateOutput: TrackedObjectDepth?,
     val qualitativeGateOutput: TrackedObjectDepth?,
     val overlayDiagnostics: FrameOverlayDiagnostics,
     val overlayCount: Int,
     val depthInputDetections: List<DetectionCandidate>,
+    val geometryVersion: Long,
+    val exactWarnings: List<TrackedObjectDepth>,
+    val checkedObstacleSpeech: Boolean,
 )

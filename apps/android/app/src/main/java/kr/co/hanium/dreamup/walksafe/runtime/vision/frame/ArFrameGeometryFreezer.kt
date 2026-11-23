@@ -14,6 +14,8 @@ import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.navigation.FrozenImageToDepthTransform
 import kr.co.hanium.dreamup.walksafe.DebugBboxOverlayView
 import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
+import kr.co.hanium.dreamup.walksafe.navigation.TactileSnapshotFrameResult
+import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 
 internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
     private val viewportSize: () -> ImageSize,
@@ -148,6 +150,7 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
     fun recognitionFrame(frame: Frame, detections: List<DetectionCandidate>, outputs: List<TrackedObjectDepth>,
         imageWidth: Int?, imageHeight: Int?, capturedAtMs: Long, depthCapturedAtMs: Long,
         completed: Boolean, note: String, displayOnly: List<DetectionCandidate> = emptyList(),
+        detection: DetectionSnapshot? = null, frozen: TactileSnapshotFrameResult? = null,
     ): GuidanceRecognitionDisplay.Frame {
         val items = mutableListOf<GuidanceRecognitionDisplay.Item>()
         fun mapped(rect: RectNorm): RectNorm? {
@@ -163,6 +166,27 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
                 mapped(output.bboxNorm), depthCapturedAtMs, output,
                 validUntilMs = minOf(capturedAtMs, depthCapturedAtMs) + GuidanceRecognitionDisplay.MAX_AGE_MS)
             items += item
+        }
+        val evidence = detection?.frameEvidence
+        if (detection != null && !detection.partial && evidence != null && evidence.frameId == detection.captureFrameId &&
+            evidence.frameTimestampMs == detection.frameTimestampMs && evidence.depthMapper?.frameId == evidence.frameId &&
+            evidence.depthSnapshot.frameTimestampNs == evidence.frameId && capturedAtMs == detection.capturedAtElapsedRealtimeMs &&
+            frozen?.matchedEvidence === evidence && frozen.depthProcessingAttempted &&
+            frozen.depthDetections === detection.detections
+        ) {
+            val now = elapsedRealtimeMs()
+            for (output in frozen.guidance.outputs) {
+                if (items.size >= GuidanceRecognitionDisplay.MAX_BOXES) break
+                val index = output.sourceDetectionIndex ?: continue
+                val candidate = detection.detections.getOrNull(index) ?: continue
+                if (output.frameId != evidence.frameId || output.timestampMs != evidence.frameTimestampMs ||
+                    output.className != candidate.className || output.bboxNorm != candidate.bboxNorm ||
+                    current.any { it.sourceDetectionIndex == index }) continue
+                val until = GuidanceRecognitionDisplay.captureDistanceUntil(output, capturedAtMs, now) ?: continue
+                // Coordinates belong to the original image; do not draw them on a later image.
+                val rect = if (evidence.frameId == frame.timestamp) mapped(output.bboxNorm) else null
+                items += GuidanceRecognitionDisplay.captureItem(output, rect, capturedAtMs, until)
+            }
         }
         availableDisplayRows(detections, displayOnly, GuidanceRecognitionDisplay.MAX_BOXES - items.size, current)
             .forEach { detection ->

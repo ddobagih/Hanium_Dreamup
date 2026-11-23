@@ -41,15 +41,4 @@ class SpeechOutputOwnershipAdditionalTest {
         assertEquals(0, done); assertEquals(0, failed); assertEquals(1, cancelled)
         assertFalse(f.controller.hasPendingCommandResponse())
     }
-
-    @Test fun advisoryInvalidatedAfterAdmissionReportsFailureExactlyOnce() {
-        val f = SpeechOutputControllerBehaviorTest.Fixture()
-        f.controller.ensureFeedbackActuator(); f.runtime.ready()
-        var checks = 0; var failed = 0; var done = 0
-        assertFalse(f.controller.speakAdvisory("주변을 확인하세요.", f.clock.now + 5_000,
-            { ++checks <= 2 }, { done++ }, { failed++ }))
-        assertTrue(checks >= 3)
-        assertEquals(0, done); assertEquals(1, failed)
-        assertTrue(f.runtime.spoken.isEmpty())
-    }
 }

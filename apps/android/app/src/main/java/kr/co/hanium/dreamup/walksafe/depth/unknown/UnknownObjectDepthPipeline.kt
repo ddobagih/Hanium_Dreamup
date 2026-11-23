@@ -1,6 +1,8 @@
 package kr.co.hanium.dreamup.walksafe.depth.unknown
 
 import kr.co.hanium.dreamup.walksafe.depth.*
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
+import kr.co.hanium.dreamup.walksafe.feedback.MEASURED_OBSTACLE_MIN_CONFIDENCE
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPoint
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
@@ -38,6 +40,7 @@ data class UnknownDepthFrameResult(
     /** Same support was seen with reused depth. Only preserve already queued evidence for these
      * IDs with its original capture, epoch and deadline; never create a current metric output. */
     val retainedProximityRegionIds: Set<String> = emptySet(),
+    val independentWarningObjectsByMaskIndex: Map<Int, TrackedObjectDepth> = emptyMap(),
 ) {
     /** Delivery delay consumes a prediction's original lifetime; it never becomes a new observation. */
     fun forDisplayAt(nowElapsedRealtimeMs: Long): UnknownDepthFrameResult {
@@ -63,6 +66,7 @@ class UnknownObjectDepthPipeline(
     private val maximumSourceAgeMs: Long = 1_000L,
     // Evaluate the current candidate every frame. The shared feedback queue owns spoken cooldowns.
     messagePolicy: MessagePolicy = MessagePolicy(),
+    private val exactCaptureProximity: Boolean = false,
 ) {
     private var messagePolicy = messagePolicy.forFeedbackQueue()
     private var trackerGeneration = 0L
@@ -150,13 +154,15 @@ class UnknownObjectDepthPipeline(
         lastToken = token
         // An admitted capture can establish depth time even when it has no object mask yet.
         val captureTimes = depthCaptureClock.observe(capture.snapshot, capture.frameTimestampMs, capturedMs)
+        val rawElapsedLimitMs = if (exactCaptureProximity && maximumSourceAgeMs == DEMO_MEASURED_WARNING_MAX_AGE_MS)
+            DEMO_MEASURED_WARNING_MAX_AGE_MS else DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS
         // Reprojection retains Raw's original capture; it must not hide a current Full capture
         // after Raw's guidance allowance expires (or when its original capture is unknown).
         val preferFreshFull = capture.fullDepth != null && captureTimes.full != null &&
             captureTimes.raw?.let { raw ->
                 capture.frameTimestampMs - raw.frameTimestampMs in 0L..DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS &&
                     raw.capturedAtElapsedRealtimeMs?.let { receipt ->
-                        nowElapsedRealtimeMs - receipt in 0L..DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS
+                        nowElapsedRealtimeMs - receipt in 0L..rawElapsedLimitMs
                     } == true
             } != true
         val capturedMapper = capture.calibration?.let { CapturedDepthMapper(it) }
@@ -324,6 +330,25 @@ class UnknownObjectDepthPipeline(
         val candidateTrackIds = observations.filter {
             it.sourceDetectionIndex !in displayedRegions && selections[it.sourceDetectionIndex]?.warningCandidate == true
         }.mapNotNull { it.trackId }.toSet()
+        val independent = if (!exactCaptureProximity) emptyMap() else buildMap {
+            val wholeOutputs = objects.associateBy { it.trackId }
+            for (observation in observations) {
+                if (observation.suppressionReason != null || !observation.depth.newDepthInformation) continue
+                val index = observation.sourceDetectionIndex
+                // Prefer the nearest independently supported real layer, not the display corridor.
+                var nearest: TrackedObjectDepth? = null
+                for (region in regionsByIndex[index].orEmpty()) {
+                    val output = requireNotNull(regionOutputs[region.regionId]).exactMeasurement(
+                        capture, captureTimes, capturedMs, region.sample.depthTimestampNs) ?: continue
+                    if (requireNotNull(output.riskDistanceM) < (nearest?.riskDistanceM ?: Float.POSITIVE_INFINITY)) nearest = output
+                }
+                val output = nearest ?: observation.trackId?.let(wholeOutputs::get)
+                    ?.exactMeasurement(capture, captureTimes, capturedMs, observation.depth.depthTimestampNs)
+                    ?: independentWholeMaskOutput(capture, prepared[index], observation, captureTimes)
+                        ?.exactMeasurement(capture, captureTimes, capturedMs, observation.depth.depthTimestampNs) ?: continue
+                put(index, output)
+            }
+        }
         val finishedMs = elapsedRealtimeMs()
         if (finishedMs < capturedMs || finishedMs - capturedMs > maximumSourceAgeMs) {
             tracker.predictOnly()
@@ -353,7 +378,7 @@ class UnknownObjectDepthPipeline(
             output.depthAvailability == DepthAvailability.PREDICTED && observations.any { observation ->
                 observation.trackId == output.trackId && selections[observation.sourceDetectionIndex]?.show == true
             }
-        }.map { it.trackId })
+        }.map { it.trackId }, independentWarningObjectsByMaskIndex = independent)
         val consolidated = consolidateSurfaces(result, capture, spatialSupport)
         val finishedAtMs = elapsedRealtimeMs()
         if (finishedAtMs < capturedMs || finishedAtMs - capturedMs > maximumSourceAgeMs) {
@@ -487,6 +512,47 @@ class UnknownObjectDepthPipeline(
             mask.area.toFloat() / (mask.originalWidth.toLong() * mask.originalHeight),
             Point2((sumX / mask.area / mask.originalWidth).toFloat(), (sumY / mask.area / mask.originalHeight).toFloat()), null,
             imageQuarterTurns = imageQuarterTurns)
+    }
+
+    private fun TrackedObjectDepth.exactMeasurement(capture: FrozenUnknownDepthCapture, times: DepthCaptureTimes,
+        capturedMs: Long, sampledDepthTimestampNs: Long?): TrackedObjectDepth? {
+        val depthTime = when (source) {
+            DepthSource.ARCORE_RAW_DEPTH -> times.raw
+            DepthSource.ARCORE_FULL_DEPTH -> times.full
+            else -> null
+        } ?: return null
+        // The checked regional estimator does not make any pose/registration claim about its
+        // ephemeral track. Bind this warning copy to the measured cells' actual original image.
+        if (sampledDepthTimestampNs != capture.token.cpuImageTimestampNs ||
+            sampledDepthTimestampNs != depthTime.imageTimestampNs ||
+            depthObservedAtMs != capture.frameTimestampMs || sourceObservedAtElapsedRealtimeMs != capturedMs ||
+            !confidence.finalScore.let { it.isFinite() && it >= MEASURED_OBSTACLE_MIN_CONFIDENCE } ||
+            !UnknownObjectFeedbackPolicy.hasMeasuredDistance(this, requireConfidence = false)
+        ) return null
+        return if (depthReprojected == false) this else copy(depthReprojected = false)
+    }
+
+    private fun independentWholeMaskOutput(capture: FrozenUnknownDepthCapture, mask: Prepared,
+        observation: UnknownDepthObservation, captureTimes: DepthCaptureTimes): TrackedObjectDepth? {
+        val result = observation.depth
+        if (!mask.fullyCovered || result.status != MaskDepthEstimator.Status.KNOWN || result.axialDepthM == null) return null
+        val source = when (result.source) {
+            "ARCORE_RAW_DEPTH" -> DepthSource.ARCORE_RAW_DEPTH
+            "ARCORE_FULL_DEPTH" -> DepthSource.ARCORE_FULL_DEPTH
+            else -> return null
+        }
+        val id = observation.trackId ?: "unknown-independent-${capture.token.frameId}-${mask.index}"
+        val track = TrackState(id, UNNAMED_OBSTACLE_CLASS, capture.frameTimestampMs)
+        track.markSeen(mask.geometry, capture.frameTimestampMs, 3)
+        val mapper = calibrationFor(capture, result)?.let(::CapturedDepthMapper) ?: return null
+        return estimator.estimateSupportedMask(ObjectDepthInput(
+            frameId = capture.token.frameId, timestampMs = capture.frameTimestampMs,
+            geometry = mask.geometry, track = track, mapper = mapper,
+            rawDepth = capture.snapshot.rawDepth, rawConfidence = capture.snapshot.rawConfidence,
+            fullDepth = capture.snapshot.fullDepth, rawDepthFreshnessQuality = capture.snapshot.rawDepthFreshnessQuality,
+            rayDistanceM = result.euclideanRangeM?.toFloat(), requireIndependentDepthObservation = true,
+            depthCaptureTimes = captureTimes, motionContext = capture.motionContext.copy(cameraPoseEvidence = null),
+        ), depthStats(result), source = source)
     }
 
     private fun proximityOutput(capture: FrozenUnknownDepthCapture, region: UnknownProximityRegions.Observation,

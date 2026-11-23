@@ -302,19 +302,6 @@ class MainActivityOfficialEnvironmentStaticTest {
         )
         assertFalse(functionBlock("private fun speakNextNavigationInstruction(").contains("speakStatusExplanation("))
         assertFalse(functionBlock("private fun emitFeedbackAction(").contains("speakStatusExplanation("))
-        val advisorySource = File("src/main/java/kr/co/hanium/dreamup/walksafe/feedback/delivery/CameraNonMetricAdvisoryDeliveryController.kt").readText()
-        val stillDeliverable = MainActivityRefactorSource.member(advisorySource, "stillDeliverable")
-        assertTrue(stillDeliverable.contains("nowMs <= action.validUntilMs"))
-        assertTrue(stillDeliverable.contains("authority.newOutputAllowed(nowMs)"))
-        assertTrue(stillDeliverable.contains("authority.ownerCurrent(epoch, fallbackGeneration, lifecycleGeneration, nowMs)"))
-        val advisoryWire = MainActivityRefactorSource.property(source, "cameraAdvisoryDelivery")
-        assertTrue(advisoryWire.contains("CameraNonMetricAdvisoryDeliveryController("))
-        assertTrue(advisoryWire.contains("isCameraFallbackAdvisoryOwnerCurrent("))
-        assertTrue(advisoryWire.contains("elapsedRealtimeMs = SystemClock::elapsedRealtime"))
-        assertTrue(advisoryWire.contains("currentRawCameraFrameAllowsNewOutput(nowMs)"))
-        assertTrue(
-            functionBlock("private fun isCameraFallbackAdvisoryOwnerCurrent(").contains("cameraEnvironmentOutputsAllowed()"),
-        )
         assertTrue(
             functionBlock("private fun processReportCandidate(")
                 .contains(

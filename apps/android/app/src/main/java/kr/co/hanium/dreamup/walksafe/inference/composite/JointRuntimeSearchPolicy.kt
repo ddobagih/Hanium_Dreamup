@@ -101,7 +101,7 @@ class JointRuntimeSearchPolicy(
         }
         val selected = measured.minWithOrNull(compareBy<JointRuntimeProvisionalMeasurement>(
             { percentile95(it.primaryTurnaroundMs) },
-            { -it.auxiliaryTurnaroundMs.count { t -> t <= JointRuntimeChoicePolicy.MAXIMUM_TURNAROUND_MS }.toDouble() / it.durationMs },
+            { -it.auxiliaryTurnaroundMs.count { t -> t <= JointRuntimeChoicePolicy.maximumAuxiliaryTurnaroundMs }.toDouble() / it.durationMs },
             { percentile95(it.auxiliaryTurnaroundMs) },
             { it.candidate.primary.numThreads + it.candidate.auxiliary.numThreads },
         )) ?: run {
@@ -137,11 +137,11 @@ class JointRuntimeSearchPolicy(
             return reject(JointRuntimeSearchFailureKind.ACCURACY_UNCONFIRMED, "provisional_timing_incomplete")
         if (m.thermalStatus !in -1..1 || m.primaryTurnaroundMs.any { it > JointRuntimeChoicePolicy.MAXIMUM_TURNAROUND_MS } ||
             m.primaryTurnaroundMs.size.toDouble() / m.primarySubmittedFrames < JointRuntimeChoicePolicy.MINIMUM_COMPLETION_FRACTION ||
-            m.auxiliaryTurnaroundMs.count { it <= JointRuntimeChoicePolicy.MAXIMUM_TURNAROUND_MS }.toDouble() /
+            m.auxiliaryTurnaroundMs.count { it <= JointRuntimeChoicePolicy.maximumAuxiliaryTurnaroundMs }.toDouble() /
                 m.auxiliarySubmittedFrames < JointRuntimeChoicePolicy.MINIMUM_COMPLETION_FRACTION)
             return reject(JointRuntimeSearchFailureKind.PERFORMANCE_FAILED, "provisional_performance_limit")
         if (percentile95(m.primaryTurnaroundMs) > JointRuntimeChoicePolicy.MAXIMUM_SAMPLE_P95_MS ||
-            percentile95(m.auxiliaryTurnaroundMs) > JointRuntimeChoicePolicy.MAXIMUM_SAMPLE_P95_MS)
+            percentile95(m.auxiliaryTurnaroundMs) > JointRuntimeChoicePolicy.maximumAuxiliarySampleP95Ms)
             return reject(JointRuntimeSearchFailureKind.PERFORMANCE_FAILED, "provisional_runtime_headroom")
         return JointRuntimeProvisionalAssessment(m, null)
     }
@@ -189,6 +189,10 @@ class JointRuntimeSearchPolicy(
                 if (processors >= 2) {
                     add(JointRuntimeCandidate(gpu1, cpu2, 250, 500))
                     add(JointRuntimeCandidate(cpu2, gpu1, 250, 500))
+                    // Leave more CPU time for FastSAM on small devices; still measure and
+                    // qualify both stages against the same timing and output limits.
+                    add(JointRuntimeCandidate(cpu1, cpu2, 600, 600))
+                    add(JointRuntimeCandidate(cpu1, cpu1, 600, 600))
                 }
                 add(JointRuntimeCandidate(gpu1, gpu1, 200, 400))
             }

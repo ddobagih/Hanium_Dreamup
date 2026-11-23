@@ -3,17 +3,18 @@ package kr.co.hanium.dreamup.walksafe.runtime.vision.primary
 import java.nio.ByteBuffer
 import kr.co.hanium.dreamup.walksafe.device.AndroidLocalTactileTier
 import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
-import kr.co.hanium.dreamup.walksafe.feedback.AndroidNonMetricObstacleAdvisoryPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.NonMetricAdvisoryGate
-import kr.co.hanium.dreamup.walksafe.feedback.NonMetricObstacleAdvisoryAction
 import kr.co.hanium.dreamup.walksafe.inference.AndroidDetectionResult
 import kr.co.hanium.dreamup.walksafe.inference.DetectorRuntimeFailureAction
 import kr.co.hanium.dreamup.walksafe.inference.DetectorRuntimeSupervisor
 import kr.co.hanium.dreamup.walksafe.inference.DetectorWorkClaim
 import kr.co.hanium.dreamup.walksafe.inference.DetectorValidOutputExpired
 import kr.co.hanium.dreamup.walksafe.inference.InferencePacingTicket
+import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackBoxProjection
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackFrameCapture
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.note
 
 internal interface PrimaryFallbackWorkAuthority<R> {
     fun obstacleFeatureEnabled(): Boolean
@@ -37,11 +38,9 @@ internal interface PrimaryFallbackRecording<R> {
     fun completed(event: PrimaryCompletedInference)
     fun sample(result: AndroidDetectionResult, tier: AndroidLocalTactileTier,
         gate: NonMetricAdvisoryGate, observedAtElapsedRealtimeMs: Long)
-}
-
-internal fun interface PrimaryFallbackPresentation<R> {
-    fun advisory(action: NonMetricObstacleAdvisoryAction, epoch: WalkRuntimeEpoch,
-        fallbackGeneration: Int, deliveryOwner: R)
+    fun recognitionDisplayGeneration(): Long? = null
+    fun recognition(result: AndroidDetectionResult, projection: CameraFallbackBoxProjection?,
+        observedAtMs: Long, displayGeneration: Long, sourceIsCurrent: () -> Boolean) {}
 }
 
 /** Owns the actual CameraX analysis body, including all early returns and source close/finally. */
@@ -53,10 +52,7 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
     private val supervisor: DetectorRuntimeSupervisor,
     private val timing: PrimaryDetectorTimingEffects,
     private val recording: PrimaryFallbackRecording<R>,
-    private val advisoryPolicy: AndroidNonMetricObstacleAdvisoryPolicy,
     private val completion: PrimaryWorkCompletion,
-    private val presentation: PrimaryFallbackPresentation<R>,
-    private val mainDispatcher: (() -> Unit) -> Unit,
     private val elapsedRealtimeMs: () -> Long,
 ) {
     fun analyze(frameCapture: CameraFallbackFrameCapture, expectedEpoch: WalkRuntimeEpoch,
@@ -66,10 +62,13 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
         var freshOutput = false
         val timestampNs = frameCapture.imageTimestampNs
         val quarterTurns = frameCapture.imageQuarterTurns
+        fun denied(reason: RecognitionStageReason) {
+            detectorOwner.recognitionDiagnostics.note(detectorOwner.projection().frameGeneration.toLong(), reason)
+        }
         try {
-            if (!authority.obstacleFeatureEnabled()) return
+            if (!authority.obstacleFeatureEnabled()) { denied(RecognitionStageReason.PRIMARY_FEATURE); return }
             val now = elapsedRealtimeMs()
-            if (!authority.captureIsCurrent(expectedEpoch, fallbackGeneration)) return
+            if (!authority.captureIsCurrent(expectedEpoch, fallbackGeneration)) { denied(RecognitionStageReason.CAPTURE_MISMATCH); return }
             val sourceAt = frameCapture.analyzerQueuedAtElapsedMs ?: now
             if (sourceAt !in 0L..now) return
             observation.load(frameCapture.imageTimestampNs, sourceAt)
@@ -77,12 +76,14 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
             pacingTicket = ticket
             val deliveryOwner = authority.captureDeliveryOwner()
             val detectorGeneration = detectorOwner.projection().frameGeneration
-            if (!frameCapture.hasImage()) return
+            if (!frameCapture.hasImage()) { denied(RecognitionStageReason.PRIMARY_INPUT); return }
             val quality = frameCapture.inspectLuma { bytes, rowStride, pixelStride ->
                 observation.luma(expectedEpoch, sourceAt, frameCapture.width, frameCapture.height,
                     bytes, rowStride, pixelStride)
-            } ?: return
-            if (!authority.cameraOutputsAllowed()) return
+            } ?: run { denied(RecognitionStageReason.CAMERA_DENIED); return }
+            if (!authority.cameraOutputsAllowed()) { denied(RecognitionStageReason.CAMERA_DENIED); return }
+            val displayGeneration = recording.recognitionDisplayGeneration()
+            val projection = if (displayGeneration == null) null else frameCapture.captureBoxProjection()
             val prepared = invocationWorker.prepare(PrimaryInvocationRequest(expectedEpoch, detectorGeneration,
                 ticket, sourceAt, now, now, timestampNs / NANOS_PER_MILLISECOND, quarterTurns, quality,
                 observation.approvedProfile()))
@@ -95,12 +96,12 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
                     decision.action == DetectorRuntimeFailureAction.SAFE_STOP
                 }, onRuntimeFailure = { timing.failure(it, detectorGeneration, expectedEpoch) })
             val observed = prepared.observe()
-            if (observed.admission?.detectorInvocationAllowed != true) return
+            if (observed.admission?.detectorInvocationAllowed != true) { denied(RecognitionStageReason.CAMERA_DENIED); return }
             if (observed.detectorOutputExpired) {
                 timing.failure(DetectorValidOutputExpired(), detectorGeneration, expectedEpoch)
                 return
             }
-            if (!observed.result.inferenceCompleted) return
+            if (!observed.result.inferenceCompleted) { denied(RecognitionStageReason.PRIMARY_NATIVE_FAILURE); return }
             prepared.preferReportedInferenceDuration()
             if (observed.detectorSucceeded) {
                 val at = elapsedRealtimeMs()
@@ -108,7 +109,10 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
                         observed.result.timing.totalMs ?: (at - observed.detectorStartedAtElapsedRealtimeMs))) return
             }
             if (!freshOutput) return
-            if (!authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)) return
+            if (!authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)) {
+                denied(RecognitionStageReason.GENERATION_RETIRED)
+                return
+            }
             if (observed.detectorSucceeded) {
                 recording.analyzed(expectedEpoch, fallbackGeneration, deliveryOwner)
                 recording.completed(PrimaryCompletedInference(expectedEpoch, observed.result,
@@ -116,14 +120,12 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
             }
             val gate = authority.advisoryGate(elapsedRealtimeMs())
             val tier = authority.tactileTier(gate)
-            if (observed.detectorSucceeded) recording.sample(observed.result, tier, gate, sourceAt)
-            val action = advisoryPolicy.evaluate(observed.result.detections, gate, timestampNs, sourceAt)
-            if (!authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)) {
-                advisoryPolicy.reset()
-                return
-            }
-            if (tier == AndroidLocalTactileTier.CAMERA_IMU_NON_METRIC && action != null) mainDispatcher {
-                presentation.advisory(action, expectedEpoch, fallbackGeneration, deliveryOwner)
+            if (observed.detectorSucceeded) {
+                recording.sample(observed.result, tier, gate, sourceAt)
+                if (displayGeneration != null) recording.recognition(observed.result, projection,
+                    sourceAt, displayGeneration) {
+                    authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)
+                }
             }
         } finally {
             try { frameCapture.close() } finally {

@@ -12,6 +12,8 @@ import kr.co.hanium.dreamup.walksafe.feedback.FeedbackAction
 import kr.co.hanium.dreamup.walksafe.feedback.FeedbackCandidate
 import kr.co.hanium.dreamup.walksafe.feedback.FeedbackOutputEvaluationSnapshot
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
+import kr.co.hanium.dreamup.walksafe.feedback.isMeasuredProximityWarning
+import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
 import kr.co.hanium.dreamup.walksafe.feedback.toFeedbackCandidate
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualTrackingConfig
 import kr.co.hanium.dreamup.walksafe.inference.WalkMateClassPolicy
@@ -27,6 +29,8 @@ internal data class TactileFrameFeedbackDispatch(
     /** Null only for callers constructing a dispatch without a policy evaluation. */
     val outputEvaluation: FeedbackOutputEvaluationSnapshot? = null,
     val distanceOutputsByDeliveryKey: Map<String, TrackedObjectDepth> = emptyMap(),
+    /** Exact independent producer lease of the selected supplemental warning, if any. */
+    val measuredWarningBatch: UnknownObjectFeedbackBatch? = null,
 )
 
 internal fun interface TactileFrameFeedbackActuator {
@@ -249,14 +253,21 @@ internal class AndroidTactileFrameCoordinator(
         val currentOutputs = AndroidRiskSelectionPolicy.resolveConflictingStateFeedback(
             frame.guidance.outputs, nowElapsedRealtimeMs = nowMs,
         )
+        fun TrackedObjectDepth.admittedCandidate(stale: Boolean = false): FeedbackCandidate? {
+            // Only the exact measurement publisher may opt in. Normal checked outputs retain
+            // their original observation, confidence and stability requirements.
+            if (isMeasuredProximityWarning() &&
+                (!feedbackPolicy.proximityOnly || measuredProximityRejection(nowMs) != null)) return null
+            return toFeedbackCandidate(stale)
+        }
         val currentObservedCandidates = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(currentOutputs).mapNotNull { output ->
-            output.toFeedbackCandidate(stale = stale)
+            output.admittedCandidate(stale)
                 ?.let { SourcedFeedbackCandidate(output, it) }
         }
         val currentCandidates = currentObservedCandidates.filter { nowMs <= it.feedback.validUntilMs }
         val independentCandidates = independentFreshOutputs.filter { it.isFreshAt(nowMs) }.flatMap { batch ->
             AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(batch.outputs).mapNotNull { output ->
-                output.toFeedbackCandidate()
+                output.admittedCandidate()
                     ?.let { it.copy(validUntilMs = minOf(it.validUntilMs, batch.validUntilElapsedRealtimeMs)) }
                     ?.takeIf { nowMs <= it.validUntilMs }
                     ?.let { SourcedFeedbackCandidate(output, it, batch) }
@@ -264,11 +275,14 @@ internal class AndroidTactileFrameCoordinator(
         }
         val independentObservedCandidates = independentFreshOutputs.flatMap { batch ->
             AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(batch.outputs).mapNotNull { output ->
-                output.toFeedbackCandidate(stale = !batch.isFreshAt(nowMs))
+                output.admittedCandidate(stale = !batch.isFreshAt(nowMs))
                     ?.let { it.copy(validUntilMs = minOf(it.validUntilMs, batch.validUntilElapsedRealtimeMs)) }
             }
         }
-        recordWarningObservation(currentCandidates, warningContext, stale || !deviceGateAllowsAlerts, nowMs)
+        val structuredCurrent = if (currentCandidates.any { it.output.isMeasuredProximityWarning() }) {
+            currentCandidates.filterNot { it.output.isMeasuredProximityWarning() }
+        } else currentCandidates
+        recordWarningObservation(structuredCurrent, warningContext, stale || !deviceGateAllowsAlerts, nowMs)
         // A callback must not claim a reservation between representative selection and its
         // cancellation. Policy entry points synchronize on this same reentrant monitor.
         val dispatch = synchronized(feedbackPolicy) {
@@ -305,6 +319,10 @@ internal class AndroidTactileFrameCoordinator(
                 distanceOutputsByDeliveryKey = selected.filter { !it.feedback.stale }.associate {
                     it.feedback.deliveryKey to it.output.copy(sourceValidUntilElapsedRealtimeMs = it.feedback.validUntilMs)
                 },
+                measuredWarningBatch = action?.takeIf { it.isMeasuredProximityWarning() }?.let { warning ->
+                    val key = warning.deliveryKey
+                    selected.singleOrNull { it.feedback.deliveryKey == key }?.independentBatch
+                },
             )
         }
         (feedbackActuatorOverride ?: feedbackActuator).emit(dispatch)
@@ -320,6 +338,7 @@ internal class AndroidTactileFrameCoordinator(
         val eligibleKeys = feedbackPolicy.activeFeedbackDeliveryKeys(all.map { it.feedback }, true, nowMs)
         val pairs = primary.flatMap { first ->
             independent.filter { second ->
+                !first.output.isMeasuredProximityWarning() && !second.output.isMeasuredProximityWarning() &&
                 first.feedback.deliveryKey in eligibleKeys && second.feedback.deliveryKey in eligibleKeys &&
                     (sameCapturedWarningRegion(first, second) || sameContinuouslyObservedWarningRegion(first, second, nowMs))
             }.map { second -> first to second }

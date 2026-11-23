@@ -36,6 +36,16 @@ class VisionDiagnosticScope(context: Context, namespace: String = "vision_" + UU
     }
     fun context(id: String): VisionRuntimeContext = VisionRuntimeContext(app, owner(id), authority)
 
+    /** Call after the probe has drained its model consumers; never retire a bystander owner. */
+    internal fun retireRuntime(id: String) {
+        val owner = synchronized(this) { owners[id] } ?: return
+        val client = RemoteVisionClient.forMainProcess(app)
+        val snapshot = client.retirementSnapshot(owner) ?: return
+        client.requestExit(snapshot.lease, "vision_diagnostic_probe_finished")
+        snapshot.actualReleased.toCompletableFuture().get(10, TimeUnit.SECONDS)
+        client.whenAvailable(snapshot.lease.cohortId).toCompletableFuture().get(10, TimeUnit.SECONDS)
+    }
+
     companion object {
         private val apkHashes = mutableMapOf<String, String>()
         @Synchronized private fun apkHash(context: Context): String {

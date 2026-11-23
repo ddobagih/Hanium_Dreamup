@@ -906,7 +906,8 @@ internal class TfliteSingleModelDetector(
         val parseStartedNs = System.nanoTime()
         outputFloats.rewind()
         outputFloats.get(flatOutput)
-        val parsed = rawParser?.parse(flatOutput, input.transform, validImageCrop) ?: parser.parse(flatOutput)
+        val parsed = rawParser?.parse(flatOutput, input.transform, validImageCrop)
+            ?: parser.parse(flatOutput, input.transform, validImageCrop)
         val detections = parsed.mapNotNull(input.transform::modelDetectionToImageDetection)
         hasCompletedOutput = true
         return SingleModelDetectionResult(detections, inferenceMs,

@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kr.co.hanium.dreamup.walksafe.inference.RuntimeCalibrationFixtureKind
 import kr.co.hanium.dreamup.walksafe.inference.RuntimeCalibrationFixtureRole
 import kr.co.hanium.dreamup.walksafe.inference.RuntimeCalibrationFixtures
+import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionDiagnosticScope
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assume.assumeTrue
@@ -23,7 +24,7 @@ import org.junit.runner.RunWith
 
 /** Opt-in packaged-model correctness probe. No Activity, camera, account or voice operation.
  * Reported times are this background fixture probe's component times, not foreground capacity.
- * Futures obey a240s total deadline; a stalled native call cannot be forcibly interrupted safely. */
+ * Model futures use a 240s budget; a stalled native call cannot be forcibly interrupted safely. */
 @RunWith(AndroidJUnit4::class)
 class FastSamProductionRuntimeDeviceTest {
     @Test
@@ -32,6 +33,9 @@ class FastSamProductionRuntimeDeviceTest {
         assumeTrue("Requires -e fastSamProductionOptIn true",
             InstrumentationRegistry.getArguments().getString("fastSamProductionOptIn") == "true")
         val context = instrumentation.targetContext.applicationContext
+        val scope = VisionDiagnosticScope(context)
+        val owner = "fastsam-packaged-probe"
+        val runtimeContext = scope.context(owner)
         val cacheEnabled = InstrumentationRegistry.getArguments().getString("fastSamProductionCacheEnabled") == "true"
         val started = SystemClock.elapsedRealtimeNanos()
         val deadline = started + TimeUnit.SECONDS.toNanos(240)
@@ -68,10 +72,9 @@ class FastSamProductionRuntimeDeviceTest {
                 val expected = AtomicReference<CompletableFuture<FastSamResult<String>>?>()
                 val callbackError = AtomicReference<Throwable?>()
                 val epoch = SystemClock.elapsedRealtimeNanos()
-                val options = FastSamRuntimeOptions(backend, 1,
-                    backend == FastSamRuntimeOptions.Backend.GPU, deadline - TimeUnit.SECONDS.toNanos(8),
+                val options = FastSamRuntimeOptions(backend, 1, false, deadline - TimeUnit.SECONDS.toNanos(8),
                     5000, true, false, cacheEnabled)
-                val service = FastSamRuntimeService(context, epoch, options,
+                val service = FastSamRuntimeService(runtimeContext, epoch, options,
                     object : FastSamRuntimeService.Listener<String> {
                         override fun onResult(result: FastSamResult<String>) {
                             check(requireNotNull(expected.get()).complete(result)) { "Duplicate/unexpected fixture result" }
@@ -88,12 +91,7 @@ class FastSamProductionRuntimeDeviceTest {
                 try {
                     val info = await(service.start(), deadline)
                     check(info.modelSha256 == FastSamModelContract.SHA256 && info.numThreads == 1)
-                    check(info.requestedBackend == backend)
-                    if (backend == FastSamRuntimeOptions.Backend.CPU) {
-                        check(info.actualBackend == FastSamRuntimeOptions.Backend.CPU && !info.fallbackUsed)
-                    } else if (info.actualBackend == FastSamRuntimeOptions.Backend.CPU) {
-                        check(info.fallbackUsed && !info.fallbackReason.isNullOrBlank())
-                    } else check(info.actualBackend == FastSamRuntimeOptions.Backend.GPU && !info.fallbackUsed)
+                    check(info.requestedBackend == backend && info.actualBackend == backend && !info.fallbackUsed)
                     check(info.gpuDelegateAttached == (info.actualBackend == FastSamRuntimeOptions.Backend.GPU))
                     check(!info.gpuPrecisionLossAllowed)
                     row.put("actualBackend", info.actualBackend.name).put("fallbackUsed", info.fallbackUsed)
@@ -133,7 +131,7 @@ class FastSamProductionRuntimeDeviceTest {
                         expected.set(null)
                     }
                     callbackError.get()?.let { throw it }
-                    row.put("status", if (info.fallbackUsed) "CPU_FALLBACK_EXECUTED" else "${info.actualBackend.name}_EXECUTED")
+                    row.put("status", "${info.actualBackend.name}_EXECUTED")
                 } catch (error: Throwable) {
                     backendFailure = error
                     row.put("status", "ERROR").put("error", error.toString())
@@ -162,6 +160,12 @@ class FastSamProductionRuntimeDeviceTest {
             failure = error
             summary.put("status", "ERROR").put("error", error.toString())
         } finally {
+            try {
+                scope.retireRuntime(owner)
+            } catch (error: Throwable) {
+                failure?.addSuppressed(error) ?: run { failure = error }
+                summary.put("status", "ERROR").put("runtimeCleanupError", error.toString())
+            }
             summary.put("elapsedMs", (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0)
             val result = File(directory, "summary.json")
             result.writeText(summary.toString(2))

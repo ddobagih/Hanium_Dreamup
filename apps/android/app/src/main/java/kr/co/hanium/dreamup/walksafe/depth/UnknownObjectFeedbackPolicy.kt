@@ -1,5 +1,8 @@
 package kr.co.hanium.dreamup.walksafe.depth
 
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
+import kr.co.hanium.dreamup.walksafe.feedback.PROXIMITY_WARNING_MESSAGE
+import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import java.util.Collections
 
@@ -12,11 +15,12 @@ class UnknownObjectFeedbackBatch private constructor(
     val sourceEpoch: WalkRuntimeEpoch,
     outputs: List<TrackedObjectDepth>,
     private val captureOwner: Any,
+    private val maximumSourceAgeMs: Long,
 ) {
     internal constructor(sourceFrameId: Long, sourceTimestampMs: Long, sourceCapturedAtElapsedRealtimeNs: Long,
         completedAtElapsedRealtimeMs: Long, sourceEpoch: WalkRuntimeEpoch, outputs: List<TrackedObjectDepth>) :
         this(sourceFrameId, sourceTimestampMs, sourceCapturedAtElapsedRealtimeNs, completedAtElapsedRealtimeMs,
-            sourceEpoch, outputs, Any())
+            sourceEpoch, outputs, Any(), UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS)
 
     /** Only retainRegions can carry this measured capture's identity into a restricted subset. */
     internal fun sharesCaptureWith(other: UnknownObjectFeedbackBatch) = captureOwner === other.captureOwner
@@ -25,7 +29,7 @@ class UnknownObjectFeedbackBatch private constructor(
         output.copy(polygonNorm = Collections.unmodifiableList(output.polygonNorm.toList()))
     })
     val validUntilElapsedRealtimeMs: Long =
-        sourceCapturedAtElapsedRealtimeNs / 1_000_000L + UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS
+        sourceCapturedAtElapsedRealtimeNs / 1_000_000L + maximumSourceAgeMs
 
     fun isFreshAt(nowElapsedRealtimeMs: Long): Boolean =
         nowElapsedRealtimeMs >= completedAtElapsedRealtimeMs &&
@@ -38,8 +42,38 @@ class UnknownObjectFeedbackBatch private constructor(
         if (retained.isEmpty()) return null
         return UnknownObjectFeedbackBatch(
             sourceFrameId, sourceTimestampMs, sourceCapturedAtElapsedRealtimeNs,
-            completedAtElapsedRealtimeMs, sourceEpoch, retained, captureOwner,
+            completedAtElapsedRealtimeMs, sourceEpoch, retained, captureOwner, maximumSourceAgeMs,
         )
+    }
+
+    companion object {
+        /** Separate warning-only lease; never refreshes a strict structured batch. */
+        internal fun exactProximity(sourceFrameId: Long, sourceTimestampMs: Long, sourceCapturedAtNs: Long,
+            nowMs: Long, epoch: WalkRuntimeEpoch, outputs: List<TrackedObjectDepth>): UnknownObjectFeedbackBatch? {
+            val capturedAt = sourceCapturedAtNs / 1_000_000L
+            if (sourceFrameId <= 0L || sourceFrameId / 1_000_000L != sourceTimestampMs ||
+                sourceCapturedAtNs < 0L || nowMs - capturedAt !in 0L..DEMO_MEASURED_WARNING_MAX_AGE_MS
+            ) return null
+            val deadline = capturedAt + DEMO_MEASURED_WARNING_MAX_AGE_MS
+            val warnings = outputs.mapNotNull { output ->
+                if (output.className != UnknownObjectFeedbackPolicy.CLASS_NAME || output.trackId.isBlank() ||
+                    output.frameId != sourceFrameId || output.timestampMs != sourceTimestampMs ||
+                    output.depthObservedAtMs != sourceTimestampMs || output.depthReprojected == true ||
+                    output.sourceObservedAtElapsedRealtimeMs != capturedAt
+                ) return@mapNotNull null
+                output.copy(
+                    walkingObstacleCandidate = true,
+                    sourceValidUntilElapsedRealtimeMs = deadline,
+                    sourceMaxAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS,
+                    userFacing = UserFacingDepth(null, MessageLevel.WARNING, PROXIMITY_WARNING_MESSAGE),
+                    timeToCollisionMs = null, approachSpeedMps = null, trend = Trend.UNKNOWN,
+                    objectMotion = ObjectMotion.UNKNOWN, motionEstimate = ObjectMotionEstimate(),
+                ).takeIf { it.measuredProximityRejection(nowMs) == null }
+            }.distinctBy(TrackedObjectDepth::trackId)
+            if (warnings.isEmpty()) return null
+            return UnknownObjectFeedbackBatch(sourceFrameId, sourceTimestampMs, sourceCapturedAtNs,
+                nowMs, epoch, warnings, Any(), DEMO_MEASURED_WARNING_MAX_AGE_MS)
+        }
     }
 }
 
@@ -141,7 +175,7 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
             return listOfNotNull(current) + retained
         }
 
-        internal fun hasMeasuredDistance(output: TrackedObjectDepth): Boolean {
+        internal fun hasMeasuredDistance(output: TrackedObjectDepth, requireConfidence: Boolean = true): Boolean {
             val minimumSamples = when (output.source) {
                 DepthSource.ARCORE_RAW_DEPTH -> 30
                 DepthSource.ARCORE_FULL_DEPTH -> 50
@@ -151,8 +185,8 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
                 output.riskDistanceM?.let { it.isFinite() && it > 0f } == true &&
                 output.validSampleCount >= minimumSamples &&
                 output.validSampleRatio.isFinite() && output.validSampleRatio > 0f &&
-                output.confidence.finalScore.isFinite() && output.confidence.hardGate > 0f &&
-                output.confidence.freshnessQuality.isFinite() && output.confidence.freshnessQuality > 0f
+                (!requireConfidence || (output.confidence.finalScore.isFinite() && output.confidence.hardGate > 0f &&
+                    output.confidence.freshnessQuality.isFinite() && output.confidence.freshnessQuality > 0f))
         }
 
         const val CLASS_NAME = "unnamed-obstacle"

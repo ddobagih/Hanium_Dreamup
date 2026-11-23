@@ -6,6 +6,7 @@ import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.toFeedbackCandidate
+import kr.co.hanium.dreamup.walksafe.feedback.PROXIMITY_WARNING_MESSAGE
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import org.junit.Assert.*
 import org.junit.Test
@@ -168,6 +169,35 @@ class UnknownProximityRegressionTest {
         val next = requireNotNull(admit(run(p, 5, mixed = true)))
         assertNull(queue.evaluateCandidates(next.outputs.mapNotNull { it.toFeedbackCandidate() }, true, now))
         assertNull(admit(result, result.token.capturedElapsedNs / 1_000_000L + 801L))
+    }
+
+    @Test fun delayedIndependentMaskWarningUsesActualSamplesAndExpiresAtOriginalTwoSecondLease() {
+        val p = UnknownObjectDepthPipeline({ now }, maximumSourceAgeMs = 2_000L, exactCaptureProximity = true)
+        val t = token(0)
+        val captured = t.capturedElapsedNs / 1_000_000L
+        val epoch = WalkRuntimeEpoch("slow-sam", 1)
+        now = captured + 1_400L
+        val result = p.process(capture(t, mixed = true), t, listOf(mask()), now)
+        val measured = result.independentWarningObjectsByMaskIndex.getValue(0)
+        assertTrue(measured.validSampleCount > 0)
+        assertTrue(measured.confidence.finalScore >= 0.3f)
+        assertNull(measured.rawYoloClassId)
+        assertFalse(result.proximityObjects.any { it.walkingObstacleCandidate })
+        fun batch(at: Long, output: TrackedObjectDepth = measured) = UnknownObjectFeedbackBatch.exactProximity(
+            t.frameId, t.frameId / 1_000_000L, t.capturedElapsedNs, at, epoch, listOf(output))
+        val admitted = requireNotNull(batch(captured + 2_000L))
+        val warning = admitted.outputs.single()
+        assertEquals(PROXIMITY_WARNING_MESSAGE, warning.userFacing.message)
+        assertEquals(MessageLevel.WARNING, warning.userFacing.messageLevel)
+        assertEquals(captured, warning.sourceObservedAtElapsedRealtimeMs)
+        assertEquals(captured + 2_000L, admitted.validUntilElapsedRealtimeMs)
+        assertFalse(admitted.isFreshAt(captured + 2_001L))
+        val zeroConfidence = measured.copy(confidence = measured.confidence.copy(hardGate = 0f))
+        assertEquals(0f, zeroConfidence.confidence.finalScore, 0f)
+        assertNull(batch(captured + 2_000L, zeroConfidence))
+        assertNull(batch(captured + 2_001L))
+        assertNull(batch(now, measured.copy(validSampleCount = 0)))
+        assertNull(batch(now, measured.copy(depthObservedAtMs = measured.timestampMs - 1)))
     }
 
     @Test fun partialCoverageRetainsDiagnosticsWithoutClaimingThreeMeterDisplayOrWholeMeasurements() {

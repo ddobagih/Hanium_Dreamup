@@ -101,6 +101,7 @@ object JointRuntimeFinalPairPreparation {
             require(host.bindingHash == references.bindingHash)
             entered = true
             host.open(candidate, budget, isCurrent, hooks)
+            host.lastStep = "strict_fixture_verification"
             verifier = references.claimForFinal(host.bindingHash)
             val strict = mutableListOf<JointRuntimeStrictSampleEvidence>()
             val quality = mutableListOf<JointFixtureQuality>()
@@ -136,10 +137,14 @@ object JointRuntimeFinalPairPreparation {
             val evidence = JointFixtureRuntimeEvidence(window.completedAtMs - window.startedAtMs, window.primarySubmitted,
                 window.auxiliarySubmitted, window.primaryTimes, window.auxiliaryTimes, window.primaryGapMs, window.auxiliaryGapMs,
                 quality, candidate.primary, candidate.auxiliary, false, window.thermalStatus)
+            host.diagnostic?.invoke("phase=FINAL step=concurrent_measurement candidate=$candidate" + formatJointRuntimeTimings(
+                evidence.durationMs, evidence.primarySubmittedFrames, evidence.auxiliarySubmittedFrames,
+                evidence.primaryTurnaroundMs, evidence.auxiliaryTurnaroundMs, evidence.thermalStatus))
             val choice = JointRuntimeChoicePolicy.evaluate(host.bindingHash, candidate, evidence, host.processors)
                 ?: throw JointRuntimeSampleFailure(JointRuntimeSearchFailure(JointRuntimeSearchFailureKind.PERFORMANCE_FAILED,
                     "final_${JointRuntimeChoicePolicy.rejectionReason(candidate, evidence, host.processors)}"))
             host.admit()
+            host.lastStep = "proof_admission"
             val snapshot = host.snapshot(requireNotNull(lastPrimary), requireNotNull(lastAuxiliary))
             val refs = host.references(snapshot)
             val current = host.validator(snapshot, refs)
@@ -162,6 +167,9 @@ object JointRuntimeFinalPairPreparation {
             val prepared = AndroidJointRuntimeLoader.PreparedPair(host.loadedPrimary().copy(reason = "DeviceCheckStrictJointPair"),
                 choice, requireNotNull(host.auxiliary), proof, minimal)
             return JointRuntimeFinalQualifiedPair(prepared, qualification).also { returned = true }
+        } catch (error: Throwable) {
+            host.diagnostic?.invoke("phase=FINAL outcome=rejected step=${host.lastStep} candidate=$candidate work=${jointRuntimeErrorTag(error)}")
+            throw error
         } finally {
             verifier?.close()
             if (!entered) hooks.onPrimaryCreationNotStarted()

@@ -1,0 +1,263 @@
+package kr.co.hanium.dreamup.walksafe.feedback.delivery
+
+import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
+import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
+import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackBatch
+import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
+import kr.co.hanium.dreamup.walksafe.depth.UserFacingDepth
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyCoordinator
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyDecision
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyDisposition
+import kr.co.hanium.dreamup.walksafe.feedback.*
+import kr.co.hanium.dreamup.walksafe.navigation.TactileFrameFeedbackActuator
+import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import org.junit.Assert.*
+import org.junit.Test
+
+class SupplementalObstacleWarningDeliveryTest {
+    @Test fun productionNotConfiguredFailsClosedEvenForAnExactMeasurement() {
+        val f = fixture()
+        val safety = WalkRuntimeSafetyCoordinator(onSafeStop = { error("unexpected stop: $it") })
+        try {
+            assertEquals(WalkRuntimeSafetyDisposition.NOT_CONFIGURED, safety.beginEpoch(requireNotNull(f.epoch)).disposition)
+            f.safetyDecision = safety::evaluate
+            val action = requireNotNull(f.publish(f.measurement()))
+            assertTrue(f.runtime.spoken.isEmpty())
+            assertFalse(f.policy.hasClaimedFeedbackDelivery(action))
+            assertTrue(f.policy.obstacleSpeechAllowed(f.runtime.now))
+        } finally {
+            safety.close()
+        }
+    }
+
+    @Test fun checkedMeasurementNeedsFiniteConfidenceAndIndependentSameCaptureDepthButNotAStableTrack() {
+        val f = fixture()
+        val measured = f.measurement()
+        assertEquals(0.3f, measured.confidence.finalScore, 0f)
+        for (rejected in listOf(
+            measured.copy(validSampleCount = 0),
+            measured.copy(confidence = measured.confidence.copy(sourceQuality = .299f)),
+            measured.copy(confidence = measured.confidence.copy(sampleQuality = Float.NaN)),
+            measured.copy(depthAvailability = kr.co.hanium.dreamup.walksafe.depth.DepthAvailability.PREDICTED),
+            measured.copy(namedDisplayDepthContested = true),
+            measured.copy(depthObservedAtMs = measured.timestampMs - 1L),
+            measured.copy(depthReprojected = true),
+            measured.copy(depthReprojected = null),
+            measured.copy(riskDistanceM = null),
+            measured.copy(riskDistanceM = Float.NaN),
+            measured.copy(riskDistanceM = Float.POSITIVE_INFINITY),
+            measured.copy(riskDistanceM = 2.501f),
+            measured.copy(sourceObservedAtElapsedRealtimeMs = null),
+        )) {
+            assertNull(f.publish(rejected))
+        }
+        f.runtime.advanceBy(DEMO_MEASURED_WARNING_MAX_AGE_MS)
+        val action = requireNotNull(f.publish(measured))
+        assertEquals(f.runtime.now, action.validUntilMs)
+        val native = f.runtime.spoken.single()
+        assertEquals(PROXIMITY_WARNING_MESSAGE, native.message)
+        f.runtime.start(native.id)
+        f.runtime.done(native.id)
+        assertEquals(listOf(PROXIMITY_WARNING_MESSAGE), f.runtime.spoken.map { it.message })
+        f.runtime.advanceBy(1L)
+        assertNull(f.publish(measured))
+    }
+
+    @Test fun supersededFrameKeepsAnAcceptedWarningAndCooldownUsesItsActualNativeStart() {
+        val f = fixture()
+        val starts = mutableListOf<Long>()
+        f.onSupplementalStart(starts)
+        var originalReceiptCurrent = true
+        val action = requireNotNull(f.publish(f.measurement(), current = { originalReceiptCurrent }))
+        val original = f.runtime.spoken.single()
+        assertTrue(f.policy.obstacleSpeechAllowed(f.runtime.now))
+        f.runtime.advanceBy(420L)
+        originalReceiptCurrent = false
+        f.publish(null)
+        assertNull(f.publish(f.measurement()))
+        assertEquals(listOf(original), f.runtime.spoken)
+        val startedAt = f.runtime.now
+        f.runtime.start(original.id)
+        f.runtime.start(original.id)
+        f.runtime.done(original.id)
+        assertEquals(listOf(startedAt), starts)
+        assertFalse(f.policy.hasClaimedFeedbackDelivery(action))
+        assertEquals(1, f.events.count { it == "risk_feedback_emitted" })
+
+        f.runtime.advanceBy(4_999L)
+        assertNull(f.publish(f.measurement()))
+        assertEquals(1, f.runtime.spoken.size)
+        f.runtime.advanceBy(1L)
+        assertNotNull(f.publish(f.measurement()))
+        val next = f.runtime.spoken.last()
+        f.runtime.start(next.id)
+        f.runtime.done(next.id)
+        assertEquals(listOf(startedAt, startedAt + 5_000L), starts)
+        assertNull(f.publish(f.measurement()))
+    }
+
+    @Test fun savedCaptureCannotBypassSafetyStopRebindEpochOrLiveFrameGateAtStart() {
+        val revocations: List<RiskFixture.(FeedbackAction) -> Unit> = listOf(
+            { _ -> safetyDecision = { WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.SAFE_STOP_LATCHED, epoch) } },
+            { _ -> measuredScopeCurrent = false },
+            { _ -> epoch = WalkRuntimeEpoch("retired-walk", 0) },
+            { _ -> gate = false },
+            { _ -> publish(null, frameGate = false) },
+            { _ -> currentActor = null },
+            { action -> runtime.advanceBy(action.validUntilMs - runtime.now + 1L) },
+        )
+        for (revoke in revocations) {
+            val f = fixture()
+            val starts = mutableListOf<Long>()
+            f.onSupplementalStart(starts)
+            val action = requireNotNull(f.publish(f.measurement()))
+            val native = f.runtime.spoken.single()
+            f.revoke(action)
+            f.runtime.start(native.id)
+            f.runtime.done(native.id)
+            assertTrue(starts.isEmpty())
+            assertFalse(f.policy.hasClaimedFeedbackDelivery(action))
+            assertFalse(f.events.contains("risk_feedback_emitted"))
+        }
+    }
+
+    @Test fun checkedStructuredObstacleUsesTheSameStartCooldownAndCannotReplaceAnOrdinaryWarning() {
+        val f = fixture()
+        val starts = mutableListOf<Long>()
+        f.onSupplementalStart(starts)
+        val original = f.structured(MessageLevel.WARNING)
+        val issued = requireNotNull(f.publish(original))
+        val first = f.runtime.spoken.single()
+        f.runtime.advanceBy(100L)
+        assertNull(f.publish(f.structured(MessageLevel.WARNING).copy(riskDistanceM = .5f)))
+        assertTrue(f.policy.hasClaimedFeedbackDelivery(issued))
+        f.runtime.start(first.id)
+        f.runtime.done(first.id)
+        val startedAt = f.runtime.now
+        assertEquals(listOf(startedAt), starts)
+        f.runtime.advanceBy(4_999L)
+        assertNull(f.publish(f.measurement()))
+        assertNull(f.publish(f.structured(MessageLevel.CAUTION)))
+        f.runtime.advanceBy(1L)
+        assertNotNull(f.publish(f.structured(MessageLevel.CAUTION)))
+        val next = f.runtime.spoken.last()
+        f.runtime.start(next.id)
+        f.runtime.done(next.id)
+        assertEquals(listOf(startedAt, startedAt + 5_000L), starts)
+    }
+
+    @Test fun rawClassAndMissingMetricEvidenceCannotReachEitherObstacleSpeechRoute() {
+        val f = fixture()
+        for (classId in listOf(0, 1, 2, 3, 11, 12)) {
+            assertNull(f.publish(f.measurement().copy(rawYoloClassId = classId)))
+            val structured = f.structured(MessageLevel.WARNING).copy(rawYoloClassId = classId)
+            assertNull(structured.proximityFeedbackOutput(f.runtime.now))
+            assertNull(f.publish(structured))
+        }
+        val structured = f.structured(MessageLevel.WARNING)
+        assertNull(f.publish(structured.copy(riskDistanceM = null)))
+        assertNull(f.publish(structured.copy(riskDistanceM = 2.501f)))
+        assertNull(f.publish(structured.copy(source = kr.co.hanium.dreamup.walksafe.depth.DepthSource.MONOCULAR_METRIC_DEPTH)))
+        assertNull(f.publish(structured.copy(depthReprojected = true)))
+        assertNull(f.publish(deliveryRiskOutput(qualitativeMode = true)))
+        assertTrue(f.runtime.spoken.isEmpty())
+    }
+
+    @Test fun referenceCuesKeepTheirExistingSpeechAdmission() {
+        for ((name, id) in listOf("linear_tactile_paving" to 0, "crosswalk" to 11, "traffic_light" to 12)) {
+            val f = fixture()
+            val reference = f.structured(MessageLevel.CAUTION).copy(
+                className = name, rawYoloClassId = id, depthReprojected = null, riskDistanceM = 4f)
+            f.policy.noteObstacleSpeechStarted(f.runtime.now)
+            assertNotNull(f.publish(reference))
+            assertEquals(reference.userFacing.message, f.runtime.spoken.single().message)
+        }
+    }
+
+    @Test fun structuredStopStillOwnsImmediateRiskAdmissionDuringGenericCooldown() {
+        val f = fixture()
+        val starts = mutableListOf<Long>()
+        f.onSupplementalStart(starts)
+        val measured = requireNotNull(f.publish(f.measurement()))
+        f.runtime.start(f.runtime.spoken.single().id)
+        assertFalse(f.policy.obstacleSpeechAllowed(f.runtime.now))
+        val stop = requireNotNull(f.publish(f.structured(MessageLevel.STOP)))
+        assertFalse(f.policy.hasClaimedFeedbackDelivery(measured))
+        val nativeStop = f.runtime.spoken.last()
+        assertEquals(stop.message, nativeStop.message)
+        f.runtime.start(nativeStop.id)
+        f.runtime.done(nativeStop.id)
+        assertEquals(1, starts.size)
+        assertTrue(f.events.contains("risk_feedback_emitted"))
+    }
+
+    @Test fun independentWarningRequiresItsOriginalBatchBeforeSubmission() {
+        val f = fixture()
+        val measured = f.measurement().copy(
+            className = UnknownObjectFeedbackPolicy.CLASS_NAME,
+            trackId = "unknown:1:7",
+        )
+        assertNull(measured.rawYoloClassId)
+        fun batch() = requireNotNull(UnknownObjectFeedbackBatch.exactProximity(measured.frameId,
+            measured.timestampMs, f.runtime.now * 1_000_000L, f.runtime.now, requireNotNull(f.epoch), listOf(measured)))
+        val original = batch()
+        val unownedReplay = batch()
+        val scope = FeedbackRejectionProducerScope(requireNotNull(f.epoch), 4, 7, geometryVersion = 9L)
+        var receiptCurrent = true
+        fun dispatchOriginal() = f.coordinator.dispatchFeedback(deliveryFrame(emptyList()), false, true, f.runtime.now,
+            TactileFrameFeedbackActuator { f.controller.emitTactileFrameFeedback(it, scope, { receiptCurrent }, { receiptCurrent }) },
+            independentFreshOutputs = listOf(original))
+
+        f.unknownBatches = listOf(unownedReplay)
+        assertNotNull(dispatchOriginal().action)
+        assertTrue(f.runtime.spoken.isEmpty())
+        f.unknownBatches = listOf(original)
+        assertNotNull(dispatchOriginal().action)
+        val native = f.runtime.spoken.single()
+        f.unknownBatches = emptyList()
+        receiptCurrent = false
+        f.runtime.start(native.id)
+        f.runtime.done(native.id)
+        assertTrue(f.events.contains("risk_feedback_emitted"))
+    }
+
+    @Test fun projectionDoesNotDowngradeTrustedStructuredRisk() {
+        val f = fixture()
+        val output = f.structured(MessageLevel.WARNING)
+        for (level in listOf(MessageLevel.CAUTION, MessageLevel.WARNING, MessageLevel.STOP)) {
+            val structured = output.copy(userFacing = UserFacingDepth(null, level, "structured $level"))
+            assertSame(structured, structured.proximityFeedbackOutput(f.runtime.now))
+        }
+    }
+
+    private fun fixture() = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)).also { it.runtime.ready() }
+
+    private fun RiskFixture.onSupplementalStart(starts: MutableList<Long>) {
+        actor.onValidatedObstacleSpeechStart = {
+            starts += it
+            policy.noteObstacleSpeechStarted(it)
+        }
+    }
+
+    private fun RiskFixture.measurement(): TrackedObjectDepth = deliveryRiskOutput().let { measured ->
+        measured.copy(riskDistanceM = 2.5f, confidence = measured.confidence.copy(sourceQuality = .3f),
+            userFacing = UserFacingDepth(null, MessageLevel.WARNING, PROXIMITY_WARNING_MESSAGE),
+            trackAgeFrames = 1, trackStableMs = 0L, depthReprojected = false,
+            sourceObservedAtElapsedRealtimeMs = runtime.now,
+            sourceValidUntilElapsedRealtimeMs = runtime.now + DEMO_MEASURED_WARNING_MAX_AGE_MS,
+            sourceMaxAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS)
+    }
+
+    private fun RiskFixture.structured(level: MessageLevel) = measurement().let { measured ->
+        measured.copy(riskDistanceM = 1f, confidence = measured.confidence.copy(sourceQuality = .95f),
+            userFacing = UserFacingDepth(null, level, "structured $level"),
+            trackAgeFrames = 20, trackStableMs = 1_900L)
+    }
+
+    private fun RiskFixture.publish(output: TrackedObjectDepth?, frameGate: Boolean = true, current: () -> Boolean = { true }): FeedbackAction? {
+        val scope = FeedbackRejectionProducerScope(requireNotNull(epoch), 4, 7, geometryVersion = 9L)
+        return coordinator.dispatchFeedback(deliveryFrame(listOfNotNull(output)), false, frameGate, runtime.now,
+            TactileFrameFeedbackActuator { controller.emitTactileFrameFeedback(it, scope, current, current) }).action
+    }
+
+}

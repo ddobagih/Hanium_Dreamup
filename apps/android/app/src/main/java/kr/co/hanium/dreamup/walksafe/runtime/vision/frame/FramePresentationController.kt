@@ -19,6 +19,7 @@ internal class FramePresentationController<L : Any>(
     private val statusIntervalMs: Long,
     private val maximumOverlaySourceAgeMs: Long,
     private val maximumOverlayFrameDeltaMs: Long,
+    private val recognitionStages: RecognitionStageDiagnostics = RecognitionStageDiagnostics.NONE,
 ) {
     private var lastCameraScreenFrameUiMs = 0L
     private var lastOverlayUpdateMs = 0L
@@ -33,7 +34,10 @@ internal class FramePresentationController<L : Any>(
     fun showRecognition(scope: FramePresentationScope<L>, hasBoundaryBoxes: Boolean = false,
         prepare: (includeBoundaryBoxes: Boolean) -> kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame) {
         val generation = context.recognitionDisplayGeneration ?: return
-        if (!source.ownsFrame(scope.frameGeneration, scope.walkEpoch) || !source.ownsLease(scope.lease)) return
+        if (!source.ownsFrame(scope.frameGeneration, scope.walkEpoch) || !source.ownsLease(scope.lease)) {
+            recognitionStages.note(scope.frameGeneration.toLong(), RecognitionStageReason.DISPLAY_UI_SOURCE_REJECTED)
+            return
+        }
         val refresh = recognitionGeneration != generation || scope.elapsedMs < lastRecognitionRefreshMs ||
             scope.elapsedMs - lastRecognitionRefreshMs >= kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.REFRESH_MS
         // Only a scheduled refresh may add a boundary row. Retire it on the next distinct image
@@ -48,14 +52,22 @@ internal class FramePresentationController<L : Any>(
         val height = context.surfaceHeight
         val uiContext = context.captureStatusContext()
         // A presentation failure must not abort the caller's route/risk publication.
-        val frame = try { prepare(includeBoundaryBoxes) } catch (_: RuntimeException) { return }
+        val frame = try { prepare(includeBoundaryBoxes) } catch (_: RuntimeException) {
+            recognitionStages.note(scope.frameGeneration.toLong(), RecognitionStageReason.DISPLAY_UI_PREP_FAILURE)
+            return
+        }
+        val frameGeneration = scope.frameGeneration.toLong()
         view.onUi {
-            if (context.recognitionDisplayGeneration == generation &&
+            val current = context.recognitionDisplayGeneration == generation &&
                 recognitionRevision == revision &&
                 source.ownsFrame(scope.frameGeneration, scope.walkEpoch) &&
                 source.ownsLease(scope.lease) && context.surfaceWidth == width && context.surfaceHeight == height &&
-                context.isStatusContextCurrent(uiContext) && synchronized(frameStateLock) { context.geometryVersion() == uiContext.geometryVersion })
+                context.isStatusContextCurrent(uiContext) &&
+                synchronized(frameStateLock) { context.geometryVersion() == uiContext.geometryVersion }
+            if (current) {
                 view.updateRecognition(frame, uiContext)
+                recognitionStages.note(frameGeneration, RecognitionStageReason.DISPLAY_UI_DELIVERED)
+            } else recognitionStages.note(frameGeneration, RecognitionStageReason.DISPLAY_UI_REJECTED)
         }
     }
 

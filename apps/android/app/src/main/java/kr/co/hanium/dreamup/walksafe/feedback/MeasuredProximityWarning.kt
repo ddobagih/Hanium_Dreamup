@@ -1,0 +1,99 @@
+package kr.co.hanium.dreamup.walksafe.feedback
+
+import kr.co.hanium.dreamup.walksafe.depth.DepthAgeBudget
+import kr.co.hanium.dreamup.walksafe.depth.DepthAvailability
+import kr.co.hanium.dreamup.walksafe.depth.DepthSource
+import kr.co.hanium.dreamup.walksafe.depth.DepthUse
+import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
+import kr.co.hanium.dreamup.walksafe.depth.MessagePolicyConfig
+import kr.co.hanium.dreamup.walksafe.depth.ObjectMotion
+import kr.co.hanium.dreamup.walksafe.depth.ObjectMotionEstimate
+import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
+import kr.co.hanium.dreamup.walksafe.depth.Trend
+import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
+import kr.co.hanium.dreamup.walksafe.depth.UserFacingDepth
+import kr.co.hanium.dreamup.walksafe.inference.WalkMateClassPolicy
+import kr.co.hanium.dreamup.walksafe.navigation.CrosswalkReferencePolicy
+
+private val warningDistanceM = MessagePolicyConfig().warningDistanceM
+private val checkedRiskMinConfidence = FeedbackPolicyConfig().minConfidence
+
+internal const val DEMO_MEASURED_WARNING_MAX_AGE_MS = 2_000L
+internal const val MEASURED_OBSTACLE_MIN_CONFIDENCE = 0.3f
+internal const val PROXIMITY_WARNING_MESSAGE = "주변에 장애물이 있습니다. 주변을 확인하세요."
+internal const val MEASURED_PROXIMITY_WARNING_REASON = "fresh_metric_depth_alert"
+
+internal fun FeedbackAction.isMeasuredProximityWarning(): Boolean =
+    level == MessageLevel.WARNING && message == PROXIMITY_WARNING_MESSAGE && reason == MEASURED_PROXIMITY_WARNING_REASON
+
+internal fun TrackedObjectDepth.isMeasuredProximityWarning(): Boolean =
+    userFacing.messageLevel == MessageLevel.WARNING && userFacing.message == PROXIMITY_WARNING_MESSAGE
+
+internal fun isExcludedObstacleYoloClass(rawClassId: Int?): Boolean = when (rawClassId) {
+    0, 1, 2, 3, 11, 12 -> true
+    else -> false
+}
+
+internal fun Float.outsideDemoWarningRange(): Boolean = this > warningDistanceM
+
+internal fun usesMeasuredProximity(className: String): Boolean =
+    !WalkMateClassPolicy.isTactileClass(className) && !WalkMateClassPolicy.isTrafficLightClass(className) &&
+        !CrosswalkReferencePolicy.isCrosswalkDetectorClass(className)
+
+internal enum class MeasuredProximityRejection {
+    REFERENCE_CLASS, DISTANCE_UNAVAILABLE, OUTSIDE_2_5M, DEPTH_UNRELIABLE, INDEPENDENT_MASK_DEPTH_UNAVAILABLE,
+    CAPTURE_LEASE_MISSING, CAPTURE_EXPIRED, DEPTH_CAPTURE_MISMATCH,
+    EXCLUDED_YOLO_CLASS,
+}
+
+/** Applies only to checked obstacle speech, not geometry, distance display, reports or reference cues. */
+internal fun TrackedObjectDepth.checkedObstacleFeedbackAllowed(nowMs: Long): Boolean =
+    !usesMeasuredProximity(className) || measuredProximityRejection(nowMs) == null
+
+internal fun TrackedObjectDepth.hasIndependentObstacleDepth(): Boolean =
+    depthAvailability == DepthAvailability.MEASURED && validSampleCount > 0 &&
+        !namedDisplayDepthContested && hasSameCaptureDepth() &&
+        (className != UnknownObjectFeedbackPolicy.CLASS_NAME || walkingObstacleCandidate)
+
+internal fun TrackedObjectDepth.measuredProximityRejection(nowMs: Long): MeasuredProximityRejection? {
+    val distance = riskDistanceM
+    val observed = sourceObservedAtElapsedRealtimeMs
+    val until = sourceValidUntilElapsedRealtimeMs
+    val budget = sourceMaxAgeMs
+    return when {
+        !usesMeasuredProximity(className) -> MeasuredProximityRejection.REFERENCE_CLASS
+        isExcludedObstacleYoloClass(rawYoloClassId) -> MeasuredProximityRejection.EXCLUDED_YOLO_CLASS
+        !source.metric || source == DepthSource.MONOCULAR_METRIC_DEPTH || depthAvailability != DepthAvailability.MEASURED ||
+            distance == null || !distance.isFinite() || distance <= 0f -> MeasuredProximityRejection.DISTANCE_UNAVAILABLE
+        distance.outsideDemoWarningRange() -> MeasuredProximityRejection.OUTSIDE_2_5M
+        validSampleCount <= 0 || !confidence.finalScore.let { it.isFinite() && it >= MEASURED_OBSTACLE_MIN_CONFIDENCE } ->
+            MeasuredProximityRejection.DEPTH_UNRELIABLE
+        className == UnknownObjectFeedbackPolicy.CLASS_NAME && !walkingObstacleCandidate ->
+            MeasuredProximityRejection.INDEPENDENT_MASK_DEPTH_UNAVAILABLE
+        observed == null || observed < 0L || until == null || until !in observed until Long.MAX_VALUE ||
+            budget == null || budget !in 1L until Long.MAX_VALUE -> MeasuredProximityRejection.CAPTURE_LEASE_MISSING
+        nowMs !in observed..until || nowMs - observed > minOf(budget, DEMO_MEASURED_WARNING_MAX_AGE_MS) ->
+            MeasuredProximityRejection.CAPTURE_EXPIRED
+        namedDisplayDepthContested || !hasSameCaptureDepth() -> MeasuredProximityRejection.DEPTH_CAPTURE_MISMATCH
+        else -> null
+    }
+}
+
+private fun TrackedObjectDepth.hasSameCaptureDepth(): Boolean =
+    source != DepthSource.MONOCULAR_METRIC_DEPTH && frameId > 0L && frameId / 1_000_000L == timestampMs &&
+        depthReprojected == false && depthObservedAtMs == timestampMs &&
+        DepthAgeBudget.admits(DepthUse.RISK_GUIDANCE, this, timestampMs)
+
+/** Supplement a measured capture without changing existing structured risk or extending its lease. */
+internal fun TrackedObjectDepth.proximityFeedbackOutput(nowMs: Long, preferStructured: Boolean = true): TrackedObjectDepth? {
+    if (!usesMeasuredProximity(className)) return this
+    if (measuredProximityRejection(nowMs) != null) return null
+    if (preferStructured && !isMeasuredProximityWarning() && userFacing.messageLevel >= MessageLevel.CAUTION &&
+        !userFacing.message.isNullOrBlank() && confidence.finalScore >= checkedRiskMinConfidence) return this
+    if (isMeasuredProximityWarning()) return this
+    return copy(
+        userFacing = UserFacingDepth(null, MessageLevel.WARNING, PROXIMITY_WARNING_MESSAGE),
+        timeToCollisionMs = null, approachSpeedMps = null, objectMotion = ObjectMotion.UNKNOWN,
+        motionEstimate = ObjectMotionEstimate(), trend = Trend.UNKNOWN,
+    )
+}

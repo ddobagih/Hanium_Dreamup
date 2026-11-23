@@ -149,7 +149,7 @@ class JointPairTransferWitness private constructor(
 }
 
 internal data class JointPairFixture(val id: String, val sha256: String, val image: ArgbImage)
-internal data class JointPairPrimarySample(val output: AndroidCalibrationDetectionResult, val inputDigest: String)
+internal data class JointPairPrimarySample(val output: AndroidCalibrationDetectionResult, val inputDigest: String?)
 
 /** SDK effects only. The transaction, actual sample checks and rollback are shared with unit tests. */
 internal interface JointPairPreparationPorts<T> {
@@ -218,9 +218,10 @@ internal object JointRuntimePairPreparation {
             check(raw != null && raw.size == JointRuntimeChoicePolicy.PRIMARY_RAW_VALUE_COUNT && raw.all(Float::isFinite)) {
                 "Primary pair raw output contract differs"
             }
-            check(JointRuntimeChoicePolicy.validHash(observed.inputDigest)) { "Primary input digest missing" }
+            val inputDigest = requireNotNull(observed.inputDigest) { "Primary input digest missing" }
+            check(JointRuntimeChoicePolicy.validHash(inputDigest)) { "Primary input digest invalid" }
             val evidence = JointPairSampleEvidence(VisionRole.PRIMARY.name, phase, fixture.id, fixture.sha256,
-                jointPairArgbDigest(fixture.image), observed.inputDigest, requireNotNull(runtime.modelInstanceId),
+                jointPairArgbDigest(fixture.image), inputDigest, requireNotNull(runtime.modelInstanceId),
                 requireNotNull(runtime.cohortId), listOf(raw.size), nowMs(), true, true, verifySample != null)
             verifySample?.invoke(JointPairSampleOutput.Primary(evidence, observed.output))
             admit()

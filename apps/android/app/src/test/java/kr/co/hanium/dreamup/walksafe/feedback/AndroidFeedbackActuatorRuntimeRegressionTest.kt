@@ -490,7 +490,10 @@ class AndroidFeedbackActuatorRuntimeRegressionTest {
         val neutral = guidanceAt(101.0, 2_000L)
         assertEquals(0, neutral.guideIndex)
         assertEquals("route_guidance", neutral.reason)
-        assertEquals("안내 지점 통과 여부를 확인 중입니다.", neutral.instruction)
+        assertEquals(
+            "다음 안내 지점에는 경로 기준 3시 방향 회전이 있습니다. 안내 지점 통과 여부를 확인 중입니다.",
+            neutral.instruction,
+        )
         assertTrue(neutral.cancelStaleNavigationSpeech)
         assertTrue(old.speechCueToken != neutral.speechCueToken)
         assertFalse(navigator.reserveInstruction(old))

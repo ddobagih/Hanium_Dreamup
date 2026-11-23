@@ -528,29 +528,6 @@ class MainActivityPhoneMountingStaticTest {
         assertTrue(MainActivityRefactorSource.function(source, "private fun createPrimaryCameraFallbackDetectorWorker(").contains("primaryDetectorInvocationWorker"))
         val invocation = MainActivityRefactorSource.member(File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/primary/PrimaryDetectorInvocationWorker.kt").readText(), "invoke")
         assertTrue(invocation.contains("detectorOwner.detectOriented(ownedFrame, request.timestampMs, request.quarterTurns)"))
-        val afterEvaluation = fallback.substringAfter("advisoryPolicy.evaluate(")
-        assertTrue(afterEvaluation.contains("authority.completionIsCurrent("))
-        assertTrue(afterEvaluation.contains("!authority.completionIsCurrent("))
-        assertTrue(afterEvaluation.contains("advisoryPolicy.reset()"))
-        assertInOrder(
-            afterEvaluation,
-            "advisoryPolicy.reset()",
-            "presentation.advisory(",
-        )
-        val advisorySource = File("src/main/java/kr/co/hanium/dreamup/walksafe/feedback/delivery/CameraNonMetricAdvisoryDeliveryController.kt").readText()
-        val fallbackEmitter = MainActivityRefactorSource.member(advisorySource, "dispatch")
-        val advisoryBinding = MainActivityRefactorSource.property(source, "cameraAdvisoryDelivery")
-        assertTrue(advisoryBinding.contains("CameraNonMetricAdvisoryDeliveryController("))
-        assertTrue(advisoryBinding.contains("policy = nonMetricAdvisoryPolicy"))
-        assertTrue(advisoryBinding.contains("elapsedRealtimeMs = SystemClock::elapsedRealtime"))
-        assertTrue(MainActivityRefactorSource.member(source, "createPrimaryCameraFallbackDetectorWorker").contains("cameraAdvisoryDelivery.dispatch(action, epoch, generation, deliveryOwner)"))
-        val fallbackStart = fallbackEmitter.substringBefore("delivered = {")
-        assertTrue(fallbackStart.contains("stillDeliverable("))
-        assertTrue(fallbackStart.contains("policy.isDeliveryCurrent(action)"))
-        val fallbackDone = fallbackEmitter.substringAfter("delivered = {")
-        assertTrue(fallbackDone.contains("val confirmed = complete(action, nowMs)"))
-        // The actual DONE owns completion; an expired start lease must not discard heard speech.
-        assertFalse(fallbackDone.contains("stillDeliverable("))
         val publication = MainActivityRefactorSource.member(File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/primary/PrimaryDetectionPublisher.kt").readText(), "publish")
         assertTrue(publication.contains("event.expectedEpoch != null && !authority.epochAllowsPublication(event.expectedEpoch)"))
         val publicationBinding = MainActivityRefactorSource.property(source, "primaryDetectionPublisher")
@@ -642,7 +619,6 @@ class MainActivityPhoneMountingStaticTest {
             "private fun currentRuntimeMetricOutputAllowsWork(",
             "private fun analyzeCameraFallbackFrame(",
             "internal fun publishDetectionSnapshot(",
-            "private fun isCameraFallbackAdvisoryOwnerCurrent(",
             "private fun currentFeedbackDeviceGateAllowsAlerts(",
         ).forEach { signature ->
             val output = when (signature) {
@@ -669,24 +645,6 @@ class MainActivityPhoneMountingStaticTest {
         assertTrue(feedbackCompletion.contains("isFeedbackActionStillDeliverable(action)"))
         assertTrue(feedbackCompletion.contains("synchronized(phoneMountingObservationLock)"))
         assertTrue(feedbackCompletion.contains("if (!admission.phoneMountingOutputsAllowed())"))
-        val advisorySource = File("src/main/java/kr/co/hanium/dreamup/walksafe/feedback/delivery/CameraNonMetricAdvisoryDeliveryController.kt").readText()
-        val fallbackConfirmation = MainActivityRefactorSource.member(advisorySource, "dispatch")
-        val advisoryBinding = MainActivityRefactorSource.property(source, "cameraAdvisoryDelivery")
-        assertTrue(advisoryBinding.contains("CameraNonMetricAdvisoryDeliveryController("))
-        assertTrue(advisoryBinding.contains("isCameraFallbackAdvisoryOwnerCurrent("))
-        assertTrue(advisoryBinding.contains("mountingLock = { phoneMountingObservationLock }"))
-        assertTrue(advisoryBinding.contains("override fun mountingAllowed() = phoneMountingOutputsAllowed"))
-        assertTrue(advisoryBinding.contains("elapsedRealtimeMs = SystemClock::elapsedRealtime"))
-        assertTrue(
-            fallbackConfirmation.contains(
-                "authority.ownerCurrent(epoch, fallbackGeneration, lifecycleGeneration, nowMs)",
-            ),
-        )
-        assertTrue(fallbackConfirmation.contains("complete(action, nowMs)"))
-        val fallbackCompletion = MainActivityRefactorSource.member(advisorySource, "complete")
-        assertTrue(MainActivityRefactorSource.member(source, "completeCameraFallbackAdvisory").contains("cameraAdvisoryDelivery.complete(action, nowMs, ownerCurrent)"))
-        assertTrue(fallbackCompletion.contains("synchronized(mountingLock())"))
-        assertTrue(fallbackCompletion.contains("!ownerCurrent() || !authority.mountingAllowed()"))
         val navigationCurrent = navigationSpeech.substringAfter("fun outputCurrent(): Boolean =")
             .substringBefore("fun failOnce()")
         assertTrue(navigationCurrent.contains("isFeedbackLifecycleCurrent(generation)"))

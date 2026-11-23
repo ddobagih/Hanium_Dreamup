@@ -8,6 +8,8 @@ data class DetectionCandidate(
     val bboxNorm: RectNorm,
     val polygonNorm: List<Point2> = emptyList(),
     val maskAreaNorm: Float? = null,
+    /** Original YOLO output class ID; absent for class-agnostic observations. */
+    val rawYoloClassId: Int? = null,
 )
 
 /**
@@ -43,6 +45,7 @@ class MaskPolygonExtractor(
 
         return ObjectGeometry(
             className = candidate.className,
+            rawYoloClassId = candidate.rawYoloClassId,
             detectionConfidence = candidate.detectionConfidence.coerceIn(0f, 1f),
             bboxNorm = bbox,
             polygonNorm = polygon,

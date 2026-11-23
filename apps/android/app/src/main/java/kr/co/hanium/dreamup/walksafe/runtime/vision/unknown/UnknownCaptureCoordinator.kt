@@ -22,6 +22,12 @@ import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
 import kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackBatch
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
+import kr.co.hanium.dreamup.walksafe.feedback.checkedObstacleFeedbackAllowed
+import kr.co.hanium.dreamup.walksafe.feedback.PROXIMITY_WARNING_MESSAGE
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageDiagnostics
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.note
 import kr.co.hanium.dreamup.walksafe.depth.unknown.FrozenUnknownDepthCapture
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownDepthFrameResult
 import kr.co.hanium.dreamup.walksafe.depth.unknown.sameCapture
@@ -39,6 +45,9 @@ internal class UnknownCaptureCoordinator(
     private val clock: UnknownCaptureClock,
     private val observer: UnknownCaptureObserver,
     private val services: UnknownRuntimeServiceOwner,
+    private val diagnostics: RecognitionStageDiagnostics = RecognitionStageDiagnostics.NONE,
+    private val warningLog: ((String) -> Unit)? = null,
+    private val exactCaptureProximity: Boolean = false,
     private val detectionInFlight: () -> Boolean,
 ) {
     private val unknownFrameCopyInFlight = AtomicBoolean(false)
@@ -62,6 +71,30 @@ internal class UnknownCaptureCoordinator(
     private val activeCameraFrameQualityProfile get() = scopeReader.cameraProfile()
     val status: String get() = unknownRuntimeStatus
     val frameCopyInFlight: Boolean get() = unknownFrameCopyInFlight.get()
+    private val callbackMaxAgeMs
+        get() = if (exactCaptureProximity) MAX_HISTORICAL_SAM_AGE_MS else MAX_DEPTH_DETECTION_SOURCE_AGE_MS
+
+    private fun note(reason: RecognitionStageReason, generation: Int? = null) {
+        if (diagnostics !== RecognitionStageDiagnostics.NONE)
+            diagnostics.note((generation ?: scopeReader.runtime().detectorGeneration).toLong(), reason)
+    }
+
+    /** Count only: this is neither current-frame geometry nor measured warning authority. */
+    data class HistoricalSamDisplay(val capturedAtElapsedRealtimeMs: Long, val maskCount: Int)
+
+    private data class HistoricalSamObservation(val modelGeneration: Long, val geometryVersion: Long,
+        val display: HistoricalSamDisplay)
+
+    fun historicalSamDisplay(): HistoricalSamDisplay? {
+        val context = unknownProcessingContext ?: return null
+        val observation = context.historicalSam ?: return null
+        val scope = scopeReader.runtime()
+        return observation.display.takeIf {
+            clock.elapsedRealtimeMs() - it.capturedAtElapsedRealtimeMs in 0L..MAX_HISTORICAL_SAM_AGE_MS &&
+                scope.epoch == context.walkEpoch && scope.geometryVersion == observation.geometryVersion &&
+                scope.modelGeneration == observation.modelGeneration && isUnknownCaptureOwnerCurrent(context)
+        }
+    }
 
     fun feedbackTrackIsCurrent(trackId: String): Boolean =
         if (trackId.startsWith("unknown:")) unknownProcessingContext?.let { context ->
@@ -90,11 +123,19 @@ internal class UnknownCaptureCoordinator(
         stepLengthM: Float,
         clock: UnknownCaptureClock,
         minimumIntervalMs: Long?,
+        exactCaptureProximity: Boolean,
     ) {
         val pipeline = UnknownObjectDepthPipeline(
             maximumSourceAgeMs = MAX_DEPTH_DETECTION_SOURCE_AGE_MS,
             elapsedRealtimeMs = clock::elapsedRealtimeMs,
+            exactCaptureProximity = exactCaptureProximity,
         ).also { it.setUserStepLength(stepLengthM) }
+        // Late results cannot alter the checked tracker history or checked region retention.
+        val lateWarningPipeline = if (exactCaptureProximity) UnknownObjectDepthPipeline(
+            elapsedRealtimeMs = clock::elapsedRealtimeMs,
+            maximumSourceAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS,
+            exactCaptureProximity = true,
+        ) else null
         val materialPointTrackingConfig = VisualTrackingConfig()
         val materialPointTracker = UnknownMaterialPointTracker(materialPointTrackingConfig)
         val frameQueue = UnknownLumaFrameQueue<UnknownQueuedLumaFrame>(materialPointTrackingConfig.maxHistoryFrames)
@@ -104,6 +145,7 @@ internal class UnknownCaptureCoordinator(
         }
         @Volatile var activeAttempt: UnknownCaptureAttempt? = null
         var tactileJoin: UnknownTactileJoin? = null
+        @Volatile var historicalSam: HistoricalSamObservation? = null
     }
 
     private data class UnknownTactileJoin(
@@ -142,22 +184,29 @@ internal class UnknownCaptureCoordinator(
         val submission: UnknownFrameSubmission?,
     )
 
+    private data class SupplementalObservation(val batch: UnknownObjectFeedbackBatch, val sourceIsCurrent: () -> Boolean)
+
     private data class UnknownFeedbackObservation(
         val context: UnknownProcessingContext,
         val batches: List<UnknownObjectFeedbackBatch>,
+        val supplemental: SupplementalObservation? = null,
     )
 
     fun unknownFrameCaptureIsDue(nowMs: Long): Boolean {
-        if (detectionInFlight() || unknownFrameCopyInFlight.get()) return false
-        val service = unknownRuntimeService ?: return false
+        if (detectionInFlight()) { note(RecognitionStageReason.SAM_PRIMARY_BUSY); return false }
+        if (unknownFrameCopyInFlight.get()) { note(RecognitionStageReason.SAM_COPY_BUSY); return false }
+        val service = unknownRuntimeService ?: run { note(RecognitionStageReason.SAM_NO_SERVICE); return false }
         val state = service.stats()
-        if (state.stopping || state.inflight || state.pending || state.copying) return false
+        if (state.stopping || state.inflight || state.pending || state.copying) {
+            note(if (state.stopping) RecognitionStageReason.SAM_STOPPING else RecognitionStageReason.SAM_SERVICE_BUSY)
+            return false
+        }
         val context = unknownProcessingContext?.takeIf { it.service === service } ?: return true
         // Backstop for an owner that terminated without a result callback. Do not invent a latency
         // sample; normal discards carry their actual completion time through onDiscard below.
         synchronized(frameStateLock) {
             context.activeAttempt?.takeIf {
-                nowMs - it.ticket.startedAtElapsedRealtimeMs > MAX_DEPTH_DETECTION_SOURCE_AGE_MS
+                nowMs - it.ticket.startedAtElapsedRealtimeMs > callbackMaxAgeMs
             }?.let { cancelAttempt(context, it) }
         }
         return context.pacing.isDue(nowMs)
@@ -188,7 +237,7 @@ internal class UnknownCaptureCoordinator(
                 invalidateUnknownObjectObservations()
                 UnknownProcessingContext(unknownContextSequence.incrementAndGet(), bound.service, generation,
                     epoch, arGeneration, token.geometryId, input.imageQuarterTurns, scopeReader.runtime().stepLengthM,
-                    clock, services.minimumAuxiliaryIntervalMs(bound.service))
+                    clock, services.minimumAuxiliaryIntervalMs(bound.service), exactCaptureProximity)
                     .also { unknownProcessingContext = it; latestUnknownFeedback = null }
             }
         }
@@ -274,7 +323,7 @@ internal class UnknownCaptureCoordinator(
         context.activeAttempt?.let { old ->
             val state = service.stats()
             if (!state.inflight && !state.pending && !state.copying &&
-                clock.elapsedRealtimeMs() - old.ticket.startedAtElapsedRealtimeMs > MAX_DEPTH_DETECTION_SOURCE_AGE_MS
+                clock.elapsedRealtimeMs() - old.ticket.startedAtElapsedRealtimeMs > callbackMaxAgeMs
             ) {
                 cancelAttempt(context, old)
             }
@@ -401,14 +450,34 @@ internal class UnknownCaptureCoordinator(
         val callbackStartedNs = clock.cpuNanos()
         val attachment = result.attachment as? UnknownFrameAttachment ?: return
         val context = attachment.context
-        if (!attachment.attempt.claimResult()) return
+        if (!attachment.attempt.claimResult()) {
+            note(RecognitionStageReason.SAM_COMPLETION_DUPLICATE, context.detectorGeneration)
+            return
+        }
         val started = clock.elapsedRealtimeMs()
+        val token = result.token
+        val capturedAtMs = token.capturedElapsedNs / 1_000_000L
+        val strict = started - capturedAtMs in 0L..MAX_DEPTH_DETECTION_SOURCE_AGE_MS
+        var processed: UnknownDepthFrameResult? = null
+        var warned = false
         try {
-            if (!isUnknownCaptureContextCurrent(context, attachment.processingLease)) return
-            attachment.tactileJoin?.let { join ->
+            if (token.source != FastSamFrameToken.Source.LIVE_CAMERA || !sameCapture(attachment.capture.token, token) ||
+                !attachment.attempt.matches(token) || result.masks.any { it.imageWidth() != token.width || it.imageHeight() != token.height } ||
+                context.activeAttempt !== attachment.attempt || !isHistoricalResultOwnerCurrent(context, attachment) ||
+                (exactCaptureProximity && !token.isFreshAt(clock.elapsedRealtimeNanos(), callbackMaxAgeMs))
+            ) {
+                note(RecognitionStageReason.SAM_COMPLETION_RETIRED, context.detectorGeneration)
+                return
+            }
+            note(RecognitionStageReason.SAM_COMPLETED, context.detectorGeneration)
+            if (exactCaptureProximity) context.historicalSam = HistoricalSamObservation(
+                attachment.modelGeneration, attachment.geometryVersion, HistoricalSamDisplay(capturedAtMs, result.masks.size))
+            if ((!strict && !exactCaptureProximity) || !completionOwnerIsCurrent(context, attachment,
+                    if (strict) MAX_DEPTH_DETECTION_SOURCE_AGE_MS else DEMO_MEASURED_WARNING_MAX_AGE_MS)) return
+            if (strict) attachment.tactileJoin?.let { join ->
                 if (join.capture.recordMasks(result.token, result.masks)) scheduleUnknownTactileJoin(join)
             }
-            val processed = processUnknownMaterialPointCapture(
+            val strictDepth = if (!strict) null else processUnknownMaterialPointCapture(
                 context.pipeline, context.materialPointTracker,
                 attachment.capture, result.token, result.masks, started,
                 callbackStartedNs, context.materialPointTrackingConfig.maxExecutionNs,
@@ -416,14 +485,24 @@ internal class UnknownCaptureCoordinator(
                 contextIsCurrent = { isUnknownCaptureContextCurrent(context, attachment.processingLease) },
                 elapsedRealtimeMs = clock::elapsedRealtimeMs,
             )
+            val depth = if (strictDepth == null || (exactCaptureProximity &&
+                    strictDepth.rejectionReason != null &&
+                    clock.elapsedRealtimeMs() - capturedAtMs > MAX_DEPTH_DETECTION_SOURCE_AGE_MS &&
+                    completionOwnerIsCurrent(context, attachment, DEMO_MEASURED_WARNING_MAX_AGE_MS)))
+                requireNotNull(context.lateWarningPipeline).process(attachment.capture, token, result.masks, clock.elapsedRealtimeMs())
+            else strictDepth
+            processed = depth
             val completed = clock.elapsedRealtimeMs()
-            if (!isUnknownCaptureContextCurrent(context, attachment.processingLease)) return
+            val strictOutput = strict && completed - capturedAtMs in 0L..MAX_DEPTH_DETECTION_SOURCE_AGE_MS &&
+                completionOwnerIsCurrent(context, attachment, MAX_DEPTH_DETECTION_SOURCE_AGE_MS)
+            if (!strictOutput && (!exactCaptureProximity || !completionOwnerIsCurrent(context, attachment,
+                    DEMO_MEASURED_WARNING_MAX_AGE_MS))) return
             if (!isUnknownContextCurrent(context)) {
                 unknownRuntimeStatus = "추가 영역 ${result.masks.size}개 · Depth 일시 공백 · 거리 안내 대기"
                 return
             }
-            val batch = context.feedback.admit(
-                outputs = (processed.objects + processed.proximityObjects).map { output ->
+            val batch = if (!strictOutput) null else context.feedback.admit(
+                outputs = (depth.objects + depth.proximityObjects).map { output ->
                     output.copy(trackId = "unknown:${context.identity}:${output.trackId}")
                 },
                 sourceFrameId = result.token.frameId,
@@ -434,27 +513,59 @@ internal class UnknownCaptureCoordinator(
                 currentEpoch = scopeReader.runtime().epoch,
                 nowElapsedRealtimeMs = completed,
             )
+            val trustedTracks = if (!exactCaptureProximity) emptySet() else batch?.outputs.orEmpty()
+                .mapNotNullTo(hashSetOf()) { output ->
+                    output.trackId.takeIf { output.userFacing.messageLevel >= MessageLevel.CAUTION &&
+                        output.confidence.finalScore >= .55f && output.checkedObstacleFeedbackAllowed(completed) }
+                }
+            val supplemental = if (!exactCaptureProximity || depth.rejectionReason != null) null else {
+                val prefix = "unknown:${context.identity}:"
+                val candidates = depth.independentWarningObjectsByMaskIndex.mapNotNull { (index, output) ->
+                    val observation = depth.observations.getOrNull(index)?.takeIf { it.sourceDetectionIndex == index }
+                    if (prefix + output.trackId in trustedTracks ||
+                        observation?.trackId?.let { prefix + it in trustedTracks } == true ||
+                        observation?.proximityRegionId?.let { prefix + it in trustedTracks } == true
+                    ) null else output.copy(trackId = "${prefix}exact:${output.trackId}")
+                }
+                UnknownObjectFeedbackBatch.exactProximity(token.frameId, attachment.capture.frameTimestampMs,
+                    token.capturedElapsedNs, completed, context.walkEpoch, candidates)
+            }
+            val supplementalObservation = supplemental?.let { candidate ->
+                val lease = attachment.processingLease
+                val generation = attachment.feedbackGeneration
+                val geometry = attachment.geometryVersion
+                val model = attachment.modelGeneration
+                SupplementalObservation(candidate) {
+                    completionOwnerIsCurrent(context, lease, generation, geometry, model,
+                        DEMO_MEASURED_WARNING_MAX_AGE_MS)
+                }
+            }
+            warned = supplemental != null || trustedTracks.isNotEmpty()
             synchronized(frameStateLock) {
                 if (!isUnknownContextCurrent(context)) return
-                val batches = UnknownObjectFeedbackPolicy.mergeRetainedRegions(
-                    previous = latestUnknownFeedback?.takeIf { it.context === context }?.batches.orEmpty(),
-                    fresh = batch,
-                    retainedTrackIds = processed.retainedProximityRegionIds.mapTo(hashSetOf()) {
-                        "unknown:${context.identity}:$it"
-                    },
-                    currentEpoch = context.walkEpoch,
-                    nowMs = completed,
-                )
-                // Each retained region keeps its original capture and deadline alongside new depth.
-                latestUnknownFeedback = batches.takeIf { it.isNotEmpty() }?.let { UnknownFeedbackObservation(context, it) }
-                val measured = (processed.objects + processed.proximityObjects).count { it.source.metric && it.riskDistanceM != null }
-                unknownRuntimeStatus = "추가 영역 ${result.masks.size}개 · 유효 거리 ${measured}개 · " +
-                    "${completed - result.token.capturedElapsedNs / 1_000_000L}ms · ${result.runtime.actualBackend}"
+                val prior = latestUnknownFeedback?.takeIf { it.context === context }?.batches.orEmpty()
+                val batches = if (!strictOutput) prior.filter { it.isFreshAt(completed) } else
+                    UnknownObjectFeedbackPolicy.mergeRetainedRegions(
+                        previous = prior, fresh = batch,
+                        retainedTrackIds = depth.retainedProximityRegionIds.mapTo(hashSetOf()) {
+                            "unknown:${context.identity}:$it"
+                        },
+                        currentEpoch = context.walkEpoch, nowMs = completed,
+                    )
+                latestUnknownFeedback = if (batches.isEmpty() && supplemental == null) null
+                    else UnknownFeedbackObservation(context, batches, supplementalObservation)
+                if (strictOutput) {
+                    val measured = (depth.objects + depth.proximityObjects).count { it.source.metric && it.riskDistanceM != null }
+                    unknownRuntimeStatus = "추가 영역 ${result.masks.size}개 · 유효 거리 ${measured}개 · " +
+                        "${completed - capturedAtMs}ms · ${result.runtime.actualBackend}"
+                }
             }
             if (batch != null && batch.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION }) {
                 scheduleCompletedRisk(batch, context, attachment.processingLease, attachment.feedbackGeneration,
                     attachment.geometryVersion, attachment.modelGeneration)
             }
+            if (supplemental != null) scheduleCompletedRisk(supplemental, context, attachment.processingLease,
+                attachment.feedbackGeneration, attachment.geometryVersion, attachment.modelGeneration)
         } finally {
             val completed = attachment.attempt.complete(
                 clock.elapsedRealtimeMs(),
@@ -464,7 +575,7 @@ internal class UnknownCaptureCoordinator(
                     clock.elapsedRealtimeMs() - it.observedAtElapsedRealtimeMs in 0L..1_000L
                 },
             )
-            if (completed && isUnknownCaptureContextCurrent(context, attachment.processingLease)) {
+            if (completed && isUnknownCaptureContextCurrent(context, attachment.processingLease, callbackMaxAgeMs)) {
                 val now = clock.elapsedRealtimeMs()
                 val age = now - result.token.capturedElapsedNs / 1_000_000L
                 val normal = latestInferenceThermalThrottled == false &&
@@ -474,6 +585,14 @@ internal class UnknownCaptureCoordinator(
                 ))
             }
             clearAttempt(context, attachment.attempt)
+            if (completed && exactCaptureProximity) {
+                val depth = processed
+                warningLog?.let { log -> runCatching {
+                    log("model=SAM frame=${token.frameId} masks=${result.masks.size} " +
+                        "measured=${depth?.independentWarningObjectsByMaskIndex?.size ?: 0} " +
+                        "reason=${depth?.rejectionReason ?: if (warned) "WARNING_CANDIDATE" else "NO_MEASURED_WARNING"}")
+                } }
+            }
         }
     }
 
@@ -499,6 +618,7 @@ internal class UnknownCaptureCoordinator(
 
             active
         }
+        note(RecognitionStageReason.SAM_DISCARDED, context.detectorGeneration)
         if (reason.startsWith("stale") && isUnknownContextCurrent(context)) {
             unknownRuntimeStatus = "추가 물체 입력 지연 · 다음 촬영 프레임으로 재시도"
             observer.observeLoad(now,
@@ -518,23 +638,46 @@ internal class UnknownCaptureCoordinator(
         clearAttempt(context, attempt)
     }
 
-    private fun isUnknownContextCurrent(context: UnknownProcessingContext): Boolean =
+    private fun isUnknownCaptureOwnerCurrent(context: UnknownProcessingContext): Boolean =
         unknownProcessingContext === context && unknownRuntimeService === context.service && context.frameQueue.isAccepting &&
             isActivityForeground && !detectorClosing &&
             isCurrentFrameGeneration(context.detectorGeneration, context.walkEpoch) &&
-            arSessionGeneration == context.arSessionGeneration &&
-            currentRuntimeMetricOutputAllowsWork(context.arSessionGeneration)
+            arSessionGeneration == context.arSessionGeneration
+
+    private fun isUnknownContextCurrent(context: UnknownProcessingContext): Boolean =
+        isUnknownCaptureOwnerCurrent(context) && currentRuntimeMetricOutputAllowsWork(context.arSessionGeneration)
+
+    private fun isHistoricalResultOwnerCurrent(context: UnknownProcessingContext, attachment: UnknownFrameAttachment): Boolean {
+        val scope = scopeReader.runtime()
+        return scope.epoch == context.walkEpoch && scope.geometryVersion == attachment.geometryVersion &&
+            scope.modelGeneration == attachment.modelGeneration && isUnknownCaptureOwnerCurrent(context)
+    }
+
+    private fun completionOwnerIsCurrent(context: UnknownProcessingContext, attachment: UnknownFrameAttachment, maxAgeMs: Long) =
+        context.activeAttempt === attachment.attempt && completionOwnerIsCurrent(context, attachment.processingLease,
+            attachment.feedbackGeneration, attachment.geometryVersion, attachment.modelGeneration, maxAgeMs)
+
+    private fun completionOwnerIsCurrent(context: UnknownProcessingContext, lease: UnknownCaptureProcessingLease,
+        feedbackGeneration: Int, geometry: Long, model: Long, maxAgeMs: Long): Boolean {
+        val scope = scopeReader.runtime()
+        return scope.epoch == context.walkEpoch && scope.feedbackLifecycleGeneration == feedbackGeneration &&
+            scope.geometryVersion == geometry && scope.modelGeneration == model &&
+            isUnknownCaptureContextCurrent(context, lease, maxAgeMs)
+    }
 
     private fun scheduleCompletedRisk(batch: UnknownObjectFeedbackBatch, context: UnknownProcessingContext,
         lease: UnknownCaptureProcessingLease, generation: Int, geometry: Long, model: Long) {
+        val supplemental = batch.outputs.firstOrNull()?.userFacing?.message == PROXIMITY_WARNING_MESSAGE
+        val maxAgeMs = if (supplemental) DEMO_MEASURED_WARNING_MAX_AGE_MS else MAX_DEPTH_DETECTION_SOURCE_AGE_MS
         // Keep only the source lease and measured outputs across dispatch, never the captured planes.
         fun current(): Boolean {
             val scope = scopeReader.runtime()
             return scope.feedbackLifecycleGeneration == generation && scope.epoch == batch.sourceEpoch &&
                 scope.geometryVersion == geometry && scope.modelGeneration == model &&
-                batch.isFreshAt(clock.elapsedRealtimeMs()) && isUnknownCaptureContextCurrent(context, lease) &&
+                batch.isFreshAt(clock.elapsedRealtimeMs()) && isUnknownCaptureContextCurrent(context, lease, maxAgeMs) &&
                 isUnknownContextCurrent(context) && latestUnknownFeedback?.let { observation ->
-                    observation.context === context && observation.batches.any { current ->
+                    observation.context === context && if (supplemental) observation.supplemental?.batch === batch
+                    else observation.batches.any { current ->
                         current.sharesCaptureWith(batch) && current.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION }
                     }
                 } == true
@@ -575,24 +718,32 @@ internal class UnknownCaptureCoordinator(
     private fun isUnknownCaptureContextCurrent(
         context: UnknownProcessingContext,
         capture: UnknownCaptureProcessingLease,
+        maxAgeMs: Long = MAX_DEPTH_DETECTION_SOURCE_AGE_MS,
     ): Boolean = unknownProcessingContext === context && unknownRuntimeService === context.service && context.frameQueue.isAccepting &&
         isActivityForeground && !detectorClosing &&
         isCurrentFrameGeneration(context.detectorGeneration, context.walkEpoch) &&
         context.arSessionGeneration == capture.arLease.generation &&
-        currentUnknownCaptureProcessingAllowsWork(capture)
+        currentUnknownCaptureProcessingAllowsWork(capture, maxAgeMs)
 
     fun freshUnknownFeedbackBatches(nowMs: Long): List<UnknownObjectFeedbackBatch> {
         val observation = latestUnknownFeedback ?: return emptyList()
         if (!isUnknownContextCurrent(observation.context)) return emptyList()
         val epoch = scopeReader.runtime().epoch
-        return observation.batches.filter { it.sourceEpoch == epoch && it.isFreshAt(nowMs) }
+        val strict = observation.batches.filter { it.sourceEpoch == epoch && it.isFreshAt(nowMs) }
+        val supplemental = observation.supplemental?.takeIf {
+            it.batch.sourceEpoch == epoch && it.batch.isFreshAt(nowMs) && it.sourceIsCurrent()
+        }?.batch
+        return if (supplemental == null) strict else strict + supplemental
     }
 
     fun currentUnknownCaptureProcessingAllowsWork(capture: UnknownCaptureProcessingLease): Boolean =
+        currentUnknownCaptureProcessingAllowsWork(capture, MAX_DEPTH_DETECTION_SOURCE_AGE_MS)
+
+    private fun currentUnknownCaptureProcessingAllowsWork(capture: UnknownCaptureProcessingLease, maxAgeMs: Long): Boolean =
     scopeReader.withDepthAuthority(capture) { authority ->
         val nowMs = clock.elapsedRealtimeMs()
         capture.frameId > 0L && capture.frameId <= authority.latestFrameTimestampNs &&
-            nowMs - capture.capturedAtElapsedRealtimeMs in 0L..MAX_DEPTH_DETECTION_SOURCE_AGE_MS &&
+            nowMs - capture.capturedAtElapsedRealtimeMs in 0L..maxAgeMs &&
             (capture.gapDeadlineElapsedRealtimeMs == null || nowMs <= capture.gapDeadlineElapsedRealtimeMs) &&
             authority.visualFrameTracking && authority.visualOutputAllowsWork()
     }
@@ -704,5 +855,8 @@ internal class UnknownCaptureCoordinator(
         resetSchedulingFailure?.let { throw it }
     }
 
-    private companion object { const val MAX_DEPTH_DETECTION_SOURCE_AGE_MS = 800L }
+    companion object {
+        private const val MAX_DEPTH_DETECTION_SOURCE_AGE_MS = 800L
+        internal const val MAX_HISTORICAL_SAM_AGE_MS = 2_500L
+    }
 }

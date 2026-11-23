@@ -8,10 +8,6 @@ import org.junit.Test
 class CameraXFallbackCompositionStaticTest {
     private val source = File("src/main/java/kr/co/hanium/dreamup/walksafe/MainActivity.kt").readText()
     private val cameraSource = MainActivityRefactorSource.camera
-    private val outputSource = MainActivityRefactorSource.speech
-    private val advisoryPolicy = File(
-        "src/main/java/kr/co/hanium/dreamup/walksafe/feedback/AndroidNonMetricObstacleAdvisoryPolicy.kt",
-    ).readText()
     private val debugOverride = File(
         "src/debug/java/kr/co/hanium/dreamup/walksafe/CameraFallbackTestOverride.kt",
     ).readText()
@@ -75,62 +71,12 @@ class CameraXFallbackCompositionStaticTest {
         val worker = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/primary/PrimaryCameraFallbackDetectorWorker.kt").readText()
         val analyzer = MainActivityRefactorSource.member(worker, "analyze")
         assertTrue(MainActivityRefactorSource.member(source, "analyzeCameraFallbackFrame").contains("primaryCameraFallbackDetectorWorker.analyze("))
-        val deliverySource = File("src/main/java/kr/co/hanium/dreamup/walksafe/feedback/delivery/CameraNonMetricAdvisoryDeliveryController.kt").readText()
-        val emitter = MainActivityRefactorSource.member(deliverySource, "dispatch")
-        val deliveryGuard = MainActivityRefactorSource.member(deliverySource, "stillDeliverable")
-        val deliveryBinding = MainActivityRefactorSource.property(source, "cameraAdvisoryDelivery")
-        val finalGuard = MainActivityRefactorSource.member(source, "isCameraFallbackAdvisoryOwnerCurrent")
-        assertTrue(deliveryBinding.contains("CameraNonMetricAdvisoryDeliveryController("))
-        assertTrue(deliveryBinding.contains("policy = nonMetricAdvisoryPolicy"))
-        assertTrue(deliveryBinding.contains("mountingLock = { phoneMountingObservationLock }"))
-        assertTrue(deliveryBinding.contains("isCameraFallbackAdvisoryOwnerCurrent("))
-        assertTrue(MainActivityRefactorSource.member(source, "createPrimaryCameraFallbackDetectorWorker").contains(
-            "cameraAdvisoryDelivery.dispatch(action, epoch, generation, deliveryOwner)"))
         assertFalse(analyzer.contains("publishDetectionSnapshot"))
         assertFalse(analyzer.contains("prepareTactileFrameDispatch"))
         assertFalse(analyzer.contains("publishCurrentFrameReportState"))
-        assertTrue(emitter.contains("val accepted = speech.speak("))
-        assertFalse(emitter.contains("speakInteraction(action.message)"))
-        assertTrue(
-            emitter.indexOf("stillDeliverable") <
-                emitter.indexOf("val accepted = speech.speak("),
-        )
-        assertFalse(emitter.contains("vibrateAdvisory"))
-        assertFalse(emitter.contains("vibrationPatternMs"))
-        assertTrue(emitter.contains("if (!policy.claimDelivery(action)) return"))
-        assertTrue(emitter.contains("policy.rejectDelivery(action)"))
-        assertTrue(emitter.contains("policy.isDeliveryCurrent(action)"))
-        assertTrue(
-            emitter.indexOf("if (!policy.claimDelivery(action)) return") <
-                emitter.indexOf("val accepted = speech.speak("),
-        )
-        val completion = MainActivityRefactorSource.member(source, "recordCameraFallbackAdvisoryDelivery")
-        val commit = MainActivityRefactorSource.member(deliverySource, "complete")
-        assertTrue(MainActivityRefactorSource.member(source, "completeCameraFallbackAdvisory").contains("cameraAdvisoryDelivery.complete(action, nowMs, ownerCurrent)"))
-        assertTrue(emitter.contains("val confirmed = complete(action, nowMs)"))
-        assertTrue(emitter.contains("if (confirmed) recordDelivered(action, nowMs)"))
-        assertTrue(deliveryBinding.contains("recordDelivered = ::recordCameraFallbackAdvisoryDelivery"))
-        assertTrue(commit.contains("policy.confirmDelivery(action, nowMs)"))
-        assertTrue(commit.contains("if (!ownerCurrent() || !authority.mountingAllowed())"))
-        assertTrue(emitter.indexOf("val confirmed = complete(action, nowMs)") < emitter.indexOf("if (confirmed) recordDelivered(action, nowMs)"))
-        assertTrue(completion.contains("\"camera_non_metric_advisory_emitted\""))
-        assertFalse(advisoryPolicy.contains("vibrationPatternMs"))
-        assertFalse(advisoryPolicy.contains("ADVISORY_VIBRATION_PATTERN_MS"))
-        assertTrue(advisoryPolicy.contains("pendingQueueCapacity: Int = 3"))
-        assertTrue(deliveryGuard.contains("nowMs <= action.validUntilMs"))
-        assertTrue(deliveryGuard.contains("authority.newOutputAllowed(nowMs)"))
-        assertTrue(deliveryBinding.contains("!isGuidanceVoiceInputActive() && currentRawCameraFrameAllowsNewOutput(nowMs)"))
-        assertTrue(finalGuard.contains("isCameraFallbackLeaseCurrent("))
-        assertTrue(finalGuard.contains("expectedWalkEpoch"))
-        assertTrue(finalGuard.contains("requireRunning = true"))
-        assertTrue(finalGuard.contains("lifecycleGeneration == feedbackLifecycleGeneration"))
-        assertTrue(finalGuard.contains("AndroidLocalTactileTier.CAMERA_IMU_NON_METRIC"))
         val lifecycle = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/camera/lifecycle/RuntimeCameraLifecycleCoordinator.kt").readText()
         MainActivityRefactorSource.composition(source, "runtimeCameraLifecycle")
         assertTrue(lifecycle.contains("presentation.reportStatus(\"reportCandidate=blocked:camera_non_metric_tier\")"))
-        assertTrue(lifecycle.contains("카메라 보조 경고 · 거리 제한 모드"))
-        assertTrue(lifecycle.contains("현재 사용 가능한 위치·경로·걸음 수·음성·진동 기능은 계속"))
-        assertFalse(lifecycle.contains("카메라 보조 경고 · TMAP 경로 유지"))
     }
 
     @Test
@@ -139,7 +85,6 @@ class CameraXFallbackCompositionStaticTest {
         assertTrue(source.contains("onEvent = ::handleCameraFallbackSourceEvent"))
         assertTrue(MainActivityRefactorSource.member(cameraSource, "bind").contains("onEvent(CameraFallbackEvent.Bound(lease, reason, available))"))
         val frameAnalyzed = MainActivityRefactorSource.member(source, "recordCameraFallbackFrameAnalyzedOnce")
-        val advisory = MainActivityRefactorSource.member(source, "recordCameraFallbackAdvisoryDelivery")
 
         assertTrue(sessionStart.contains("\"camera_non_metric_session_started\""))
         assertTrue(sessionStart.contains("\"loaded_model\" to (admission.loadedModel() ?: \"none\")"))
@@ -163,7 +108,6 @@ class CameraXFallbackCompositionStaticTest {
         val workerSource = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/primary/PrimaryCameraFallbackDetectorWorker.kt").readText()
         val worker = MainActivityRefactorSource.member(workerSource, "analyze")
         val workerBinding = MainActivityRefactorSource.member(source, "createPrimaryCameraFallbackDetectorWorker")
-        assertTrue(sample.contains("fieldSessionLog.appendCameraNonMetricSample("))
         assertTrue(worker.contains("val now = elapsedRealtimeMs()"))
         assertTrue(workerBinding.contains("SystemClock::elapsedRealtime"))
         assertTrue(worker.contains("val gate = authority.advisoryGate(elapsedRealtimeMs())"))
@@ -178,14 +122,6 @@ class CameraXFallbackCompositionStaticTest {
             "cameraPermissionGranted = advisoryGate.cameraPermissionGranted", "cameraFallbackRunning = advisoryGate.cameraFallbackRunning",
             "detectorAvailable = advisoryGate.detectorAvailable", "imuFresh = advisoryGate.imuFresh",
             "tmapRouteActive = advisoryGate.tmapRouteActive").forEach { assertTrue(it, sample.contains(it)) }
-        assertTrue(advisory.contains("\"camera_non_metric_advisory_emitted\""))
-        assertTrue(advisory.contains("\"direction\" to action.direction.name"))
-        assertTrue(advisory.contains("\"loaded_model\" to (primaryDetectorLifecycleController.metadata().loadedModelKey ?: \"none\")"))
-        assertTrue(advisory.contains("\"model_fallback_used\" to primaryDetectorLifecycleController.metadata().fallbackUsed"))
-        assertTrue(advisory.contains("\"metric\" to false"))
-        assertTrue(advisory.contains("\"tmap_authoritative\" to true"))
-        assertTrue(advisory.contains("\"tmap_route_active\" to currentCameraFallbackAdvisoryGate(nowMs).tmapRouteActive"))
-        assertTrue(advisory.contains("\"reports_allowed\" to false"))
     }
 
     @Test
@@ -329,58 +265,5 @@ class CameraXFallbackCompositionStaticTest {
         assertFalse(detectorFailure.contains("TMAP 전용"))
         assertTrue(failureBindings.contains("override fun stopCameraFallback() = stopCameraFallbackSession(updateUi = false)"))
         assertTrue(failureBindings.contains("enterWalkSessionSafetyStopAndCancelOutputs("))
-    }
-
-    @Test
-    fun appTtsAdvisoryPreservesDeadlinesAndNeverPreemptsRiskOrNavigation() {
-        val deliverySource = File("src/main/java/kr/co/hanium/dreamup/walksafe/feedback/delivery/CameraNonMetricAdvisoryDeliveryController.kt").readText()
-        val producer = ReportStaticSourceInspector.maskNonCode(MainActivityRefactorSource.member(deliverySource, "dispatch"))
-        val deliveryBinding = ReportStaticSourceInspector.maskNonCode(MainActivityRefactorSource.property(source, "cameraAdvisoryDelivery"))
-        assertTrue(deliveryBinding.contains("CameraNonMetricAdvisoryDeliveryController("))
-        assertTrue(deliveryBinding.contains("speech = CameraAdvisorySpeech { message, deadline, current, delivered, failed ->"))
-        assertTrue(deliveryBinding.contains("speechOutputController.speakAdvisory(message, deadline, current, delivered, failed)"))
-        assertTrue(deliveryBinding.contains("policy = nonMetricAdvisoryPolicy"))
-        assertTrue(deliveryBinding.contains("isCameraFallbackAdvisoryOwnerCurrent("))
-        val advisory = ReportStaticSourceInspector.maskNonCode(MainActivityRefactorSource.member(outputSource, "speakAdvisory"))
-        val actuator = File(
-            "src/main/java/kr/co/hanium/dreamup/walksafe/feedback/AndroidFeedbackActuator.kt",
-        ).readText()
-        val dispatch = ReportStaticSourceInspector.maskNonCode(ReportStaticSourceInspector.functionBlock(actuator, "private fun speakReady"))
-        val startValidation = ReportStaticSourceInspector.maskNonCode(ReportStaticSourceInspector.functionBlock(
-            actuator,
-            "private fun isUtteranceStillValidAtStart",
-        ))
-
-        assertFalse(advisory.contains("TalkBackAnnouncementPriority.ADVISORY"))
-        assertFalse(advisory.contains("isScreenReaderActive()"))
-        assertTrue(advisory.contains("ensureFeedbackActuator().speakAdvisory("))
-        assertTrue(advisory.contains("isFeedbackLifecycleCurrent(generation)"))
-        assertTrue(advisory.contains("reader.guidanceVoiceInputActive()"))
-        assertTrue(producer.contains("action.message, action.validUntilMs"))
-        assertTrue(producer.contains("stillDeliverable"))
-        assertTrue(producer.contains("policy.isDeliveryCurrent(action)"))
-        val advisoryCode = ReportStaticSourceInspector.maskNonCode(advisory).filterNot(Char::isWhitespace)
-        assertTrue(advisoryCode.contains(
-            "if(!isFeedbackLifecycleCurrent(generation)||!isStillDeliverable()||" +
-                "reader.guidanceVoiceInputActive()){onFailed()returnfalse}",
-        ))
-        assertTrue(advisoryCode.contains(
-            "valterminal=AtomicBoolean(false)" +
-                "valdelivered={if(terminal.compareAndSet(false,true))onDelivered()}" +
-                "valfailed={if(terminal.compareAndSet(false,true))onFailed()}",
-        ))
-        assertTrue(advisoryCode.contains(
-            "valaccepted=ensureFeedbackActuator().speakAdvisory(" +
-                "message=message,validUntilMs=validUntilMs,isStillValid=isStillDeliverable," +
-                "onCompleted=delivered,onFailed=failed,)" +
-                "if(!accepted)failed()returnaccepted",
-        ))
-        assertTrue(dispatch.contains("isAdvisory && synchronized(pendingUtterances) { pendingUtterances.isNotEmpty() }"))
-        assertTrue(dispatch.contains("SpeechPriority.ADVISORY -> TextToSpeech.QUEUE_ADD"))
-        assertTrue(dispatch.contains("return NavigationSpeechDispatchResult.SUPPRESSED"))
-        assertTrue(startValidation.contains("speechStartIsCurrent("))
-        assertTrue(startValidation.contains("deadlineAndValidator.first, deadlineAndValidator.second"))
-        assertTrue(ReportStaticSourceInspector.maskNonCode(actuator).contains("nowMs <= deadlineMs && runCatching(validator).getOrDefault(false)"))
-        assertTrue(startValidation.contains("markUtteranceFinished(utteranceId, completed = false, cancelled = true)"))
     }
 }

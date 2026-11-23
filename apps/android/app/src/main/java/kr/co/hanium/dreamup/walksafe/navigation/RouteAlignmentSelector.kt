@@ -3,7 +3,6 @@ package kr.co.hanium.dreamup.walksafe.navigation
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.LocalGeodesy
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteCorridorMatchResult
-import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchQuality
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchReason
 import kotlin.math.abs
 import kotlin.math.cos
@@ -56,7 +55,7 @@ internal data class PendingRouteGuide(
 )
 
 /** Selects a route-ordered target for speech without changing the position match or arrival state. */
-internal class RouteAlignmentSelector {
+internal class RouteAlignmentSelector(private val routeGuideVicinityEnabled: Boolean = false) {
     private var requestOrigin: TrustedLocation? = null
     private var firstPosition: FilteredRoutePosition? = null
     private var observedMovement = false
@@ -119,7 +118,7 @@ internal class RouteAlignmentSelector {
             distance(reference.point, position.point) > maxOf(8.0, hypot(reference.horizontalAccuracyM, position.horizontalAccuracyM))
         ) observedMovement = true
 
-        val accepted = match.takeIf { it.quality == RouteMatchQuality.HIGH || it.quality == RouteMatchQuality.MEDIUM }
+        val accepted = match.takeIf { it.usableForNavigation(routeGuideVicinityEnabled) }
             ?.segmentIndex?.let { index -> segments.firstOrNull { it.index == index } }
         // A request anchor is provenance, not a refreshed location. Current evidence on another leg
         // ends the departure role even when the network response arrived late.

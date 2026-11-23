@@ -240,42 +240,6 @@ internal class SpeechOutputController(
     fun speakStatusExplanation(message: String): Boolean =
         speakCommandResponse(message, statusExplanation = true)
 
-    /** Camera evidence and its policy reservation remain with the advisory producer. */
-    fun speakAdvisory(
-        message: String,
-        validUntilMs: Long,
-        isStillDeliverable: () -> Boolean,
-        onDelivered: () -> Unit,
-        onFailed: () -> Unit,
-    ): Boolean {
-        val generation = reader.lifetime().generation
-        if (!scheduler.isMainThread()) {
-            scheduler.runOnMain {
-                if (!isFeedbackLifecycleCurrent(generation)) {
-                    onFailed()
-                    return@runOnMain
-                }
-                speakAdvisory(message, validUntilMs, isStillDeliverable, onDelivered, onFailed)
-            }
-            return true
-        }
-        if (!isFeedbackLifecycleCurrent(generation) || !isStillDeliverable() ||
-            reader.guidanceVoiceInputActive()) {
-            onFailed()
-            return false
-        }
-        // Rejection may synchronously publish cancellation before the actuator returns false.
-        val terminal = AtomicBoolean(false)
-        val delivered = { if (terminal.compareAndSet(false, true)) onDelivered() }
-        val failed = { if (terminal.compareAndSet(false, true)) onFailed() }
-        val accepted = ensureFeedbackActuator().speakAdvisory(
-            message = message, validUntilMs = validUntilMs, isStillValid = isStillDeliverable,
-            onCompleted = delivered, onFailed = failed,
-        )
-        if (!accepted) failed()
-        return accepted
-    }
-
     /** Route preparation cancels exactly its registration without advancing microphone fences. */
     fun cancelRegisteredCommandResponse(token: CommandResponseToken) {
         clearCommandSpeechReadyContinuationIfOwned(token.responseId, token.generation)

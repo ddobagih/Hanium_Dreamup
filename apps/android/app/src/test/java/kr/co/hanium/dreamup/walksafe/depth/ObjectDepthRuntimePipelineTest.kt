@@ -48,7 +48,7 @@ class ObjectDepthRuntimePipelineTest {
             val diagnosticEstimator = ObjectDepthEstimator(tracker = diagnosticTracker)
             val diagnosticOutputs = mutableListOf<TrackedObjectDepth>()
             val pointId = VisualMaterialPointId()
-            val candidate = DetectionCandidate("person", .9f, RectNorm(.35f, .35f, .30f, .30f))
+            val candidate = DetectionCandidate("person", .9f, RectNorm(.35f, .35f, .30f, .30f), rawYoloClassId = 3)
             val mapper = LetterboxCoordinateMapper(ModelInputTransform(1_000, 1_000, 1_000, 1_000,
                 1f, 0f, 0f), ImageSize(40, 40))
             val outputs = (0..3).map { index ->
@@ -95,6 +95,7 @@ class ObjectDepthRuntimePipelineTest {
             }
             assertNull(outputs.first().motionEstimate.objectSpeedMps)
             val result = outputs.last()
+            assertEquals(3, result.rawYoloClassId)
             assertEquals(userMotion, result.userMotion)
             assertEquals(2_500L, result.motionEstimate.observedAtMs)
             assertEquals(7L, result.motionEstimate.referenceId)

@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kr.co.hanium.dreamup.walksafe.depth.ArCoreFrameProvider
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.device.AndroidWalkSessionResourceProbe
+import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionDiagnosticScope
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -60,6 +61,8 @@ class AdaptiveArCoreInferenceDeviceTest {
         }
         // Only the worker accesses this variable, including after a model-load wait timeout.
         var detector: TfliteAndroidFrameDetector? = null
+        var visionScope: VisionDiagnosticScope? = null
+        val visionOwner = "adaptive-arcore-probe"
         val resources = AndroidWalkSessionResourceProbe(context)
         var session: Session? = null
         var provider: ArCoreFrameProvider? = null
@@ -80,9 +83,10 @@ class AdaptiveArCoreInferenceDeviceTest {
                 return
             }
             stage = "detector_load"
+            val detectorContext = VisionDiagnosticScope(context).also { visionScope = it }.context(visionOwner)
             // Cold GPU compilation has a separate budget before the bounded camera observation starts.
             val loaded = worker.submit<AndroidDetectorLoadResult> {
-                TfliteAndroidFrameDetector.createWithStatus(context,
+                TfliteAndroidFrameDetector.createWithStatus(detectorContext,
                     preprocessingStrategy = YuvPreprocessingStrategy.FUSED_YUV_TO_TENSOR,
                 ).also { detector = it.detector }
             }.get(MODEL_LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -243,6 +247,7 @@ class AdaptiveArCoreInferenceDeviceTest {
                 runCatching(operation).onFailure { cleanupFailures[name] = it.javaClass.simpleName }
             }
             if (joined) {
+                cleanup("visionRelease") { visionScope?.retireRuntime(visionOwner) }
                 cleanup("providerClose") { provider?.close() }
                 if (resumeAttempted) cleanup("sessionPause") { session?.let { active -> onMain { active.pause() } } }
                 cleanup("sessionClose") { session?.close() }

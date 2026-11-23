@@ -11,7 +11,10 @@ import java.util.concurrent.TimeUnit
 import kr.co.hanium.dreamup.walksafe.device.RuntimeMeasuredQualityGate
 import kr.co.hanium.dreamup.walksafe.device.WalkSafeEnvironmentProfiles
 import kr.co.hanium.dreamup.walksafe.navigation.*
+import kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.PositioningCoordinator
+import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteHeadingEstimate
+import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchQuality
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.UserMotionEvidenceSource
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.UserMotionStateOwner
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.UserMotionStateSnapshot
@@ -22,6 +25,32 @@ import org.junit.Test
 
 /** Real navigation owners; only Activity/SDK ports are controlled by this fixture. */
 class NavigationSessionCompositionTest {
+    @Test fun composedVicinityPolicyAdmitsLowAndDeliversTheCurrentTurn() {
+        val f = Fixture(routeGuideVicinityEnabled = true)
+        val navigator = f.graph.run.navigator
+        navigator.setRoute(WalkingRoute("test", WalkingRouteSummary(300, 300),
+            listOf(f.point(0.0), f.point(300.0)),
+            listOf(WalkingRouteGuidePoint(0, f.point(80.0), null, 80, 220, turnType = 13))))
+        val facing = RouteFacingObservation(90.0, 3.0, f.now)
+        navigator.update(f.fix(50.0), f.now, false,
+            FilteredRoutePosition(f.point(50.0), 2.0, f.now, heading = RouteHeadingEstimate(0.0, 8.0)),
+            facingObservation = facing)
+        assertEquals(RouteMatchQuality.LOW, navigator.currentRouteMatch()?.quality)
+        assertNotNull(navigator.currentAcceptedRouteMatchFor(f.now))
+
+        val controller = GuidanceFixture(suppliedRun = f.graph.run)
+        controller.now = f.now
+        controller.heading = controller.heading.copy(observation = facing)
+        controller.run.markRequestActive()
+        controller.run.selectDestination(f.point(300.0))
+        controller.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+        val speech = controller.sent.single()
+        assertTrue(speech.message, speech.message.contains("3시 방향으로 꺾으세요"))
+        assertTrue(speech.current())
+        speech.done()
+        assertEquals(listOf(speech.message), controller.lastResults)
+    }
+
     @Test fun eagerRunAndColdLazyGraphDoNotQueryAnyActivitySdkOrClock() {
         val f = Fixture()
         assertFalse(f.graph.run.active)
@@ -317,7 +346,7 @@ class NavigationSessionCompositionTest {
         source.captureRemoval(); assertEquals(2, instanceReads)
     }
 
-    private class Fixture {
+    private class Fixture(routeGuideVicinityEnabled: Boolean = false) {
         val events = java.util.Collections.synchronizedList(mutableListOf<String>())
         val calls = mutableListOf<String>(); var clockReads = 0; var now = 2000L
         var mockInput: Location? = null; val gpsObservationTimes = mutableListOf<Long>()
@@ -394,7 +423,8 @@ class NavigationSessionCompositionTest {
                 override val onboardingInitialized get() = onboarded
                 override fun verifiedActorId() = verifiedActor
                 override fun deletionBlocked() = this@Fixture.deletionBlocked
-            }, { clockReads++; now }, { clockReads++; 9000L }, { true }, { calls += "mainPost" })
+            }, { clockReads++; now }, { clockReads++; 9000L }, { true }, { calls += "mainPost" },
+            routeGuideVicinityEnabled = routeGuideVicinityEnabled)
         fun point(eastM: Double) = RoutePoint(0.0, eastM / 111_194.92664455874)
         fun fix(eastM: Double) = point(eastM).let { TrustedLocation(it.latitude, it.longitude, 2f, now) }
         fun installRoute() {

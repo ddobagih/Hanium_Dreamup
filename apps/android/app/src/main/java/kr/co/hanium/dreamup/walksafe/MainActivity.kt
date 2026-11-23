@@ -2,6 +2,8 @@ package kr.co.hanium.dreamup.walksafe
 
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceResumeAction
 import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
+import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackBoxProjection
+import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 
 import kr.co.hanium.dreamup.walksafe.runtime.metric.RuntimeMetricPreflightCoordinator
 import kr.co.hanium.dreamup.walksafe.runtime.metric.RuntimeMetricPreflightAdmission
@@ -34,6 +36,7 @@ import kr.co.hanium.dreamup.walksafe.startup.presentation.StartupCapabilityPrese
 import kr.co.hanium.dreamup.walksafe.startup.presentation.StartupCapabilityPresentationEffects
 import kr.co.hanium.dreamup.walksafe.runtime.camera.lifecycle.*
 import kr.co.hanium.dreamup.walksafe.runtime.camera.lifecycle.PendingRuntimeCameraFallbackStart as PendingCameraFallbackStart
+import kr.co.hanium.dreamup.walksafe.startup.development.CheckedEmulatorDiagnostics
 import kr.co.hanium.dreamup.walksafe.startup.development.DevelopmentQuickStartController
 import kr.co.hanium.dreamup.walksafe.startup.development.DevelopmentQuickStartPlatform
 import kr.co.hanium.dreamup.walksafe.startup.development.DevelopmentQuickStartAccount
@@ -500,13 +503,11 @@ import kr.co.hanium.dreamup.walksafe.feedback.CrosswalkReferenceDeliveryOwner
 import kr.co.hanium.dreamup.walksafe.feedback.AdvisorySpeechReceipt
 import kr.co.hanium.dreamup.walksafe.feedback.TactileDotReferenceDeliveryReservation
 import kr.co.hanium.dreamup.walksafe.feedback.TactileDotReferenceDeliveryOwner
-import kr.co.hanium.dreamup.walksafe.feedback.delivery.CameraAdvisoryDeliveryAuthority
-import kr.co.hanium.dreamup.walksafe.feedback.delivery.CameraAdvisorySpeech
-import kr.co.hanium.dreamup.walksafe.feedback.delivery.CameraNonMetricAdvisoryDeliveryController
-import kr.co.hanium.dreamup.walksafe.feedback.AndroidNonMetricObstacleAdvisoryPolicy
+import kr.co.hanium.dreamup.walksafe.feedback.checkedObstacleFeedbackAllowed
+import kr.co.hanium.dreamup.walksafe.feedback.isMeasuredProximityWarning
+import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
 import kr.co.hanium.dreamup.walksafe.feedback.NavigationSpeechDispatchResult
 import kr.co.hanium.dreamup.walksafe.feedback.NonMetricAdvisoryGate
-import kr.co.hanium.dreamup.walksafe.feedback.NonMetricObstacleAdvisoryAction
 import kr.co.hanium.dreamup.walksafe.feedback.dispatchCurrentNavigationSpeech
 import kr.co.hanium.dreamup.walksafe.feedback.shouldSuppressFeedbackDuringVoiceRecognition
 import kr.co.hanium.dreamup.walksafe.feedback.utteranceTerminalTimeoutMs
@@ -589,7 +590,6 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryCameraFallbac
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryFallbackWorkAuthority
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryFallbackFrameObservation
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryFallbackRecording
-import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryFallbackPresentation
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryDetectorInvocationWorker
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryDetectorFrameSchedulingOwner
 import kr.co.hanium.dreamup.walksafe.inference.ArgbImage
@@ -1148,6 +1148,13 @@ open class MainActivity @JvmOverloads constructor(
     private var recognitionDisplayOwner: Pair<WalkRuntimeEpoch, Long>? = null
     private var recognitionDisplayFrame: GuidanceRecognitionDisplay.Frame? = null
     private var recognitionDisplayContext: FrameStatusUiContext? = null
+    private data class FallbackRecognitionDisplaySource(
+        val current: () -> Boolean,
+        val transform: android.graphics.Matrix?,
+        val width: Int,
+        val height: Int,
+    )
+    private var recognitionFallbackSource: FallbackRecognitionDisplaySource? = null
     private lateinit var recognitionOverlay: DebugBboxOverlayView
     private lateinit var recognitionControls: LinearLayout
     private lateinit var recognitionStatus: TextView
@@ -1244,7 +1251,7 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun guidanceStage(stage: String) = recordGuidancePreparationStage(stage)
             override fun localRouteState(value: String) { latestTactileRouteState = value }
             override fun reportStatus(value: String) = reportCandidateController.setStatus(value)
-            override fun recordEvent(name: String, facts: Map<String, Any?>) { fieldSessionLog.recordEvent(name, facts) }
+            override fun recordEvent(name: String, facts: Map<String, Any?>) { fieldSessionLog.offerDiagnosticEvent(name, facts) }
             override fun fieldLogInitialized() = ::fieldSessionLog.isInitialized
             override fun previewVisible(visible: Boolean) { cameraFallbackPreviewView.visibility = if (visible) View.VISIBLE else View.GONE }
             override fun previewInitialized() = ::cameraFallbackPreviewView.isInitialized
@@ -1259,7 +1266,6 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun clearDetectionSnapshot() = frameSynthesisOwner.clearDetectionSnapshot()
             override fun resetPacing() = primaryDetectorOwner.resetPacing()
             override fun clearMetadata() = fieldDiagnosticRecording.clearMetadata()
-            override fun resetNonMetricPolicy() = nonMetricAdvisoryPolicy.reset()
         }, SystemClock::elapsedRealtime, sourceChanged = ::startUnknownRuntimeForWalk)
 }
 
@@ -1296,26 +1302,35 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
     private val cameraFallbackCleanupPending get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.cleanupPending else false
     private val cameraFallbackHasCamera get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.hasCamera else false
     private val cameraFallbackAfterReleasePending get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.afterReleasePending else false
-    private val nonMetricAdvisoryPolicy = AndroidNonMetricObstacleAdvisoryPolicy()
+    private val recognitionDiagnostics by lazy { primaryDetectorOwner.recognitionDiagnostics }
 
-    private val cameraAdvisoryDelivery = CameraNonMetricAdvisoryDeliveryController(
-        policy = nonMetricAdvisoryPolicy,
-        authority = object : CameraAdvisoryDeliveryAuthority {
-            override fun newOutputAllowed(nowMs: Long) =
-                !isGuidanceVoiceInputActive() && currentRawCameraFrameAllowsNewOutput(nowMs)
-            override fun ownerCurrent(epoch: WalkRuntimeEpoch, fallbackGeneration: Int,
-                lifecycleGeneration: Int, nowMs: Long) = isCameraFallbackAdvisoryOwnerCurrent(
-                epoch, fallbackGeneration, lifecycleGeneration, nowMs)
-            override fun mountingAllowed() = phoneMountingOutputsAllowed
-        },
-        speech = CameraAdvisorySpeech { message, deadline, current, delivered, failed ->
-            speechOutputController.speakAdvisory(message, deadline, current, delivered, failed)
-        },
-        mountingLock = { phoneMountingObservationLock },
-        elapsedRealtimeMs = SystemClock::elapsedRealtime,
-        onUiThread = { runOnUiThread(it) },
-        recordDelivered = ::recordCameraFallbackAdvisoryDelivery,
-    )
+    @Volatile private var lastSupplementalObstacleAdmission = -1
+
+    private fun supplementalObstacleSpeechAllowed(epoch: WalkRuntimeEpoch, nowMs: Long): Boolean {
+        if (!isWalkSessionRuntimeActive() || !walkSessionLifecycle.isRuntimeEpochCurrent(epoch)) return false
+        val deviceAdmitted = !permissionRecoveryGate.blocksAutomaticResourceStart &&
+            hasCameraPermission() && phoneMountingOutputsAllowed && postLoginDeviceCheckController.passesFeatureGate() &&
+            postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.OBSTACLE_DETECTION) &&
+            postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.VOICE_GUIDANCE) &&
+            officialEnvironmentOutputsAllowed && officialEnvironmentRuntimeGuard?.decision()?.cameraOutputsAllowed == true &&
+            cameraEnvironmentOutputsAllowed() && currentRawCameraFrameAllowsNewOutput(nowMs) &&
+            isStartupCapabilityConfirmed() && runningDetectorVerifiedForOutput() &&
+            startupCapabilityDecision?.allowsRequirement(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS) == true
+        val voiceInput = isGuidanceVoiceInputActive()
+        val safety = walkRuntimeSafetyCoordinator.evaluate(nowMs)
+        val sameEpoch = safety.epoch == epoch
+        if (BuildConfig.DEBUG) {
+            val code = safety.disposition.ordinal * 8 + (if (deviceAdmitted) 4 else 0) +
+                (if (voiceInput) 2 else 0) + (if (sameEpoch) 1 else 0)
+            if (lastSupplementalObstacleAdmission != code) {
+                lastSupplementalObstacleAdmission = code
+                android.util.Log.d("WalkSafeObstacle", "camera_device_admitted=$deviceAdmitted " +
+                    "safety=${safety.disposition.name} safety_epoch_current=$sameEpoch voice_input_active=$voiceInput")
+            }
+        }
+        return deviceAdmitted && !voiceInput && sameEpoch && safety.safetyOutputsAllowed
+    }
+
     private val frameSynthesisHolder: Lazy<FrameSynthesisController> = lazy {
         FrameSynthesisController(frameStateLock, object : FrameSynthesisAuthority {
             override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch) = isCurrentFrameGeneration(generation, epoch)
@@ -1520,6 +1535,8 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun deviceGate(bestOutput: TrackedObjectDepth?, staleReason: String?, arGeneration: Long,
                 qualitativeOutput: TrackedObjectDepth?, qualitativeRuntimeReady: Boolean) =
                 buildDeviceGateState(bestOutput, staleReason, arGeneration, qualitativeOutput, qualitativeRuntimeReady)
+            override fun measuredProximityDeviceGate(bestOutput: TrackedObjectDepth, arGeneration: Long) =
+                buildDeviceGateState(bestOutput, null, arGeneration, allowMeasuredProximity = true)
             override fun currentAlertsAllowed() = currentFeedbackDeviceGateAllowsAlerts()
             override fun qualitativeAlertsAllowed(nowElapsedMs: Long) = currentArCoreQualitativeFeedbackAllowsWork(nowElapsedMs)
             override fun gateText(gate: DeviceGateState) = gate.statusText()
@@ -1590,7 +1607,7 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
             override fun frameProduced() = fieldDiagnosticRecording.onFrameProduced()
             override fun appendTelemetry(entry: MetadataCaptureLogEntry, alertsAllowed: Boolean, reportsAllowed: Boolean,
                 freshLocation: TrustedLocation?, locationAgeMs: Long?) {
-                fieldSessionLog.appendTelemetry(entry, FieldRuntimeSnapshot(latestStepCount, stepLengthEstimator.stepLengthM,
+                fieldSessionLog.offerDiagnosticTelemetry(entry, FieldRuntimeSnapshot(latestStepCount, stepLengthEstimator.stepLengthM,
                     isRouteActive, latestNavigationState, alertsAllowed, reportsAllowed, latestReportCandidateStatus,
                     freshLocation != null, freshLocation?.accuracyM, locationAgeMs, latestHeadingDeg))
             }
@@ -1623,7 +1640,9 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
                     generation: Int, epoch: WalkRuntimeEpoch, arGeneration: Long, gray: GrayTrackingFrame?) =
                     scheduleDetectionIfDue(input, lease, frame, timestampMs, wallClockMs, capturedElapsedMs, snapshot,
                         generation, epoch, arGeneration, gray?.key)
-            }, frameSynthesisOwner, frameGeometry, frameRouteEvidence, tactile, risk, recording, { framePresentation }, publication, { it.statusTextForNoDetection() }, clock)
+            }, frameSynthesisOwner, frameGeometry, frameRouteEvidence, tactile, risk, recording, { framePresentation }, publication, { it.statusTextForNoDetection() }, clock,
+            recognitionStages = recognitionDiagnostics,
+            exactCaptureProximity = true)
     }
     private val framePresentation: FramePresentationController<ArSessionLease> by lazy {
         FramePresentationController(frameStateLock, object : FramePresentationSource<ArSessionLease> {
@@ -1669,6 +1688,7 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
                 if (recognitionDisplayOpen) {
                     recognitionDisplayFrame = frame
                     recognitionDisplayContext = context
+                    recognitionFallbackSource = null
                     renderRecognitionDisplay()
                 }
             }
@@ -1681,7 +1701,8 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
                 primaryDetectorLifecycleController.metadata().statusText, unknownRuntimeStatus, metadataLogUploader.statusText(), fieldDiagnosticRecording.metadataSummaryText())
             override fun gapParts() = FrameGapDiagnosticParts(latestVisualTrackingStatus, unknownRuntimeStatus)
         }, SystemClock::elapsedRealtime, OVERLAY_UPDATE_INTERVAL_MS, UI_UPDATE_INTERVAL_MS,
-            MAX_OVERLAY_DETECTION_SOURCE_AGE_MS, MAX_OVERLAY_DETECTION_FRAME_DELTA_MS)
+            MAX_OVERLAY_DETECTION_SOURCE_AGE_MS, MAX_OVERLAY_DETECTION_FRAME_DELTA_MS,
+            recognitionStages = recognitionDiagnostics)
     }
 
     private val frozenReportFrameCoordinator get() = riskFeedbackComponents.frozenReportFrameCoordinator
@@ -1889,6 +1910,9 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
                     trainingOutputCapabilityAllowed(WalkSafeStartupRequirement.VIBRATION) ||
                         startupCapabilityDecision?.allowsRequirement(WalkSafeStartupRequirement.VIBRATION) != false
                 }).also { actuator ->
+                    actuator.onValidatedObstacleSpeechStart = { at ->
+                        if (feedbackActuator === actuator) riskFeedbackComponents.noteObstacleSpeechStarted(at)
+                    }
                     actuator.guidanceDiagnosticListener = { event ->
                         if (feedbackActuator === actuator) recordGuidanceDiagnosticEvent("tts", mapOf(
                             "stage" to event.kind.name, "tts_state" to event.outcome.name,
@@ -2009,7 +2033,8 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
                     isGatewayFeatureNetworkAllowed() && isActivityForeground &&
                         firstRunOnboardingController.initialized &&
                         firstRunOnboardingSnapshot.flow == FirstRunOnboardingFlow.EMAIL_ACCOUNT_V4 &&
-                        firstRunOnboardingSnapshot.isComplete && postLoginDeviceCheckPassesFeatureGate()
+                        (firstRunOnboardingSnapshot.isComplete || canSkipEmulatorTraining()) &&
+                        postLoginDeviceCheckPassesFeatureGate()
                 override fun processSnapshot() = GatewaySessionProcessCoordinator.snapshot()
             },
         )
@@ -2510,6 +2535,11 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
         override fun runtimeEpochOrNull() = walkSessionLifecycle.currentRuntimeEpochOrNull()
         override fun runtimeEpochCurrent(epoch: WalkRuntimeEpoch) = walkSessionLifecycle.isRuntimeEpochCurrent(epoch)
         override fun evaluateSafety(nowMs: Long) = walkRuntimeSafetyCoordinator.evaluate(nowMs)
+        override fun measuredCaptureScopeCurrent(scope: FeedbackRejectionProducerScope): Boolean =
+            isCurrentFrameGeneration(scope.detectorGeneration, scope.epoch) &&
+                scope.geometryVersion == visualGeometryVersion &&
+                currentRuntimeMetricOutputAllowsWork(scope.arSessionGeneration) &&
+                supplementalObstacleSpeechAllowed(scope.epoch, SystemClock.elapsedRealtime())
         override fun qualitativeAllowsWork(nowMs: Long) = currentArCoreQualitativeFeedbackAllowsWork(nowMs)
         override fun deviceGateAllowsAlerts() = currentFeedbackDeviceGateAllowsAlerts()
         override fun freshUnknownFeedbackBatches(nowMs: Long) = this@MainActivity.freshUnknownFeedbackBatches(nowMs)
@@ -2521,7 +2551,7 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
     scheduler = voiceCallbacks,
     log = object : RiskFeedbackLog {
         override fun initialized() = ::fieldSessionLog.isInitialized
-        override fun recordEvent(name: String, fields: Map<String, Any?>) = fieldSessionLog.recordEvent(name, fields)
+        override fun recordEvent(name: String, fields: Map<String, Any?>) = fieldSessionLog.offerDiagnosticEvent(name, fields)
     },
     frames = object : RiskFeedbackFrameDelivery<TactileResultReceipt> {
         override fun deliver(dispatch: TactileFrameFeedbackDispatch) = tactileFrameFeedbackDelivery(dispatch)
@@ -3065,6 +3095,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
 
     private fun createNavigationSessions(): NavigationSessionComposition = NavigationSessionComposition(
         allowDegradedRouteGuidance = BuildConfig.DEBUG && BuildConfig.WALKSAFE_DEBUG_GUIDANCE_START_BYPASS,
+        routeGuideVicinityEnabled = true,
         positions = PositioningAssemblyBindings(
             scope = { object : PositioningSessionController.Scope {
                             override fun currentOwner() = currentLocationCollectionOwnerOrNull()
@@ -3245,7 +3276,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                                     return { inheritGuidancePreparationSpeechFailure(previous) }
                                 }
                 override fun recordInstalledRoute(route: WalkingRoute, currentRouteId: () -> String?) {
-                                    if (::fieldSessionLog.isInitialized) fieldSessionLog.recordEvent("route_installed",
+                                    if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent("route_installed",
                                         mapOf("routeId" to currentRouteId(), "points" to route.polyline.size,
                                             "guides" to route.guidePoints.size, "distanceM" to route.summary.distanceM))
                                 }
@@ -3283,7 +3314,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                         override val recording get() = ::fieldSessionLog.isInitialized || guidanceDiagnosticRuntime != null
                         override fun log(tag: String, message: String) { android.util.Log.d(tag, message) }
                         override fun record(event: String, values: Map<String, Any?>) {
-                            if (::fieldSessionLog.isInitialized) runCatching { fieldSessionLog.recordEvent(event, values) }
+                            if (::fieldSessionLog.isInitialized) runCatching { fieldSessionLog.offerDiagnosticEvent(event, values) }
                             GuidanceDiagnosticMetadata.structured(event, values)?.let { recordGuidanceDiagnosticEvent(it.name, it.fields) }
                             recordDirectionGraceDiagnostic()
                         }
@@ -3962,13 +3993,22 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun observeCamera(observation: CameraFrameQualityObservation) { observeOfficialEnvironmentCameraFrame(observation) }
                 override fun evaluateCompletedRisk(batch: UnknownObjectFeedbackBatch, feedbackGeneration: Int,
                     arGeneration: Long, sourceIsCurrent: () -> Boolean) {
-                    val measured = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(batch.outputs).firstOrNull {
-                        it.source.metric && it.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE
+                    val now = SystemClock.elapsedRealtime()
+                    val ordered = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(batch.outputs)
+                    val measured = ordered.firstOrNull {
+                        it.source.metric && !it.isMeasuredProximityWarning() &&
+                            it.checkedObstacleFeedbackAllowed(now) && it.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE
+                    } ?: ordered.firstOrNull {
+                        it.isMeasuredProximityWarning() && it.measuredProximityRejection(now) == null
                     } ?: return
+                    if (measured.isMeasuredProximityWarning()) {
+                        val epoch = walkSessionLifecycle.currentRuntimeEpochOrNull() ?: return
+                        if (!supplementalObstacleSpeechAllowed(epoch, now)) return
+                    }
                     riskFeedbackComponents.delivery.reevaluateCompletedUnknownRisk(batch, feedbackGeneration,
-                        SystemClock.elapsedRealtime()) {
+                        now) {
                         sourceIsCurrent() && currentFeedbackDeviceGateAllowsAlerts(
-                            buildDeviceGateState(measured, null, arGeneration).alertsAllowed)
+                            buildDeviceGateState(measured, null, arGeneration, allowMeasuredProximity = true).alertsAllowed)
                     }
                 }
                 override fun projectTactile(bundle: TactileMaskCaptureBundle, atElapsedRealtimeNs: Long) =
@@ -4017,6 +4057,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 }
             }
         },
+        diagnostics = { recognitionDiagnostics },
+        exactCaptureProximity = true,
     )
     private val unknownServiceOwnerLazy: Lazy<UnknownRuntimeServiceOwner> = visionUnknownComposition.services
     private val unknownServiceOwner: UnknownRuntimeServiceOwner by unknownServiceOwnerLazy
@@ -4222,29 +4264,31 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             override fun sample(result: AndroidDetectionResult, tier: AndroidLocalTactileTier,
                 gate: NonMetricAdvisoryGate, observedAtElapsedRealtimeMs: Long) {
                 recordCameraFallbackInferenceSample(result, tier, gate, observedAtElapsedRealtimeMs)
-                if (recognitionDisplayOpen) {
-                    val generation = recognitionDisplayGeneration
-                    val epoch = walkSessionLifecycle.snapshot().epoch
-                    val fallbackGeneration = cameraFallbackGeneration
-                    val frame = GuidanceRecognitionDisplay.Frame(observedAtElapsedRealtimeMs,
-                        result.detections.size, result.detections.take(GuidanceRecognitionDisplay.MAX_BOXES).map {
-                            GuidanceRecognitionDisplay.item(it.className, it.detectionConfidence, null, observedAtElapsedRealtimeMs)
-                        }, "카메라 대체 경로 · 거리 미지원 · 객체 목록 표시")
-                    runOnUiThread {
-                        if (recognitionDisplayOpen && recognitionDisplayGeneration == generation &&
-                            walkSessionLifecycle.snapshot().epoch == epoch && cameraFallbackRunning &&
-                            cameraFallbackGeneration == fallbackGeneration) {
-                            recognitionDisplayFrame = frame
-                            recognitionDisplayContext = null // CameraX publishes a list, no screen-mapped boxes.
-                            renderRecognitionDisplay()
-                        }
-                    }
+            }
+            override fun recognitionDisplayGeneration() = recognitionDisplayGeneration.takeIf { recognitionDisplayOpen }
+            override fun recognition(result: AndroidDetectionResult, projection: CameraFallbackBoxProjection?,
+                observedAtMs: Long, displayGeneration: Long, sourceIsCurrent: () -> Boolean) {
+                val detections = result.detections.take(GuidanceRecognitionDisplay.MAX_BOXES)
+                val count = result.detections.size
+                runOnUiThread {
+                    if (!recognitionDisplayOpen || this@MainActivity.recognitionDisplayGeneration != displayGeneration ||
+                        !sourceIsCurrent() ||
+                        SystemClock.elapsedRealtime() - observedAtMs !in 0L..GuidanceRecognitionDisplay.MAX_AGE_MS) return@runOnUiThread
+                    val transform = cameraFallbackPreviewView.sensorToViewTransform
+                    val width = cameraFallbackPreviewView.width
+                    val height = cameraFallbackPreviewView.height
+                    val preview = transform?.let { projection?.forPreview(it, width, height) }
+                    recognitionDisplayFrame = GuidanceRecognitionDisplay.Frame(observedAtMs, count, detections.map {
+                        GuidanceRecognitionDisplay.item(it.className, it.detectionConfidence,
+                            preview?.map(it.bboxNorm), observedAtMs)
+                    }, "카메라 대체 경로 · 거리 미제공")
+                    recognitionDisplayContext = null
+                    recognitionFallbackSource = FallbackRecognitionDisplaySource(
+                        sourceIsCurrent, transform?.takeIf { preview != null }, width, height)
+                    renderRecognitionDisplay()
                 }
             }
-        }, nonMetricAdvisoryPolicy, primaryWorkerCompletion,
-        PrimaryFallbackPresentation { action, epoch, generation, deliveryOwner ->
-            cameraAdvisoryDelivery.dispatch(action, epoch, generation, deliveryOwner)
-        }, { runOnUiThread(it) }, SystemClock::elapsedRealtime,
+        }, primaryWorkerCompletion, SystemClock::elapsedRealtime,
     )
 
     private var surfaceWidth = 0
@@ -4402,12 +4446,12 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     set(value) { startupConfirmationInteraction.writeRetryRequired(value) }
     private val postLoginDeviceCheckSnapshot: PostLoginDeviceCheckSnapshot get() = postLoginDeviceCheckController.snapshot
 
-    private val postLoginDeviceCheckController by lazy(LazyThreadSafetyMode.NONE) { createPostLoginDeviceCheckController() }
+    private val postLoginDeviceCheckController by lazy { createPostLoginDeviceCheckController() }
 
 
     private val deviceCheckTrace = DeviceCheckTraceSink(BoundedRuntimeDiagnosticLog::recordDeviceCheck)
 
-    private val authorityDeviceCheckResults by lazy(LazyThreadSafetyMode.NONE) {
+    private val authorityDeviceCheckResults by lazy {
         val activity = java.lang.ref.WeakReference(this)
         AuthorityPostLoginDeviceCheckSavedResults(deviceCheckAuthority,
             bindingFor = ::deviceAuthorityBinding,
@@ -4869,7 +4913,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             dispatch = { action -> runOnUiThread { action() } },
             trace = deviceCheckTrace,
             config = PostLoginDeviceCheckController.Config(POST_LOGIN_DEVICE_CHECK_TIMEOUT_MS,
-                developmentQuickStartEnabled, developmentPostLoginDeviceCheckBypassed),
+                developmentQuickStartEnabled, developmentPostLoginDeviceCheckBypassed,
+                emulatorDiagnosticsWithoutWakePhrase = emulatorDeviceCheckDebugOverride),
         )
     }
     private lateinit var postLoginDeviceCheckResultStore: AndroidDeviceCheckResultStore
@@ -5005,7 +5050,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                         .putString(PREF_DEVICE_CHECK_LOCATION_REASON, reason)
                         .putString(PREF_DEVICE_CHECK_LOCATION_ACCURACY_BUCKET, accuracyBucket)
                         .putString(PREF_DEVICE_CHECK_LOCATION_AGE_BUCKET, ageBucket).commit()
-                    if (::fieldSessionLog.isInitialized) fieldSessionLog.recordEvent(
+                    if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent(
                         "post_login_location_check_terminal", mapOf("result" to result, "reason" to reason,
                             "accuracy_bucket" to accuracyBucket, "age_bucket" to ageBucket))
                 }
@@ -5047,7 +5092,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         override fun isRuntimeEpochCurrent(epoch: WalkRuntimeEpoch) = walkSessionLifecycle.isRuntimeEpochCurrent(epoch)
         override fun policyFacts() = OfficialEnvironmentPolicyFacts(activeOfficialEnvironmentProfile,
             priorityUserProfileController.policyInitialized && reporterUserId != null &&
-                priorityUserOnboardingActorId == reporterUserId && priorityUserOnboardingPolicy.snapshot().nativeEducationComplete)
+                priorityUserOnboardingActorId == reporterUserId && priorityUserOnboardingPolicy.snapshot().nativeEducationComplete ||
+                hasEmulatorEnvironmentNoticeAcknowledgement())
         override fun locationEnabled() = postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.LOCATION_GUIDANCE)
         override fun cameraEnabled() = cameraAnalysisFeaturesEnabled()
         override fun mountingCameraRestricted(epoch: WalkRuntimeEpoch) = phoneMountingRuntimeState?.epoch == epoch && !phoneMountingOutputsAllowed
@@ -5173,7 +5219,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             object : OfficialEnvironmentCheckFactsReader {
                 override fun foreground() = isActivityForeground
                 override fun lifecycleInitialized() = ::walkSessionLifecycle.isInitialized
-                override fun nativeEducationCurrent() = priorityUserOnboardingActorId == reporterUserId && priorityUserOnboardingPolicy.snapshot().nativeEducationComplete
+                override fun nativeEducationCurrent() = hasEmulatorEnvironmentNoticeAcknowledgement() ||
+                    priorityUserOnboardingActorId == reporterUserId && priorityUserOnboardingPolicy.snapshot().nativeEducationComplete
                 override fun environmentProfilesPresent() = activeEnvironmentProfiles != null
                 override fun lifecycle() = walkSessionLifecycle.snapshot().let { OfficialEnvironmentLifecycleFacts(it.epoch, it.state) }
                 override fun nativeCheckRequested() = nativePhoneMountingCheckRequest != null
@@ -5203,7 +5250,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     continuousGpsSession.retireOwner()
                 }
                 override fun recordInvalidationIfInitialized(reason: String) {
-                    if (::fieldSessionLog.isInitialized) fieldSessionLog.recordEvent("official_environment_evidence_invalidated", mapOf("reason" to reason))
+                    if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent("official_environment_evidence_invalidated", mapOf("reason" to reason))
                 }
                 override fun refreshEnvironmentIfInitialized() { if (nativeUiPublication.isPublished(NativeUiPublication.Target.OFFICIAL_ENVIRONMENT_STATUS_TEXT)) updateOfficialEnvironmentUi() }
             }, SystemClock::elapsedRealtime, { developmentGuidanceStartBypassEnabled }, developmentQuickStartEnabled, OFFICIAL_ENVIRONMENT_SUPPORT_NOTICE_KO)
@@ -5382,7 +5429,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     }
                 }
                 override fun invalidated(reason: String) {
-                    if (::fieldSessionLog.isInitialized) fieldSessionLog.recordEvent("phone_mounting_evidence_invalidated", mapOf("reason" to reason))
+                    if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent("phone_mounting_evidence_invalidated", mapOf("reason" to reason))
                     if (nativeUiPublication.isPublished(NativeUiPublication.Target.PHONE_MOUNTING_STATUS_TEXT)) updatePhoneMountingUi()
                 }
             }, SystemClock::elapsedRealtime, RUNTIME_CAMERA_HANDOFF_TIMEOUT_MS,
@@ -5405,7 +5452,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         val producers = WalkReadinessProducers(
             FirstRunReadinessProducer(::firstRunOnboardingComplete, { firstRunOnboardingSnapshot.stage }),
             PriorityWalkReadinessProducer({ priorityUserOnboardingPolicy }, ::currentPriorityUserSupportEnvironment,
-                ::isWalkSessionRuntimeActive, { developmentQuickStartEnabled }, ::currentReporterUserId),
+                ::isWalkSessionRuntimeActive, ::allowsDebugEducationSkipForWalk, ::currentReporterUserId),
             PermissionReadinessProducer(::currentObservedPermissionSnapshot, ::hasRecordAudioPermission),
             FeatureReadinessProducer(object : ReadinessFeatureAdmission {
                 override fun cameraEnabled() = cameraAnalysisFeaturesEnabled()
@@ -5489,8 +5536,21 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         get() = activeEnvironmentProfiles?.phoneMounting
     private val developmentQuickStartEnabled: Boolean
         get() = BuildConfig.DEBUG && BuildConfig.DEVELOPMENT_QUICK_START
+    private val emulatorDeviceCheckDebugOverride
+        get() = CheckedEmulatorDiagnostics.enabled
+    private val emulatorArCoreMissing by lazy {
+        emulatorDeviceCheckDebugOverride && try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo("com.google.ar.core", 0)
+            false
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            true
+        }
+    }
     private val developmentPostLoginDeviceCheckBypassed: Boolean
-        get() = BuildConfig.DEBUG && !BuildConfig.WALKSAFE_POST_LOGIN_DEVICE_CHECK_REQUIRED
+        get() = emulatorDeviceCheckDebugOverride || (BuildConfig.DEBUG &&
+            !BuildConfig.WALKSAFE_POST_LOGIN_DEVICE_CHECK_REQUIRED &&
+            BuildConfig.APPLICATION_ID != CheckedEmulatorDiagnostics.APPLICATION_ID)
     private val developmentGuidanceStartBypassEnabled: Boolean
         get() = BuildConfig.DEBUG && BuildConfig.WALKSAFE_DEBUG_GUIDANCE_START_BYPASS &&
             (developmentGuidanceStartRequested || shouldShowNativeHome())
@@ -5575,7 +5635,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     private val developmentQuickStartRequested get() = developmentQuickStartController.requested
     private var runtimeObstacleDetectionCapabilityOverride: Boolean? = null
     private val runtimeMetricStateLock = Any()
-    private val metricDistanceCapabilityOverride get() = runtimeMetricSession.capabilityOverride
+    private val metricDistanceCapabilityOverride
+        get() = if (emulatorArCoreMissing) false else runtimeMetricSession.capabilityOverride
     private val runtimeMetricPreflightGeneration get() = runtimeMetricSession.preflightGeneration
     private val metricPreflightLifecycleGeneration get() = runtimeMetricSession.preflightLifecycleGeneration
     private val metricPreflightPostLoginBinding get() = runtimeMetricSession.preflightBinding
@@ -5655,7 +5716,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun clearExplicitFrame(reason: String) = this@MainActivity.reportCandidateController.clearFrameState(reason)
                 override fun recordInvalidationIfInitialized(reason: String, wasPreflight: Boolean) {
                     if (::fieldSessionLog.isInitialized && !wasPreflight) {
-                        fieldSessionLog.recordEvent("runtime_metric_evidence_invalidated", mapOf("reason" to reason))
+                        fieldSessionLog.offerDiagnosticEvent("runtime_metric_evidence_invalidated", mapOf("reason" to reason))
                     }
                 }
             },
@@ -5918,7 +5979,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun blockReportCandidates() = reportCandidateController.setStatus("reportCandidate=blocked:camera_non_metric_unavailable")
                 override fun showDetectorUnavailable() {
                     retireOperationalRuntime("detector_runtime_failed")
-                    setActionButton("카메라 보조 경고 사용 불가", ActionMode.START, enabled = false)
+                    setActionButton("카메라 인식 사용 불가", ActionMode.START, enabled = false)
                     updateStatus(if (developmentGuidanceStartBypassEnabled) "객체 탐지 중지" else "객체 탐지 중지 · 안전 중지",
                         if (developmentGuidanceStartBypassEnabled) "객체 탐지를 실행하지 못했습니다. 길안내 테스트는 계속합니다."
                         else "detector 실행 오류로 보행 기능을 안전 중지했습니다.")
@@ -6780,6 +6841,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun expireAuthentication() { permissionSessionPolicy.authenticationExpired() }
                 override fun invalidateRecoveryScope() { invalidatePermissionRecoveryScopeIfChanged() }
                 override fun enforceAccountEligibility() { enforcePriorityUserAccountEligibility() }
+                override fun allowsDebugTrainingSkip(snapshot: FirstRunOnboardingSnapshot): Boolean =
+                    canSkipEmulatorTraining(snapshot)
             },
             device = object : ActorSessionLifecycleCoordinator.Device {
                 override fun bindSession(actorId: String?, generation: Long?) { bindPostLoginDeviceCheckSession(actorId, generation) }
@@ -6918,7 +6981,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             override fun clearGatewayNavigationState() = this@MainActivity.clearGatewayNavigationState()
             override fun resetReportAttemptFailures() { reportAttemptStore.resetFailures() }
             override fun recordCapacitySignal(trigger: String, version: Long?, adminWarning: Boolean, participantRestricted: Boolean) {
-                if (::fieldSessionLog.isInitialized) fieldSessionLog.recordEvent("gateway_capacity_signal", mapOf(
+                if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent("gateway_capacity_signal", mapOf(
                     "trigger" to trigger, "version" to version, "admin_warning" to adminWarning,
                     "participant_admission_restricted" to participantRestricted,
                 ))
@@ -8093,7 +8156,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         registerPostWalkPowerConnectedReceiver()
         schedulePostWalkTransfers()
         postLoginDeviceCheckController.resumeDeferredPermissionObservation()
-        if (::fieldSessionLog.isInitialized) fieldSessionLog.recordEvent("app_resumed")
+        if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent("app_resumed")
         if (
             arSessionOwner.observe().session == null &&
             actionMode == ActionMode.OPEN_SETTINGS &&
@@ -8127,8 +8190,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     }
 
     private var nativeGuidanceAuthorizedDestination: DestinationSearchResult? = null
-    private var nativeGuidanceConfirmationScreen: View? = null
-    private val nativeGuidanceCoveredViews = mutableListOf<Pair<View, Int>>()
+    private var nativeGuidanceConfirmationScreen: android.app.Dialog? = null
     private var nativeGuidanceConfirmationAction: (() -> Unit)? = null
     private val nativeGuidanceConfirmationRetries = kr.co.hanium.dreamup.walksafe.navigation.GuidanceConfirmationRetryBudget()
     private var nativeGuidanceConfirmationGeneration = 0
@@ -8199,20 +8261,16 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             clipToPadding = true
             addView(items)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        val host = findViewById<ViewGroup>(android.R.id.content)
-        nativeGuidanceCoveredViews.clear()
-        for (index in 0 until host.childCount) {
-            val child = host.getChildAt(index)
-            nativeGuidanceCoveredViews += child to child.importantForAccessibility
-            child.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(insetNativeContent(content))
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnCancelListener {
+            if (nativeGuidanceConfirmationScreen === dialog) finishNativeGuidanceConfirmation(start = false)
         }
-        nativeGuidanceConfirmationScreen = insetNativeContent(content).apply {
-            isClickable = true
-            isFocusable = true
-            ViewCompat.setAccessibilityPaneTitle(this, "길안내 시작")
-        }.also { host.addView(it, ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-        )) }
+        nativeGuidanceConfirmationScreen = dialog
+        dialog.show()
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         title.requestFocus()
         speakNativeGuidanceConfirmation()
     }
@@ -8220,11 +8278,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     private fun removeNativeGuidanceConfirmationScreen() {
         val screen = nativeGuidanceConfirmationScreen
         nativeGuidanceConfirmationScreen = null
-        (screen?.parent as? ViewGroup)?.removeView(screen)
-        nativeGuidanceCoveredViews.forEach { (view, importance) ->
-            view.importantForAccessibility = importance
-        }
-        nativeGuidanceCoveredViews.clear()
+        screen?.dismiss()
     }
 
     private fun announceNativeGuidanceConfirmationError(message: String) {
@@ -8238,6 +8292,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         val action = nativeGuidanceConfirmationAction ?: return
         // Consume once before cancellation/UI callbacks can re-enter this method.
         nativeGuidanceConfirmationAction = null
+        nativeGuidanceConfirmationCurrent = null
         nativeGuidanceConfirmationGeneration++
         if (BuildConfig.DEBUG) android.util.Log.d("WalkSafeGuidanceStart", "confirmation=consumed start=$start")
         cancelVoiceCommandRecognition()
@@ -8477,7 +8532,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         cancelPendingFeedbackTerminalResolution()
         this@MainActivity.riskFeedbackComponents.delivery.resetDeliveryState()
         speechOutputController.resetTalkBackHoldsAfterPause()
-        if (::fieldSessionLog.isInitialized) fieldSessionLog.recordEvent("app_paused")
+        if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent("app_paused")
         if (
             ::fieldSessionLog.isInitialized &&
             permissionRecoveryGate.blocksAutomaticResourceStart
@@ -8489,7 +8544,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         if (::phoneMountingSensorProbe.isInitialized) phoneMountingSensorProbe.stop()
         if (::earthOrientationTracker.isInitialized) earthOrientationTracker.stop()
         this@MainActivity.riskFeedbackComponents.delivery.cancelPendingFeedbackDeliveries()
-        nonMetricAdvisoryPolicy.reset()
         resetTactileDotReferenceDelivery()
         tactileReferenceDelivery.resetCrosswalk()
         speechOutputController.closeActuator()
@@ -8842,7 +8896,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     private fun recordDepthAcquisitionFailuresIfDue(provider: ArCoreFrameProvider, nowElapsedRealtimeMs: Long) {
         val summary = provider.runtimeAcquisitionFieldLogSummaryIfDue(nowElapsedRealtimeMs) ?: return
         if (::fieldSessionLog.isInitialized) {
-            fieldSessionLog.recordEvent("depth_acquisition_failures", mapOf("state" to summary))
+            fieldSessionLog.offerDiagnosticEvent("depth_acquisition_failures", mapOf("state" to summary))
         }
     }
 
@@ -9166,7 +9220,25 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     private fun renderMainUi() = nativeWorkflowController.renderMainUi()
 
 
-    private fun captureNativeDestinationStartOwner(destination: DestinationSearchResult): (() -> Boolean)? = nativeStartAdmission.capture(destination)
+    private fun captureNativeDestinationStartOwner(destination: DestinationSearchResult): (() -> Boolean)? {
+        val owner = nativeStartAdmission.capture(destination)
+        if (BuildConfig.DEBUG) noteRouteContinuation(if (owner == null) "OWNER_NOT_CAPTURED" else "OWNER_CAPTURED")
+        if (!BuildConfig.DEBUG || owner == null) return owner
+        var previouslyCurrent = true
+        return {
+            val current = owner()
+            if (!current && previouslyCurrent) noteRouteContinuation("OWNER_NOT_CURRENT")
+            previouslyCurrent = current
+            current
+        }
+    }
+
+    private fun noteRouteContinuation(stage: String) {
+        navigationStateDebugLogger("WalkSafeRouteStart",
+            "attempt_ms=${guidancePreparationRequestedAtMs ?: -1L} stage=$stage page=${nativeUiPage.name} " +
+                "destination_pending=${pendingUiDestination != null} pending_page=${pendingNativeUiPage?.name ?: "NONE"} " +
+                "positioning_bound=${positioningCollectionBinding != null}")
+    }
 
     internal fun consumePendingNativeDestinationStart(): DestinationSearchResult? = nativeWorkflowController.consumePendingNativeDestinationStart()
 
@@ -9176,10 +9248,20 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         post: (Runnable) -> Unit = { callback ->
             val target = if (nativeUiPage == NativeUiPage.GUIDANCE)
                 nativeScreenPresenter.guidanceBinding().nativeGuidanceStatusText else nativeScreenPresenter.guidanceBinding().nativeDestinationConfirmationText
-            target.post(callback)
+            if (BuildConfig.DEBUG) {
+                noteRouteContinuation("CONTINUATION_POSTED")
+                target.post { noteRouteContinuation("CONTINUATION_CALLBACK"); callback.run() }
+            } else target.post(callback)
         },
-        navigationAdmitted: () -> Boolean = ::currentNavigationCollectionAllowsWork,
-        start: () -> Unit = ::startNativeDestinationGuidance,
+        navigationAdmitted: () -> Boolean = {
+            currentNavigationCollectionAllowsWork().also { allowed ->
+                if (BuildConfig.DEBUG) noteRouteContinuation(if (allowed) "ADMISSION_READY" else "ADMISSION_BLOCKED")
+            }
+        },
+        start: () -> Unit = {
+            if (BuildConfig.DEBUG) noteRouteContinuation("CONTINUATION_DISPATCHED")
+            startNativeDestinationGuidance()
+        },
     ) {
         nativeWorkflowController.postNativeDestinationStart(destination, post, navigationAdmitted, start)
     }
@@ -9565,10 +9647,10 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun showPage(page: NativeUiPage) { showNativeUiPage(page) }
                 override fun ensureVoicePermissionThenListen() { this@MainActivity.ensureVoicePermissionThenListen() }
                 override fun showHomeLockNotice(title: String, detail: String) { showHomeCardLockNotice(title, detail) }
-                override fun preparationDialogShowing(): Boolean {
-                    if (nativeGuidanceConfirmationScreen != null && nativeGuidanceConfirmationCurrent?.invoke() == false) dismissNativeGuidanceConfirmation()
-                    return nativePrewalkDialog?.isShowing == true || nativeGuidanceConfirmationScreen != null
-                }
+                // Sensor refreshes may momentarily invalidate a token. Keep the controls available;
+                // the explicit Start action rechecks live evidence before using the current token.
+                override fun preparationDialogShowing(): Boolean =
+                    nativePrewalkDialog?.isShowing == true || nativeGuidanceConfirmationScreen != null
                 override fun postStartup(action: () -> Unit) { firstRunOnboardingPresenter.readinessBinding().startupCapabilityText.post { action() } }
                 override fun cancelPendingFeatureEntry() { cancelNativePendingFeatureEntry() }
                 override fun showStatus(title: String, detail: String) { updateStatus(title, detail) }
@@ -9588,7 +9670,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 }
                 override fun beginDevelopmentGuidance(walk: WalkSessionSnapshot) { beginDevelopmentGuidanceImmediately(walk) }
                 override fun clearStartupRetryRequirement() { startupCapabilityRetryRequiresUserAction = false }
-                override fun confirmEnvironment() { confirmOfficialEnvironmentConditions() }
+                override fun confirmEnvironment() { confirmNativePrewalkEnvironment() }
                 override fun beginCalibration(request: NativePhoneMountingCheckRequest) {
                     if (nativeCalibrationOwnerCurrent(request)) {
                         voiceDataSettingsRecovery.ensurePendingKoreanSpeechProbeStarted()
@@ -9626,7 +9708,13 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun completePermissionRecoveryRecheck() { completePermissionRecoveryRecheckIfPossible() }
                 override fun discardAndStopEnvironmentCamera() { officialEnvironmentPreflightController.discardAfterRelease(); stopOfficialEnvironmentCameraPreflight() }
                 override fun clearPrewalkConsent() { nativePrewalkConsentEpoch = null; nativePrewalkConsentAtElapsedRealtimeMs = null }
-                override fun dismissPreparationDialog() { dismissNativeGuidanceConfirmation(); val dialog = nativePrewalkDialog; nativePrewalkDialog = null; dialog?.dismiss() }
+                override fun dismissPreparationDialog() {
+                    dismissNativeGuidanceConfirmation()
+                    val dialog = nativePrewalkDialog
+                    nativePrewalkDialog = null
+                    dialog?.dismiss()
+                    emulatorEnvironmentNoticeDialog?.dismiss()
+                }
                 override fun cancelPreparationSpeech() { cancelGuidancePreparationSpeech() }
                 override fun postFailureRetry(delayMs: Long, action: () -> Unit) { nativeScreenPresenter.guidanceBinding().nativeGuidanceStatusText.postDelayed({ action() }, delayMs) }
                 override fun publishSpeechFailure(message: String) { guidancePreparationController.reportVisibleFailure(message) }
@@ -9693,7 +9781,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             })
     }
 
-    private val nativeGuidanceSpeechFailure: String? get() = guidancePreparationController.visibleFailure
+    private val nativeGuidanceSpeechFailure: String?
+        get() = guidancePreparationController.visibleFailure ?: nativePrewalkController.visibleStartBlock
     private var nativePhoneMountingCheckRequest: NativePhoneMountingCheckRequest?
         get() = nativeWorkflowController.nativePhoneMountingCheckRequest
         set(value) { nativeWorkflowController.nativePhoneMountingCheckRequest = value }
@@ -9703,15 +9792,24 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
 
 
 
+    /** UX-only debug override; never fabricates or persists an education completion receipt. */
+    private fun canSkipEmulatorTraining(): Boolean =
+        emulatorDeviceCheckDebugOverride && firstRunOnboardingController.initialized &&
+            canSkipEmulatorTraining(firstRunOnboardingSnapshot)
+
+    private fun canSkipEmulatorTraining(snapshot: FirstRunOnboardingSnapshot): Boolean =
+        emulatorDeviceCheckDebugOverride && snapshot.flow == FirstRunOnboardingFlow.EMAIL_ACCOUNT_V4 &&
+            snapshot.stage == FirstRunOnboardingStage.FP004_TRAINING
+
     private fun shouldShowFirstRunPhonePosture(): Boolean =
-        firstRunOnboardingController.initialized &&
+        !canSkipEmulatorTraining() && firstRunOnboardingController.initialized &&
             priorityUserProfileController.policyInitialized &&
             firstRunOnboardingSnapshot.flow == FirstRunOnboardingFlow.EMAIL_ACCOUNT_V4 &&
             firstRunOnboardingSnapshot.stage == FirstRunOnboardingStage.FP004_TRAINING &&
             priorityUserOnboardingPolicy.snapshot().safetyEducationConsentComplete
 
     private fun shouldShowFirstRunEducation(): Boolean =
-        firstRunOnboardingController.initialized &&
+        !canSkipEmulatorTraining() && firstRunOnboardingController.initialized &&
             priorityUserProfileController.policyInitialized &&
             firstRunOnboardingSnapshot.flow == FirstRunOnboardingFlow.EMAIL_ACCOUNT_V4 &&
             firstRunOnboardingSnapshot.stage == FirstRunOnboardingStage.FP004_TRAINING &&
@@ -9727,8 +9825,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     private fun shouldShowNativeHome(): Boolean {
         if (!firstRunOnboardingController.initialized ||
             !priorityUserProfileController.policyInitialized || initialAppPermissionExitRequired ||
-            !firstRunOnboardingSnapshot.isComplete ||
-            !priorityUserOnboardingPolicy.snapshot().nativeEducationComplete) return false
+            (!canSkipEmulatorTraining() && (!firstRunOnboardingSnapshot.isComplete ||
+                !priorityUserOnboardingPolicy.snapshot().nativeEducationComplete))) return false
         val actorId = firstRunOnboardingSnapshot.verifiedActorBinding?.value ?: return false
         val process = GatewaySessionProcessCoordinator.snapshot()
         val currentSession = process.session ?: return false
@@ -9956,31 +10054,56 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         val walk = walkSessionLifecycle.snapshot()
         val none = DestinationGuidanceResumeAction.NONE
         if (nativeUiPage != NativeUiPage.GUIDANCE || !isActivityForeground || !walk.isForeground ||
-            walk.state != WalkSessionState.PAUSED ||
-            walk.recoveryStage != WalkSessionRecoveryStage.AWAITING_RESUME_CONFIRMATION ||
+            walk.state != WalkSessionState.PAUSED) return none
+        val request = nativePhoneMountingCheckRequest?.takeIf { it.checkRequest.epoch == walk.epoch }
+        val preflightFailed = officialEnvironmentPreflightPhase == OfficialEnvironmentPreflightPhase.FAILED ||
+            officialEnvironmentPreflightPhase == OfficialEnvironmentPreflightPhase.TIMED_OUT
+        if (walk.recoveryStage == WalkSessionRecoveryStage.RECHECK_REQUIRED) {
+            return if (request != null && !preflightFailed) DestinationGuidanceResumeAction.PREPARING
+                else DestinationGuidanceResumeAction.RECHECK
+        }
+        if (walk.recoveryStage != WalkSessionRecoveryStage.AWAITING_RESUME_CONFIRMATION ||
             walk.confirmationToken == null) return none
         if (startupCapabilityConfirmationPending || (walkSessionResumeController.promptPending &&
                 !walkSessionResumeController.awaitingResponseToDeliveredPrompt)) {
             return DestinationGuidanceResumeAction.PENDING
         }
-        val request = nativePhoneMountingCheckRequest ?: return none
+        if (request == null || preflightFailed) return DestinationGuidanceResumeAction.RECHECK
         if (!nativeGuidanceCalibrationSession.isReady(request)) return DestinationGuidanceResumeAction.PREPARING
         return if (isStartupCapabilityConfirmed()) DestinationGuidanceResumeAction.CONFIRM
             else DestinationGuidanceResumeAction.NOTICE
     }
 
-    /** Within awaiting-resume, stale/pending clicks are consumed; a missing native request can retry preparation. */
-    internal fun handleNativeGuidanceResumeAction(confirm: () -> Unit = ::confirmNativeGuidanceResumeFromTouch): Boolean {
+    /** A retained paused walk never falls through into the new-destination workflow. */
+    internal fun handleNativeGuidanceResumeAction(
+        recheck: () -> Unit = ::recheckNativeGuidanceResumeFromTouch,
+        confirm: () -> Unit = ::confirmNativeGuidanceResumeFromTouch,
+    ): Boolean {
         val walk = walkSessionLifecycle.snapshot()
-        if (nativeUiPage != NativeUiPage.GUIDANCE || walk.state != WalkSessionState.PAUSED ||
-            walk.recoveryStage != WalkSessionRecoveryStage.AWAITING_RESUME_CONFIRMATION) return false
-        if (!isActivityForeground || !walk.isForeground || walk.confirmationToken == null) return true
+        if (nativeUiPage != NativeUiPage.GUIDANCE || walk.state != WalkSessionState.PAUSED) return false
+        if (!isActivityForeground || !walk.isForeground) return true
         when (currentNativeGuidanceResumeAction()) {
             DestinationGuidanceResumeAction.CONFIRM, DestinationGuidanceResumeAction.NOTICE -> confirm()
-            DestinationGuidanceResumeAction.NONE -> return false
-            DestinationGuidanceResumeAction.PREPARING, DestinationGuidanceResumeAction.PENDING -> Unit
+            DestinationGuidanceResumeAction.RECHECK -> recheck()
+            DestinationGuidanceResumeAction.NONE, DestinationGuidanceResumeAction.PREPARING,
+            DestinationGuidanceResumeAction.PENDING -> Unit
         }
         return true
+    }
+
+    private fun recheckNativeGuidanceResumeFromTouch() {
+        val epoch = walkSessionLifecycle.snapshot().epoch
+        walkSessionResumeController.preferTouchConfirmation(epoch)
+        walkSessionResumeController.prepareConfirmationRetry()
+        startupCapabilityRetryRequiresUserAction = false
+        if (permissionRecoveryGate.blocksAutomaticResourceStart) {
+            resumePermissionRecoveryFromExplicitUserAction()
+            return
+        }
+        // Restart physical preflight and calibration, never confirm a stale resume token here.
+        cancelNativePrewalkPreparation(cancelFeatureEntry = false)
+        nativePrewalkController.beginFromHome()
+        refreshStartupCapabilityUi()
     }
 
     private fun confirmNativeGuidanceResumeFromTouch() {
@@ -10080,6 +10203,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         ).let { original -> original.copy(
             resumeAction = resumeAction,
             titleKo = when (resumeAction) {
+                DestinationGuidanceResumeAction.RECHECK -> "보행 재개 상태 다시 확인"
                 DestinationGuidanceResumeAction.PREPARING -> "보행 재개 준비 중"
                 DestinationGuidanceResumeAction.NOTICE -> "안전 제한 안내 확인 필요"
                 DestinationGuidanceResumeAction.CONFIRM -> "보행 안내 일시중지"
@@ -11191,6 +11315,15 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         if (initialAppPermissionExitRequired) return false
         if (developmentGuidanceStartBypassEnabled && shouldShowNativeHome()) return true
         if (developmentQuickStartEnabled) return this@MainActivity.developmentQuickStartController.developmentQuickStartSessionOrNull() != null
+        if (canSkipEmulatorTraining()) {
+            val process = GatewaySessionProcessCoordinator.snapshot()
+            val actor = firstRunOnboardingSnapshot.verifiedActorBinding?.value ?: return false
+            return shouldShowNativeHome() && postLoginDeviceCheckPassesFeatureGate() &&
+                process.session?.sessionScope == GatewaySessionScope.GENERAL &&
+                process.restoredFirstRunSnapshot?.verifiedActorBinding?.value == actor &&
+                permissionSessionPolicy.isAuthenticatedFor(actor) &&
+                priorityUserOnboardingPolicy.accountBlockReason() == null
+        }
         if (
             !firstRunOnboardingController.initialized ||
             !firstRunOnboardingSnapshot.mayEnterWalk ||
@@ -11559,7 +11692,8 @@ private fun observeWalkRuntimeResourceSafety(
                 trace.emit(event.copy(outcome = DeviceCheckTraceOutcome.STALE, reason = DeviceCheckTraceReason.NOT_CURRENT))
                 return@observeRuntimeCompletion
             }
-            if (authorityDeviceCheckResults.mayBeginAttempt()) {
+            val read = stage.toCompletableFuture().getNow(null)
+            if (read is DeviceCheckAuthorityRead.Ready || read is DeviceCheckAuthorityRead.NeedsCheck) {
                 trace.emit(event.copy(outcome = DeviceCheckTraceOutcome.SUCCEEDED))
                 action()
             } else {
@@ -12021,6 +12155,53 @@ private fun openPostLoginDeviceCheckSettings() = voiceDataSettingsRecovery.openP
 
     private fun confirmOfficialEnvironmentConditions() {
         officialEnvironmentController.confirmConditions()
+    }
+
+    private data class EmulatorEnvironmentNoticeScope(val actorId: String, val gatewayGeneration: Long)
+    private var emulatorEnvironmentNoticeAcknowledged: EmulatorEnvironmentNoticeScope? = null
+    private var emulatorEnvironmentNoticeDialog: AlertDialog? = null
+
+    private fun emulatorEnvironmentNoticeScope(): EmulatorEnvironmentNoticeScope? {
+        if (!canSkipEmulatorTraining()) return null
+        val actor = reporterUserId ?: return null
+        val gateway = GatewaySessionProcessCoordinator.snapshot()
+        if (gateway.session?.actorId != actor || gateway.storageBlocked || gateway.deletionRecoveryOnly) return null
+        return EmulatorEnvironmentNoticeScope(actor, gateway.generation)
+    }
+
+    private fun hasEmulatorEnvironmentNoticeAcknowledgement(): Boolean =
+        emulatorEnvironmentNoticeAcknowledged?.let { it == emulatorEnvironmentNoticeScope() } == true
+
+    private fun allowsDebugEducationSkipForWalk(): Boolean =
+        developmentQuickStartEnabled || hasEmulatorEnvironmentNoticeAcknowledgement()
+
+    private fun confirmNativePrewalkEnvironment() {
+        val scope = emulatorEnvironmentNoticeScope()
+        if (scope == null || emulatorEnvironmentNoticeAcknowledged == scope) {
+            confirmOfficialEnvironmentConditions()
+            return
+        }
+        val request = nativePhoneMountingCheckRequest ?: return
+        if (emulatorEnvironmentNoticeDialog?.isShowing == true) return
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("에뮬레이터 테스트 · 사용 범위")
+            .setMessage(OFFICIAL_ENVIRONMENT_SUPPORT_NOTICE_KO)
+            .setPositiveButton("사용 범위 확인") { _, _ ->
+                if (nativeCalibrationRequestCurrent(request) && emulatorEnvironmentNoticeScope() == scope) {
+                    emulatorEnvironmentNoticeAcknowledged = scope
+                    confirmOfficialEnvironmentConditions()
+                }
+            }
+            .setNegativeButton("취소") { _, _ ->
+                if (nativePhoneMountingCheckRequest === request) cancelNativePrewalkPreparation(cancelFeatureEntry = false)
+            }
+            .setOnCancelListener {
+                if (nativePhoneMountingCheckRequest === request) cancelNativePrewalkPreparation(cancelFeatureEntry = false)
+            }
+            .create()
+        emulatorEnvironmentNoticeDialog = dialog
+        dialog.setOnDismissListener { if (emulatorEnvironmentNoticeDialog === dialog) emulatorEnvironmentNoticeDialog = null }
+        dialog.show()
     }
 
     internal fun prepareOfficialEnvironmentGpsForPreflight(
@@ -12536,7 +12717,6 @@ private fun confirmPhoneMounting(method: PhoneMountingMethod) = phoneMountingInt
             fieldDiagnosticRecording.clearMetadata()
             frameSynthesisOwner.resetFrozenDepthPipeline { stepLengthEstimator.stepLengthM }
         }
-        nonMetricAdvisoryPolicy.reset()
         if (::debugBboxOverlay.isInitialized) {
             debugBboxOverlay.clear()
         }
@@ -12629,7 +12809,7 @@ private fun confirmPhoneMounting(method: PhoneMountingMethod) = phoneMountingInt
         },
         log = object : RawCollectionTransferController.Log {
             override fun isReady() = ::fieldSessionLog.isInitialized
-            override fun recordEvent(name: String, counters: Map<String, Long>) { fieldSessionLog.recordEvent(name, counters) }
+            override fun recordEvent(name: String, counters: Map<String, Long>) { fieldSessionLog.offerDiagnosticEvent(name, counters) }
         },
         postWalk = object : RawCollectionTransferController.PostWalk {
             override fun scheduleTransfers() = schedulePostWalkTransfers()
@@ -12728,7 +12908,7 @@ private fun confirmPhoneMounting(method: PhoneMountingMethod) = phoneMountingInt
         transitionWalkSession(WalkSessionEvent.EnteredForeground)
         if (::fieldSessionLog.isInitialized) {
             val snapshot = walkSessionLifecycle.snapshot()
-            fieldSessionLog.recordEvent(
+            fieldSessionLog.offerDiagnosticEvent(
                 "walk_session_foreground_returned",
                 mapOf(
                     "state" to snapshot.state.name,
@@ -12793,7 +12973,7 @@ private fun confirmPhoneMounting(method: PhoneMountingMethod) = phoneMountingInt
     },
     diagnostics = object : WalkTransitionDiagnostics {
         override fun available() = ::fieldSessionLog.isInitialized
-        override fun recordEvent(name: String, fields: Map<String, Any?>) = fieldSessionLog.recordEvent(name, fields)
+        override fun recordEvent(name: String, fields: Map<String, Any?>) = fieldSessionLog.offerDiagnosticEvent(name, fields)
     },
 )
 
@@ -13040,7 +13220,7 @@ private fun createWalkReadinessBlockController(): WalkReadinessBlockController =
         override fun voiceFeatureEnabled() = postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.VOICE_GUIDANCE)
         override fun offlineTtsAllowed(decision: WalkSafeStartupCapabilityDecision) = decision.allowsRequirement(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS)
         override fun priorityOnboarding(decision: WalkSafeStartupCapabilityDecision) = priorityUserOnboardingPolicy.evaluate(currentPriorityUserSupportEnvironment(decision))
-        override fun quickStartEnabled() = developmentQuickStartEnabled
+        override fun quickStartEnabled() = allowsDebugEducationSkipForWalk()
         override fun reporterUserId() = currentReporterUserId()
         override fun gatewayReadyForCurrentActor() = isGatewaySessionReadyForCurrentActor()
         override fun officialEnvironmentBlockReason() = this@MainActivity.officialEnvironmentBlockReason()
@@ -13056,7 +13236,10 @@ private fun createWalkReadinessBlockController(): WalkReadinessBlockController =
     },
 )
 
-private fun walkSessionReadinessBlockReason(decision: WalkSafeStartupCapabilityDecision): String? = walkReadinessBlockController.walkSessionReadinessBlockReason(decision)
+private fun walkSessionReadinessBlockReason(decision: WalkSafeStartupCapabilityDecision): String? =
+    walkReadinessBlockController.walkSessionReadinessBlockReason(decision) ?: if (
+        emulatorDeviceCheckDebugOverride && !runningDetectorVerifiedForOutput()
+    ) "인식 모델 준비가 확인되지 않았습니다. 홈의 ‘카메라 테스트’에서 두 모델을 먼저 점검하세요." else null
 
     private fun missingRequiredWalkSessionPermissions(
         action: WalkSessionAction,
@@ -13243,7 +13426,10 @@ private fun createWalkRuntimeActivationController(): WalkRuntimeActivationContro
         override fun observeResourceSafety(epoch: WalkRuntimeEpoch) = observeWalkRuntimeResourceSafety(epoch)
         override fun activateOfficialEnvironment() = activateOfficialEnvironmentRuntime()
         override fun activatePhoneMounting() = activatePhoneMountingRuntime()
-        override fun startNavigation() = startNavigationServicesIfNeeded()
+        override fun startNavigation() {
+            startNavigationServicesIfNeeded()
+            if (BuildConfig.DEBUG) noteRouteContinuation("WALK_ACTIVATION_NAVIGATION")
+        }
         override fun startHandsFreeVoice() = maybeStartHandsFreeVoiceService()
         override fun recordGuidancePreparationStage(stage: String) = this@MainActivity.recordGuidancePreparationStage(stage)
         override fun refreshReadinessUi() = refreshStartupCapabilityUi()
@@ -13523,8 +13709,9 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
     private fun currentReporterUserId(): String? {
         if (developmentQuickStartEnabled) return this@MainActivity.developmentQuickStartController.developmentQuickStartSessionOrNull()?.actorId
         if (!firstRunOnboardingComplete()) return null
-        val verifiedActorId =
-            firstRunOnboardingSnapshot.reporterActorBinding?.value ?: return null
+        val onboarding = firstRunOnboardingSnapshot
+        val verifiedActorId = (if (canSkipEmulatorTraining()) onboarding.verifiedActorBinding
+            else onboarding.reporterActorBinding)?.value ?: return null
         if (!priorityUserProfileController.policyInitialized) return null
         return reporterUserId.takeIf {
             it == verifiedActorId &&
@@ -13917,7 +14104,7 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
             !cameraFallbackRunning
         ) return
         if (!cameraFallbackController.markFrameAnalyzed(CameraFallbackLease(expectedWalkEpoch, fallbackGeneration))) return
-        fieldSessionLog.recordEvent(
+        fieldSessionLog.offerDiagnosticEvent(
             "camera_non_metric_frame_analyzed",
             mapOf(
                 "loaded_model" to (primaryDetectorLifecycleController.metadata().loadedModelKey ?: "none"),
@@ -13935,7 +14122,7 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
         advisoryGate: NonMetricAdvisoryGate,
         nowMs: Long,
     ) {
-        fieldSessionLog.appendCameraNonMetricSample(
+        fieldSessionLog.offerDiagnosticCameraSample(
             CameraNonMetricFieldSample(
                 elapsedRealtimeMs = nowMs,
                 inferenceMs = result.timing.totalMs ?: return,
@@ -13978,44 +14165,6 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
             decision.epoch == epoch &&
             decision.disposition != WalkRuntimeSafetyDisposition.SAFE_STOP_LATCHED &&
             decision.disposition != WalkRuntimeSafetyDisposition.IGNORED_OBSERVATION
-    }
-
-    private fun recordCameraFallbackAdvisoryDelivery(action: NonMetricObstacleAdvisoryAction, nowMs: Long) {
-        fieldSessionLog.recordEvent(
-            "camera_non_metric_advisory_emitted",
-            mapOf(
-                "direction" to action.direction.name,
-                "loaded_model" to (primaryDetectorLifecycleController.metadata().loadedModelKey ?: "none"),
-                "model_fallback_used" to primaryDetectorLifecycleController.metadata().fallbackUsed,
-                "metric" to false,
-                "tmap_authoritative" to true,
-                "tmap_route_active" to currentCameraFallbackAdvisoryGate(nowMs).tmapRouteActive,
-                "reports_allowed" to false,
-            ),
-        )
-    }
-
-    /** Uses the same policy and mounting lock as CameraX speech delivery. */
-    internal fun completeCameraFallbackAdvisory(
-        action: NonMetricObstacleAdvisoryAction, nowMs: Long, ownerCurrent: () -> Boolean,
-    ): Boolean = cameraAdvisoryDelivery.complete(action, nowMs, ownerCurrent)
-
-    private fun isCameraFallbackAdvisoryOwnerCurrent(
-        expectedWalkEpoch: WalkRuntimeEpoch,
-        fallbackGeneration: Int,
-        lifecycleGeneration: Int,
-        nowMs: Long,
-    ): Boolean = cameraEnvironmentOutputsAllowed() && phoneMountingOutputsAllowed &&
-            isCameraFallbackLeaseCurrent(
-                expectedWalkEpoch,
-                fallbackGeneration,
-                requireRunning = true,
-            ) &&
-            lifecycleGeneration == feedbackLifecycleGeneration &&
-            currentAndroidLocalTactileTier(nowMs) == AndroidLocalTactileTier.CAMERA_IMU_NON_METRIC
-
-    private fun currentAndroidLocalTactileTier(nowMs: Long): AndroidLocalTactileTier {
-        return resolveAndroidLocalTactileTier(currentCameraFallbackAdvisoryGate(nowMs))
     }
 
     private fun currentCameraFallbackAdvisoryGate(nowMs: Long): NonMetricAdvisoryGate {
@@ -14717,6 +14866,22 @@ generation != cameraFallbackGeneration
         val config = reportRuntimeConfig
         if (runtime == null || config == null || !runtime.pair.proof.isCurrent() || !runtime.consumerLease.permits() ||
             !postLoginDeviceCheckController.passesFeatureGate()) {
+            if (emulatorDeviceCheckDebugOverride && postLoginDeviceCheckSnapshot.state in
+                setOf(PostLoginDeviceCheckState.NOT_RUN, PostLoginDeviceCheckState.FAIL)) {
+                val binding = postLoginDeviceCheckController.currentSessionBinding() ?: return
+                AlertDialog.Builder(this)
+                    .setTitle("에뮬레이터 인식 모델 준비")
+                    .setMessage("두 모델을 실제로 실행해 함께 쓸 수 있는지 점검합니다. 이 테스트에서는 마이크 호출어 점검을 생략하고 핸즈프리 기능은 사용하지 않습니다.")
+                    .setPositiveButton("모델 점검 시작") { _, _ ->
+                        if (postLoginDeviceCheckController.isSessionBindingLive(binding)) {
+                            bindPostLoginDeviceCheckSession(binding.actorId, binding.sessionGeneration)
+                            beginPostLoginDeviceCheckFromUserAction(binding)
+                        }
+                    }
+                    .setNegativeButton("취소", null)
+                    .show()
+                return
+            }
             updateStatus("기기 점검 필요", "두 인식 모델의 준비를 확인한 뒤 카메라를 열어 주세요.")
             return
         }
@@ -14807,7 +14972,7 @@ generation != cameraFallbackGeneration
                     shouldShowNativeHome() && !isDestroyed && !isFinishing
                 if (result.isFailure || !current) { fail(); return@runOnUiThread }
                 try {
-                    startActivityForResult(Intent().setClassName(this, "$packageName.CameraTestActivity")
+                    startActivityForResult(Intent().setClassName(this, "${MainActivity::class.java.packageName}.CameraTestActivity")
                         .putExtra(kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionPairTransfers.EXTRA_TICKET,
                             ticket.id), cameraPairRequestCode)
                     cameraEntryReleasePending = false
@@ -14856,6 +15021,7 @@ generation != cameraFallbackGeneration
         recognitionDisplayOwner = walkSessionLifecycle.snapshot().epoch to GatewaySessionProcessCoordinator.snapshot().generation
         recognitionDisplayFrame = null
         recognitionDisplayContext = null
+        recognitionFallbackSource = null
         recognitionCameraAtMs = Long.MIN_VALUE
         recognitionCameraTimestampNs = Long.MIN_VALUE
         recognitionDisplayGeneration++
@@ -14872,6 +15038,7 @@ generation != cameraFallbackGeneration
         recognitionDisplayOwner = null
         recognitionDisplayFrame = null
         recognitionDisplayContext = null
+        recognitionFallbackSource = null
         recognitionControls.removeCallbacks(recognitionRefresh)
         recognitionControls.visibility = View.GONE
         recognitionOverlay.clear()
@@ -14890,26 +15057,48 @@ generation != cameraFallbackGeneration
     private fun renderRecognitionDisplay() {
         if (!recognitionDisplayOpen) return
         recognitionControls.removeCallbacks(recognitionRefresh)
-        if (!recognitionDisplayOwnerCurrent()) { closeRecognitionDisplay(restoreFocus = false); return }
+        val generation = primaryDetectorOwner.projection().frameGeneration.toLong()
+        if (!recognitionDisplayOwnerCurrent()) {
+            recognitionDiagnostics.note(generation, RecognitionStageReason.DISPLAY_RENDER_OWNER)
+            closeRecognitionDisplay(restoreFocus = false)
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         val running = isWalkSessionRuntimeActive()
         val cameraFresh = recognitionCameraAtMs >= 0L && now - recognitionCameraAtMs in 0L..GuidanceRecognitionDisplay.MAX_AGE_MS
         recognitionDisplayContext?.let { source ->
             if (source.viewportWidth != surfaceWidth || source.viewportHeight != surfaceHeight ||
                 source.geometryVersion != synchronized(frameStateLock) { visualGeometryVersion }) {
+                recognitionDiagnostics.note(generation, RecognitionStageReason.DISPLAY_RENDER_GEOMETRY)
                 recognitionDisplayFrame = null
                 recognitionDisplayContext = null
+            }
+        }
+        recognitionFallbackSource?.let { source ->
+            if (!source.current() || source.width != cameraFallbackPreviewView.width ||
+                source.height != cameraFallbackPreviewView.height ||
+                (source.transform != null && source.transform != cameraFallbackPreviewView.sensorToViewTransform)) {
+                recognitionDiagnostics.note(generation, RecognitionStageReason.DISPLAY_RENDER_GEOMETRY)
+                recognitionDisplayFrame = null
+                recognitionFallbackSource = null
             }
         }
         val frame = recognitionDisplayFrame.takeIf { running }
         val visible = frame?.visibleItems(now).orEmpty().takeIf { cameraFresh }.orEmpty()
         val unknown = if (!running || !cameraFresh) emptyList() else freshUnknownFeedbackBatches(now).flatMap { batch ->
-            batch.outputs.take(3).map { output -> GuidanceRecognitionDisplay.item(output.className,
-                output.detectionConfidence, null, batch.sourceCapturedAtElapsedRealtimeNs / 1_000_000L,
-                output, unknown = true, validUntilMs = batch.validUntilElapsedRealtimeMs) }
+            batch.outputs.asSequence().filterNot { it.isMeasuredProximityWarning() }.take(3).map { output ->
+                GuidanceRecognitionDisplay.item(output.className, output.detectionConfidence, null,
+                    batch.sourceCapturedAtElapsedRealtimeNs / 1_000_000L, output, unknown = true,
+                    validUntilMs = batch.validUntilElapsedRealtimeMs)
+            }.toList()
         }.filter { it.current(now) }.take(3)
-        val text = GuidanceRecognitionDisplay.status(frame, now, cameraFresh, running) +
-            if (unknown.isEmpty()) "" else "\n미학습 경고 후보 ${unknown.size}개\n" + unknown.joinToString("\n") { it.label(now) }
+        val historicalSamText = if (running && cameraFresh && unknownCaptureCoordinatorLazy.isInitialized()) {
+            unknownCaptureCoordinator.historicalSamDisplay()?.takeIf { it.capturedAtElapsedRealtimeMs <= now }?.let {
+                "\nSAM 검출 ${it.maskCount}개 · ${now - it.capturedAtElapsedRealtimeMs}ms 전 영상 (현재 경고 아님)"
+            }.orEmpty()
+        } else ""
+        val text = GuidanceRecognitionDisplay.status(frame, now, cameraFresh, running) + historicalSamText +
+            (if (unknown.isEmpty()) "" else "\n미학습 측정 후보 ${unknown.size}개\n" + unknown.joinToString("\n") { it.label(now) })
         if (recognitionStatus.text.toString() != text) recognitionStatus.text = text
         // Conceal a frozen camera texture on pause/loss without pausing or clearing the camera itself.
         recognitionOverlay.setBackgroundColor(if (running && cameraFresh) android.graphics.Color.TRANSPARENT else android.graphics.Color.BLACK)
@@ -14919,6 +15108,15 @@ generation != cameraFallbackGeneration
         } }
         if (boxes.isEmpty()) recognitionOverlay.clear() else recognitionOverlay.updateMapped(boxes,
             requireNotNull(frame).capturedAtMs, frame.capturedAtMs, animate = false)
+        recognitionDiagnostics.note(generation, when {
+            !running -> RecognitionStageReason.DISPLAY_RENDER_INACTIVE
+            !cameraFresh -> RecognitionStageReason.DISPLAY_RENDER_CAMERA_STALE
+            frame == null || frame.count == null -> RecognitionStageReason.DISPLAY_RENDER_PENDING
+            !frame.current(now) -> RecognitionStageReason.DISPLAY_RENDER_EXPIRED
+            visible.isEmpty() -> RecognitionStageReason.DISPLAY_RENDER_NO_VISIBLE_ITEMS
+            boxes.isEmpty() -> RecognitionStageReason.DISPLAY_RENDER_TEXT_ONLY
+            else -> RecognitionStageReason.DISPLAY_RENDER_BOXES
+        })
         val deadlines = (visible + unknown).flatMap { listOfNotNull(it.validUntilMs, it.distanceUntilMs) } +
             listOfNotNull(frame?.let { it.capturedAtMs + GuidanceRecognitionDisplay.MAX_AGE_MS },
                 recognitionCameraAtMs.takeIf { it >= 0 }?.let { it + GuidanceRecognitionDisplay.MAX_AGE_MS })
@@ -16398,7 +16596,7 @@ private fun createWalkSessionCleanupController(): WalkSessionCleanupController =
         }
         override fun cancelOriginalUploads() = cancelActivityOriginalUploads()
         override fun recordOutputsCancelled(reason: String) {
-            if (::fieldSessionLog.isInitialized) fieldSessionLog.recordEvent("walk_session_outputs_cancelled", mapOf("reason" to reason))
+            if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent("walk_session_outputs_cancelled", mapOf("reason" to reason))
         }
     },
 )
@@ -16437,7 +16635,7 @@ private fun performWalkSessionSafetyStopCleanup(
         }
         destinationSearchController.clearPendingVoiceQuery()
         this@MainActivity.riskFeedbackComponents.delivery.resetForNewWalk()
-        nonMetricAdvisoryPolicy.reset()
+        lastSupplementalObstacleAdmission = -1
         resetTactileDotReferenceDelivery()
         tactileReferenceDelivery.resetCrosswalk()
         speechOutputController.resetTalkBackForNewWalk()
@@ -16541,6 +16739,7 @@ private fun performWalkSessionSafetyStopCleanup(
         expectedRuntimeMetricGeneration: Long? = null,
         qualitativeOutput: TrackedObjectDepth? = null,
         qualitativeRuntimeReady: Boolean = false,
+        allowMeasuredProximity: Boolean = false,
         observeRuntimeAr: () -> RuntimeArObservation = ::captureRuntimeArObservation,
     ): DeviceGateState {
         val runtimeMetricReady = currentRuntimeMetricOutputAllowsWork(expectedRuntimeMetricGeneration, observeRuntimeAr) &&
@@ -16550,6 +16749,13 @@ private fun performWalkSessionSafetyStopCleanup(
             arSessionOwner.observe().generation == expectedRuntimeMetricGeneration &&
             currentArCoreQualitativeFeedbackAllowsWork(SystemClock.elapsedRealtime())
         val runtimeReady = runtimeMetricReady || runtimeQualitativeReady
+        val freshMetricEvidence = if (bestOutput == null || !bestOutput.source.metric) false
+        else if (allowMeasuredProximity && bestOutput.isMeasuredProximityWarning()) {
+            val now = SystemClock.elapsedRealtime()
+            val epoch = walkSessionLifecycle.currentRuntimeEpochOrNull()
+            epoch != null && bestOutput.measuredProximityRejection(now) == null &&
+                supplementalObstacleSpeechAllowed(epoch, now)
+        } else bestOutput.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE
         return DeviceGateState(
             cameraPermissionGranted = hasCameraPermission(),
             arCoreSupported = arCoreSupported && runtimeReady,
@@ -16557,10 +16763,7 @@ private fun performWalkSessionSafetyStopCleanup(
             tfliteConfigLoaded = primaryDetectorLifecycleController.metadata().configLoaded,
             detectorAvailable = runningDetectorVerifiedForOutput(),
             arSessionRunning = runtimeReady,
-            freshDepthObject = runtimeMetricReady &&
-                bestOutput != null &&
-                bestOutput.source.metric &&
-                bestOutput.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE,
+            freshDepthObject = runtimeMetricReady && freshMetricEvidence,
             freshQualitativeObject = runtimeReady &&
                 qualitativeOutput?.isCurrentQualitativeCaution(SystemClock.elapsedRealtime()) == true,
             staleReason = staleReason,
@@ -18093,8 +18296,18 @@ private fun performWalkSessionSafetyStopCleanup(
     private fun retainRouteAfterRerouteFailure(message: String) =
         routeAcquisitionController.retainRouteAfterRerouteFailure(message)
 
+    private var latestRouteWaitingDiagnostic: String? = null
+
     private fun updateNavigationStatus(text: String) {
         val state = text.trim().substringBefore(' ').take(FIELD_STATUS_MAX_LENGTH).ifBlank { "navigation=unknown" }
+        if (BuildConfig.DEBUG) {
+            val detail = GuidanceDiagnosticMetadata.routeWaitingDetail(text)
+            if (detail != latestRouteWaitingDiagnostic) {
+                latestRouteWaitingDiagnostic = detail
+                if (detail != null) navigationStateDebugLogger("WalkSafeRouteStart",
+                    "attempt_ms=${guidancePreparationRequestedAtMs ?: -1L} $detail")
+            }
+        }
         if (state != latestNavigationState) {
             if (BuildConfig.DEBUG && state.startsWith("navigation=")) {
                 navigationStateDebugLogger("WalkSafeNavigation", "state=$state")
@@ -18103,7 +18316,7 @@ private fun performWalkSessionSafetyStopCleanup(
             GuidanceDiagnosticMetadata.navigationStatus(text)?.let { recordGuidanceDiagnosticEvent(it.name, it.fields) }
             refreshHomeRouteStatus()
             if (::fieldSessionLog.isInitialized) {
-                fieldSessionLog.recordEvent("navigation_state_changed", mapOf("state" to state))
+                fieldSessionLog.offerDiagnosticEvent("navigation_state_changed", mapOf("state" to state))
             }
         }
         if (::navigationStatusText.isInitialized) {
@@ -18551,7 +18764,7 @@ private fun performWalkSessionSafetyStopCleanup(
                     "현장 로그 시작 보류",
                     "서버 용량 상태를 확인한 뒤 새 원본 수집 세션을 시작할 수 있습니다.",
                 )
-                fieldSessionLog.recordEvent(
+                fieldSessionLog.offerDiagnosticEvent(
                     "field_log_start_blocked_gateway_capacity",
                     mapOf(
                         "availability" to capacityAdmission.availability.name,
@@ -18655,7 +18868,7 @@ private fun performWalkSessionSafetyStopCleanup(
     }
 
     private fun isFieldSessionActive(): Boolean {
-        return ::fieldSessionLog.isInitialized && fieldSessionLog.isActive()
+        return ::fieldSessionLog.isInitialized && fieldSessionLog.diagnosticSessionId() != null
     }
 
     private fun updateFieldSessionLogButton() {
@@ -18665,7 +18878,7 @@ private fun performWalkSessionSafetyStopCleanup(
             fieldSessionLogButton.isEnabled = false
             return
         }
-        val sessionId = fieldSessionLog.activeSessionId()
+        val sessionId = fieldSessionLog.diagnosticSessionId()
         if (this@MainActivity.riskFeedbackComponents.delivery.rejectionFieldSessionId() != sessionId) {
             this@MainActivity.riskFeedbackComponents.delivery.setRejectionFieldSession(sessionId)
             resetFeedbackOutputRejectionDiagnostics()

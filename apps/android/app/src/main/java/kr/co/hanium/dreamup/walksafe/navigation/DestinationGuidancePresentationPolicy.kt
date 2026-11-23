@@ -13,7 +13,7 @@ data class GuidanceFeatureDisplayInput(
 )
 
 /** Touch presentation only; confirmation always rechecks the current session token. */
-enum class DestinationGuidanceResumeAction { NONE, PREPARING, NOTICE, CONFIRM, PENDING }
+enum class DestinationGuidanceResumeAction { NONE, RECHECK, PREPARING, NOTICE, CONFIRM, PENDING }
 
 data class DestinationGuidancePresentation(
     val stage: DestinationGuidanceDisplayStage,

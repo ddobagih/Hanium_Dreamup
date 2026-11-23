@@ -25,6 +25,8 @@ internal class NativePrewalkController(
 ) {
     var actorId: String? = null
         private set
+    var visibleStartBlock: String? = null
+        private set
     private var confirmationPosted = false
     private var continuationPosted = false
     private var diagnosticState: String? = null
@@ -151,6 +153,7 @@ internal class NativePrewalkController(
             recordGate("LOCATION_ACCESS_UNAVAILABLE", epoch)
             announceFailure(request)
             actions.retryPreparation(request)
+            updateVisibleStartBlock(checks.failureSpeech())
             return
         }
         if (!actions.calibrationReady(request)) {
@@ -161,6 +164,7 @@ internal class NativePrewalkController(
             recordGate("MEASUREMENT_FAILED_OR_TIMED_OUT", epoch)
             announceFailure(request)
             actions.retryPreparation(request)
+            updateVisibleStartBlock(checks.failureSpeech())
             return
         }
         if (checks.environmentReadiness(epoch) != WalkSessionReadinessStatus.READY || checks.mountingReadiness(epoch) != WalkSessionReadinessStatus.READY) {
@@ -169,18 +173,23 @@ internal class NativePrewalkController(
             return
         }
         val decision = checks.startupDecision() ?: run { recordGate("WAIT_STARTUP_DECISION", epoch); return }
+        val blockReason = if (!decision.mayConfirmAndStart) decision.noticeKo else checks.readinessBlockReason(decision)
         if (permissionRecoveryPreparation) {
-            if (decision.mayConfirmAndStart && checks.readinessBlockReason(decision) == null) {
-                actions.completePermissionRecoveryRecheck()
-            }
+            if (blockReason == null) actions.completePermissionRecoveryRecheck()
             return
         }
-        if (!decision.mayConfirmAndStart || walk.confirmationToken == null || checks.readinessBlockReason(decision) != null ||
-            confirmationPosted || actions.preparationDialogShowing() || checks.confirmationPending() || checks.startupConfirmed()) {
+        if (blockReason != null) {
             recordGate("WAIT_CONFIRMATION_OR_READINESS", epoch)
+            updateVisibleStartBlock(blockReason)
             return
         }
         val token = walk.confirmationToken
+        if (token == null || confirmationPosted || actions.preparationDialogShowing() ||
+            checks.confirmationPending() || checks.startupConfirmed()) {
+            recordGate("WAIT_CONFIRMATION_OR_READINESS", epoch)
+            updateVisibleStartBlock(null)
+            return
+        }
         recordGate("POST_START_CONFIRMATION", epoch)
         confirmationPosted = true
         actions.postStartup {
@@ -203,10 +212,18 @@ internal class NativePrewalkController(
                 return@postStartup
             }
             val current = {
+                val liveWalk = scope.walk()
+                val liveReadiness = liveWalk.confirmationToken?.readiness
+                // Refreshes of the same plan may replace the token every few seconds while the
+                // operator reads the prompt. Use the live token; never carry one across a check failure.
                 workflow.nativePrewalkStartEpoch == epoch && workflow.nativePhoneMountingCheckRequest == request &&
+                    (request.destination == null || request.destination == workflow.pendingUiDestination) &&
                     scope.foreground() && scope.reporterId() == request.actorId &&
-                    scope.gatewayGeneration() == request.gatewayGeneration && scope.walk().epoch == epoch &&
-                    scope.walk().confirmationToken == token && checks.startupDecision() == decision &&
+                    scope.gatewayGeneration() == request.gatewayGeneration && liveWalk.epoch == epoch &&
+                    liveWalk.state in setOf(WalkSessionState.READY, WalkSessionState.PAUSED) &&
+                    liveReadiness != null && liveReadiness.plan == token.readiness.plan &&
+                    liveReadiness.isReadyAt(elapsedRealtimeMs()) &&
+                    checks.startupDecision() == decision &&
                     checks.firstRunComplete() && !checks.preflightFailedOrTimedOut() && !checks.startupRetryRequired() &&
                     checks.readinessBlockReason(decision) == null &&
                     checks.environmentReadiness(epoch) == WalkSessionReadinessStatus.READY &&
@@ -220,6 +237,15 @@ internal class NativePrewalkController(
                 }
             }
         }
+        updateVisibleStartBlock(null)
+    }
+
+    private fun updateVisibleStartBlock(reason: String?) {
+        if (permissionRecoveryPreparation) return
+        val message = reason?.let { "보행 안내를 시작하지 않았습니다. $it" }
+        if (visibleStartBlock == message) return
+        visibleStartBlock = message
+        actions.renderMain()
     }
 
     fun recordGate(stage: String, epoch: WalkRuntimeEpoch) {
@@ -243,6 +269,7 @@ internal class NativePrewalkController(
         }
         workflow.nativePrewalkStartEpoch = null
         permissionRecoveryPreparation = false
+        visibleStartBlock = null
         actions.clearPrewalkConsent()
         actorId = null
         confirmationPosted = false

@@ -113,7 +113,6 @@ internal interface RuntimeCameraFrameRetirement {
     fun clearDetectionSnapshot()
     fun resetPacing()
     fun clearMetadata()
-    fun resetNonMetricPolicy()
 }
 
 internal data class PendingRuntimeCameraFallbackStart(

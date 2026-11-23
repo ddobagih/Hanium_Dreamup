@@ -93,6 +93,7 @@ class YoloEndToEndOutputParserTest {
         val detections = parser.parse(output)
 
         assertEquals(4, detections.size)
+        assertEquals(listOf(4, 0, 1, 9), detections.map { it.rawYoloClassId })
         assertEquals("passenger_car", detections[0].className)
         assertEquals("linear_tactile_paving", detections[1].className)
         assertEquals("damaged_linear_tactile_paving", detections[2].className)
@@ -186,6 +187,45 @@ class YoloEndToEndOutputParserTest {
 
         assertTrue(parser.parse(output).isEmpty())
         assertTrue(parser.parseRaw(output).isEmpty())
+    }
+
+    @Test
+    fun letterboxPaddingCannotSuppressThePartiallyVisiblePerson() {
+        val transform = LetterboxTransform(384, 768, 768, 1f, 192f, 0f)
+        assertPaddingCannotSuppressVisiblePerson(transform, null, 192f, 0f, 3f / 384f)
+    }
+
+    @Test
+    fun sourceCropPaddingCannotSuppressThePartiallyVisiblePerson() {
+        val transform = LetterboxTransform(768, 768, 768, 1f, 0f, 0f)
+        val crop = YuvCropRect(384, 0, 768, 768)
+        assertPaddingCannotSuppressVisiblePerson(transform, crop, 384f, .5f, 3f / 768f)
+    }
+
+    private fun assertPaddingCannotSuppressVisiblePerson(
+        transform: LetterboxTransform,
+        crop: YuvCropRect?,
+        validLeft: Float,
+        expectedLeft: Float,
+        expectedWidth: Float,
+    ) {
+        val parser = YoloEndToEndOutputParser(768, { if (it == 20) "person" else null }, { .2f },
+            pixelCoordinates = true)
+        val output = FloatArray(300 * 6)
+        // Same class, IoU above .97, but only the weaker box has any pixels in valid content.
+        row(output, 0, 0f, 192f, validLeft, 480f, .95f, 20f)
+        row(output, 1, 0f, 192f, validLeft + 3f, 480f, .8f, 20f)
+        assertEquals(.95f, parser.parse(output).single().detectionConfidence, 0f)
+
+        val image = requireNotNull(transform.modelDetectionToImageDetection(
+            parser.parse(output, transform, crop).single(),
+        ))
+        val visible = if (crop == null) image else requireNotNull(
+            crop.toValidSensorDetection(image, transform.imageWidth, transform.imageHeight),
+        )
+        assertEquals(.8f, visible.detectionConfidence, 0f)
+        assertEquals(expectedLeft, visible.bboxNorm.x, 0f)
+        assertEquals(expectedWidth, visible.bboxNorm.width, 0f)
     }
 
     private fun row(

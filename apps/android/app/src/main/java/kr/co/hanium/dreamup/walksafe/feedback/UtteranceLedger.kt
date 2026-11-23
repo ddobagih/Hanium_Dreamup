@@ -24,6 +24,7 @@ internal data class UtteranceRecord(
     val requiresExplicitTerminalCallback: Boolean = false,
     val started: Boolean = false,
     val watchdog: Runnable? = null,
+    val supplementalObstacleWarning: Boolean = false,
 )
 
 /**

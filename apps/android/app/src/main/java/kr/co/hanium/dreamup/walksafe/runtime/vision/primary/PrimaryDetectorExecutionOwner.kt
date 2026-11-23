@@ -21,6 +21,7 @@ import kr.co.hanium.dreamup.walksafe.inference.NativeDetectorFlight
 import kr.co.hanium.dreamup.walksafe.inference.NoopAndroidFrameDetector
 import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
 import kr.co.hanium.dreamup.walksafe.inference.PrimaryTransferredDetector
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageExport
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionTransferResult
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRole
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRetirementSnapshot
@@ -70,7 +71,12 @@ internal class PrimaryDetectorExecutionOwner(
     private val sourceAgeMs: Long = 800L,
 ) {
     @Volatile private var detector: AndroidFrameDetector = NoopAndroidFrameDetector()
+    val recognitionDiagnostics = RecognitionStageExport()
     @Volatile private var frameGeneration = 0
+        set(value) {
+            recognitionDiagnostics.retireTo(value.toLong())
+            field = value
+        }
     @Volatile private var loadGeneration = 0L
     private var closing = false
     private var reloadReleasePending: AndroidFrameDetector? = null

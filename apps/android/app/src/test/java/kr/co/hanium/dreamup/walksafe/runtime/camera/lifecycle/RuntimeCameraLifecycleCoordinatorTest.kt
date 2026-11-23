@@ -325,7 +325,6 @@ class RuntimeCameraLifecycleCoordinatorTest {
             override fun clearDetectionSnapshot(){events+="clear_snapshot"}
             override fun resetPacing(){events+="pacing"}
             override fun clearMetadata(){events+="clear_metadata"}
-            override fun resetNonMetricPolicy(){events+="reset_non_metric"}
         }
         val coordinator=RuntimeCameraLifecycleCoordinator(lock,Any(),owner,Purpose.NONE,Purpose.RUNTIME,
             {error("No fallback SDK should be started by this fixture")},{walk},admission,platform,renderer,metric,readiness,presentation,frames,{clockReads++;now}, sourceChanged = { onSourceChanged() })

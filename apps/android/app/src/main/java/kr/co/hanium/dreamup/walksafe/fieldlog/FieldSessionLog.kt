@@ -14,6 +14,11 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kr.co.hanium.dreamup.walksafe.MetadataCaptureLogEntry
 import kr.co.hanium.dreamup.walksafe.debuglog.MetadataLogJsonEncoder
 import kr.co.hanium.dreamup.walksafe.feedback.FieldSpeechOutputStorageProvider
@@ -71,6 +76,12 @@ interface FieldSessionLog : Closeable {
     fun appendCameraNonMetricSample(sample: CameraNonMetricFieldSample)
     fun recordEvent(name: String, fields: Map<String, Any?> = emptyMap())
     fun statusText(): String
+    /** Non-authoritative diagnostics. Activity callers use these, not archive queries or writes. */
+    fun diagnosticSessionId(): String? = null
+    fun diagnosticStatusText(): String = "field-log=unavailable"
+    fun offerDiagnosticEvent(name: String, fields: Map<String, Any?> = emptyMap()) = Unit
+    fun offerDiagnosticTelemetry(entry: MetadataCaptureLogEntry, runtime: FieldRuntimeSnapshot) = Unit
+    fun offerDiagnosticCameraSample(sample: CameraNonMetricFieldSample) = Unit
     fun purgeAll(): Boolean
     fun blockActiveSessionRestore(): Boolean = true
     /** Admission-only privacy fence. Implementations must not perform file or crypto I/O. */
@@ -129,7 +140,21 @@ internal class PersistentFieldSessionLog(
     private val directorySync: (File) -> Boolean = ::syncDirectory,
     private val initializeArchive: Boolean = true,
 ) : FieldSessionLog {
+    private class DiagnosticWindow(val sessionId: String, val startedAtMs: Long)
+    private val diagnosticAdmission = Any()
+    @Volatile private var diagnosticWindow: DiagnosticWindow? = null
+    private var diagnosticSuspensions = 0 // guarded by diagnosticAdmission
+    private var diagnosticClosed = false // guarded by diagnosticAdmission
+    private val diagnosticDrops = AtomicLong()
+    private val diagnosticWorker = ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
+        ArrayBlockingQueue(64), { task ->
+            Thread(task, "walksafe-field-diagnostics").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+        }).apply { allowCoreThreadTimeOut(true) }
     private var active: SessionState? = null
+        set(value) {
+            field = value
+            if (value == null) diagnosticWindow = null
+        }
     private var lastTelemetryAtMs = Long.MIN_VALUE
     private var lastCameraNonMetricSampleElapsedRealtimeMs = Long.MIN_VALUE
     private var recordBytesWritten = 0L
@@ -169,6 +194,7 @@ internal class PersistentFieldSessionLog(
             } else {
                 restoreActiveSession()
             }
+            publishDiagnosticWindow()
         }
     }
 
@@ -293,6 +319,7 @@ internal class PersistentFieldSessionLog(
             return null
         }
         appendEventRecord("session_started", emptyMap(), now)
+        publishDiagnosticWindow()
         return id
     }
 
@@ -318,6 +345,7 @@ internal class PersistentFieldSessionLog(
     private fun stopLocked(): String? {
         val now = nowMillis()
         if (expireActiveSessionIfNeeded(now)) return null
+        diagnosticWindow = null
         val state = active ?: return null
         // 16-17 #36: the approved statistics stay in the encrypted archive and in the app.
         val summary = statsFor(state).summary(now)
@@ -344,19 +372,21 @@ internal class PersistentFieldSessionLog(
         return state.id
     }
 
-    @Synchronized
-    override fun blockActiveSessionRestore(): Boolean = synchronized(PROCESS_LOCK) {
-        refreshPersistentFencesAndDropStaleActive()
-        activeSessionRestoreBlocked = true
-        val persisted = persistFence(activeSessionRestoreBlockFile())
-        stopActiveSessionForRestoreBlock()
-        persisted
+    override fun blockActiveSessionRestore(): Boolean = withoutDiagnosticAdmission {
+        synchronized(this) { synchronized(PROCESS_LOCK) {
+            refreshPersistentFencesAndDropStaleActive()
+            activeSessionRestoreBlocked = true
+            val persisted = persistFence(activeSessionRestoreBlockFile())
+            stopActiveSessionForRestoreBlock()
+            persisted
+        } }
     }
 
-    @Synchronized
-    override fun purgeAll(): Boolean = synchronized(PROCESS_LOCK) {
-        refreshPersistentFencesAndDropStaleActive()
-        purgeStorageLocked(forAccountDeletion = true)
+    override fun purgeAll(): Boolean = withoutDiagnosticAdmission {
+        synchronized(this) { synchronized(PROCESS_LOCK) {
+            refreshPersistentFencesAndDropStaleActive()
+            purgeStorageLocked(forAccountDeletion = true)
+        } }
     }
 
     @Synchronized
@@ -419,35 +449,37 @@ internal class PersistentFieldSessionLog(
         return succeeded
     }
 
-    @Synchronized
-    override fun blockNewProcessingForAccountDeletion() = synchronized(PROCESS_LOCK) {
-        accountDeletionBlocked = true
-        active = null
-        lastTelemetryAtMs = Long.MIN_VALUE
-        lastCameraNonMetricSampleElapsedRealtimeMs = Long.MIN_VALUE
-        recordBytesWritten = 0L
-        storageLimitReached = false
+    override fun blockNewProcessingForAccountDeletion() = withoutDiagnosticAdmission {
+        synchronized(this) { synchronized(PROCESS_LOCK) {
+            accountDeletionBlocked = true
+            active = null
+            lastTelemetryAtMs = Long.MIN_VALUE
+            lastCameraNonMetricSampleElapsedRealtimeMs = Long.MIN_VALUE
+            recordBytesWritten = 0L
+            storageLimitReached = false
+        } }
     }
 
-    @Synchronized
-    override fun blockForAccountDeletion(): Boolean = synchronized(PROCESS_LOCK) {
-        refreshPersistentFencesAndDropStaleActive()
-        accountDeletionBlocked = true
-        val persisted = persistFence(accountDeletionBlockFile())
-        stopActiveSessionForPrivacyBlock()
-        persisted
+    override fun blockForAccountDeletion(): Boolean = withoutDiagnosticAdmission {
+        synchronized(this) { synchronized(PROCESS_LOCK) {
+            refreshPersistentFencesAndDropStaleActive()
+            accountDeletionBlocked = true
+            val persisted = persistFence(accountDeletionBlockFile())
+            stopActiveSessionForPrivacyBlock()
+            persisted
+        } }
     }
 
-    @Synchronized
-    override fun blockForRawSourceWithdrawal(): Boolean = synchronized(PROCESS_LOCK) {
-        refreshPersistentFencesAndDropStaleActive()
-        rawSourceCollectionBlocked = true
-        val persisted = persistFence(rawSourceCollectionBlockFile())
-        stopActiveSessionForPrivacyBlock()
-        // S1617-36-F1: the in-app statistics of a withdrawn RAW session are dropped, not only
-        // hidden, so a later re-consent does not show them again.
-        lastCompletedSummary = null
-        persisted
+    override fun blockForRawSourceWithdrawal(): Boolean = withoutDiagnosticAdmission {
+        synchronized(this) { synchronized(PROCESS_LOCK) {
+            refreshPersistentFencesAndDropStaleActive()
+            rawSourceCollectionBlocked = true
+            val persisted = persistFence(rawSourceCollectionBlockFile())
+            stopActiveSessionForPrivacyBlock()
+            // Re-consent must not bring back the withdrawn session's summary.
+            lastCompletedSummary = null
+            persisted
+        } }
     }
 
     @Synchronized
@@ -641,6 +673,74 @@ internal class PersistentFieldSessionLog(
         appendEventRecord(name, fields, now)
     }
 
+    private fun publishDiagnosticWindow() = synchronized(diagnosticAdmission) {
+        if (!diagnosticClosed && diagnosticSuspensions == 0 && diagnosticWindow == null &&
+            !accountDeletionBlocked && !rawSourceCollectionBlocked && !activeSessionRestoreBlocked && !cryptoBlocked
+        ) active?.let { diagnosticWindow = DiagnosticWindow(it.id, it.startedAtMs) }
+    }
+
+    private inline fun <T> withoutDiagnosticAdmission(action: () -> T): T {
+        synchronized(diagnosticAdmission) {
+            diagnosticSuspensions++
+            diagnosticWindow = null
+            diagnosticWorker.queue.clear()
+        }
+        try {
+            return action()
+        } finally {
+            synchronized(diagnosticAdmission) { diagnosticSuspensions-- }
+        }
+    }
+
+    private fun currentDiagnosticWindow(): DiagnosticWindow? = diagnosticWindow?.takeIf {
+        nowMillis() - it.startedAtMs in 0L until maxActiveSessionAgeMs
+    }
+
+    override fun diagnosticSessionId(): String? = currentDiagnosticWindow()?.sessionId
+
+    override fun diagnosticStatusText(): String =
+        "field-log=${if (diagnosticSessionId() != null) "on" else "off"} dropped=${diagnosticDrops.get()}"
+
+    private inline fun offerDiagnostic(work: (DiagnosticWindow) -> Runnable) {
+        val window = currentDiagnosticWindow() ?: return
+        try {
+            diagnosticWorker.execute(work(window))
+        } catch (_: RejectedExecutionException) {
+            diagnosticDrops.incrementAndGet()
+        }
+    }
+
+    private inline fun writeDiagnostic(window: DiagnosticWindow, write: () -> Unit) {
+        synchronized(this) { synchronized(PROCESS_LOCK) {
+            if (currentDiagnosticWindow() === window && active?.id == window.sessionId) write()
+        } }
+    }
+
+    override fun offerDiagnosticEvent(name: String, fields: Map<String, Any?>) = offerDiagnostic { window ->
+        require(SAFE_EVENT_NAME.matches(name)) { "invalid field event name" }
+        val safe = buildMap {
+            fields.forEach { (key, value) ->
+                if (key in ALLOWED_EVENT_FIELDS && SAFE_FIELD_NAME.matches(key)) when (value) {
+                    is Boolean, is Int, is Long, is Short, is Byte, is Float, is Double -> put(key, value)
+                    is String -> value.take(MAX_STATUS_LENGTH).takeIf(SAFE_FIELD_VALUE::matches)?.let { put(key, it) }
+                    else -> Unit
+                }
+            }
+        }
+        Runnable { writeDiagnostic(window) { recordEvent(name, safe) } }
+    }
+
+    override fun offerDiagnosticTelemetry(entry: MetadataCaptureLogEntry, runtime: FieldRuntimeSnapshot) =
+        offerDiagnostic { window ->
+            val snapshot = entry.copy(detectorCompletedModels = entry.detectorCompletedModels.toList(),
+                detectorSkippedModels = entry.detectorSkippedModels.toList())
+            Runnable { writeDiagnostic(window) { appendTelemetry(snapshot, runtime) } }
+        }
+
+    override fun offerDiagnosticCameraSample(sample: CameraNonMetricFieldSample) = offerDiagnostic { window ->
+        Runnable { writeDiagnostic(window) { appendCameraNonMetricSample(sample) } }
+    }
+
     @Synchronized
     override fun lastSessionStatsSummary(): FieldSessionStatsSummary? = synchronized(PROCESS_LOCK) {
         if (accountDeletionBlocked || rawSourceCollectionBlocked || cryptoBlocked) null else lastCompletedSummary
@@ -673,8 +773,18 @@ internal class PersistentFieldSessionLog(
     }
 
     /** Closing the Activity keeps the explicit field session active for process-restart recovery. */
+    override fun close() {
+        synchronized(diagnosticAdmission) {
+            diagnosticClosed = true
+            diagnosticWindow = null
+            diagnosticWorker.queue.clear()
+            diagnosticWorker.shutdown()
+        }
+        closeArchive()
+    }
+
     @Synchronized
-    override fun close() = synchronized(PROCESS_LOCK) {
+    private fun closeArchive() = synchronized(PROCESS_LOCK) {
         if (accountDeletionBlocked) return@synchronized
         refreshPersistentFencesAndDropStaleActive()
         val now = nowMillis()

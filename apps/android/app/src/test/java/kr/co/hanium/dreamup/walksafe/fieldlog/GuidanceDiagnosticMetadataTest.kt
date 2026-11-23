@@ -41,6 +41,16 @@ class GuidanceDiagnosticMetadataTest {
         assertNull(GuidanceDiagnosticMetadata.navigationStatus("집, 경북 구미시 37.52,127.0"))
     }
 
+    @Test fun routeWaitTraceShowsTheGpsBlockButDoesNotKeepUntrustedStatusText() {
+        assertEquals("navigation=route_waiting trusted_gps_missing start_request_pending",
+            GuidanceDiagnosticMetadata.routeWaitingDetail(
+                "navigation=route_waiting trusted_gps_missing start_request_pending reason=SecretToken destination=37.55,126.99"))
+        assertEquals("navigation=route_failed reason=network_io",
+            GuidanceDiagnosticMetadata.routeWaitingDetail("navigation=route_failed reason=network_io"))
+        assertEquals("navigation=route_blocked device_resources=pending",
+            GuidanceDiagnosticMetadata.routeWaitingDetail("navigation=route_blocked device_resources=pending"))
+    }
+
     @Test fun generatedCueUsesOnlyFixedMetadataAndPlaybackValidationIsSeparate() {
         val raw = mapOf("cue_id" to "1:2", "elapsed_realtime_ms" to 1_000L,
             "compass_reason" to "VALID", "expression_level" to "CLOCK_RANGE",

@@ -1,10 +1,12 @@
 package kr.co.hanium.dreamup.walksafe.inference
 
+import android.content.Context
 import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kr.co.hanium.dreamup.walksafe.depth.RectNorm
+import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionDiagnosticScope
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -29,11 +31,21 @@ class KnownDetectionAccuracyDeviceTest {
 
     // Separate tests keep CPU paired checks runnable even if GPU loading or its floor fails.
     private fun checkPreprocessing(backend: String) {
+        val scope = VisionDiagnosticScope(InstrumentationRegistry.getInstrumentation().targetContext)
+        val owner = "known-detection-$backend"
+        try {
+            checkPreprocessing(backend, scope.context(owner))
+        } finally {
+            scope.retireRuntime(owner)
+        }
+    }
+
+    private fun checkPreprocessing(backend: String, runtimeContext: Context) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val assets = instrumentation.context.assets
         val photos = JSONObject(assets.open("positive-fixtures/gt.json").bufferedReader().use { it.readText() }).getJSONArray("images")
         val alias = mapOf("car" to "passenger_car", "traffic light" to "traffic_light")
-        val load = TfliteAndroidFrameDetector.createWithStatus(instrumentation.targetContext,
+        val load = TfliteAndroidFrameDetector.createWithStatus(runtimeContext,
             runtimeOverride = ModelRuntimeOptions(delegate = backend, numThreads = 4, fallbackToCpu = false))
         val detector = requireNotNull(load.detector) { load.reason }
         var total = 0; var matched = 0; var people = 0; var matchedPeople = 0

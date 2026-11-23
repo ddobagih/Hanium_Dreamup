@@ -10,7 +10,7 @@ import org.junit.Test
 /** 07.txt #18: beyond a turn point the old turn command is not repeated as a zero-distance cue. */
 class RouteNavigatorTurnPassageStateTest {
     @Test
-    fun approachThenUncertainPassageThenNextGuideWithoutRepeatingTheOldTurn() {
+    fun approachThenUncertainPassageKeepsTurnOverviewUntilAdvancingWithoutRepeatingTheCommand() {
         val navigator = navigator()
         sample(navigator, 90.0, 1_000, 90.0)
         assertTrue(navigator.currentInstruction(fix(90.0, 1_000))!!.contains("10m 앞, 3시 방향으로 꺾으세요."))
@@ -18,12 +18,13 @@ class RouteNavigatorTurnPassageStateTest {
         // Past the turn point but inside the passage margin: the state is "passage unconfirmed".
         val passing = sample(navigator, 101.0, 2_000, 180.0)
         assertEquals(0, passing.guideIndex)
-        assertEquals("안내 지점 통과 여부를 확인 중입니다.", navigator.currentInstruction(fix(101.0, 2_000)))
-        assertFalse(passing.instruction.orEmpty().contains("3시 방향으로 꺾으세요"))
+        val overview = "다음 안내 지점에는 경로 기준 3시 방향 회전이 있습니다. 안내 지점 통과 여부를 확인 중입니다."
+        assertEquals(overview, navigator.currentInstruction(fix(101.0, 2_000)))
+        assertEquals(overview, passing.instruction)
 
         val passed = sample(navigator, 110.0, 3_000, 180.0)
         assertEquals(1, passed.guideIndex)
-        assertFalse(navigator.currentInstruction(fix(110.0, 3_000)).orEmpty().contains("3시 방향으로 꺾으세요"))
+        assertFalse(navigator.currentInstruction(fix(110.0, 3_000)).orEmpty().contains("3시 방향"))
     }
 
     private fun navigator() = RouteNavigator().apply {

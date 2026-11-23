@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.navigation.start
 
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionMode
+import kr.co.hanium.dreamup.walksafe.session.WalkSessionReadinessStatus
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionState
 import kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage
 import org.junit.Assert.*
@@ -177,14 +178,22 @@ class NativePrewalkCalibrationIntegrationTest {
         assertSame(request, f.preparationRetries.single())
         assertSame(request, f.workflow.nativePhoneMountingCheckRequest)
         assertTrue(f.startupPosts.isEmpty())
+        val blocked = "보행 안내를 시작하지 않았습니다. 다시 시도를 눌러 주세요."
+        assertEquals(blocked, f.prewalk.visibleStartBlock)
         f.prewalk.continueIfReady()
         assertEquals(2, f.preparationRetries.size)
         assertTrue(f.preparationRetries.all { it === request })
         assertEquals(1, f.speechSubmissions)
         assertEquals(1, f.calibrationPrompts.size)
         f.preflightFailed = false
+        f.readinessStatus = WalkSessionReadinessStatus.PENDING
+        f.prewalk.continueIfReady()
+        assertEquals(blocked, f.prewalk.visibleStartBlock)
+        assertTrue(f.startupPosts.isEmpty())
+        f.completeReadiness()
         f.prewalk.continueIfReady()
         assertEquals(1, f.startupPosts.size)
+        assertNull(f.prewalk.visibleStartBlock)
         assertEquals(1, f.calibrationPrompts.size)
     }
 
@@ -196,6 +205,7 @@ class NativePrewalkCalibrationIntegrationTest {
         assertEquals(GuidanceStartCalibration.Phase.READY, f.calibration.snapshot?.phase)
         assertEquals("WAIT_ENVIRONMENT_OR_MOUNTING", f.lastPhase)
         assertTrue(f.startupPosts.isEmpty())
+        assertNull(f.prewalk.visibleStartBlock)
         assertNull(f.walk.confirmationToken)
         f.completeReadiness()
         f.prewalk.continueIfReady()

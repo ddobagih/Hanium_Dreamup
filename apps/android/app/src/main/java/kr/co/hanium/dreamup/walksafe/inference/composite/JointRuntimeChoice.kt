@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.inference.composite
 
 import kr.co.hanium.dreamup.walksafe.inference.RuntimeCandidate
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamModelContract
+import kr.co.hanium.dreamup.walksafe.startup.development.CheckedEmulatorDiagnostics
 import java.util.UUID
 import kotlin.math.ceil
 
@@ -67,12 +68,12 @@ data class ValidatedJointRuntimeChoice internal constructor(
     val candidate: JointRuntimeCandidate,
     val evidence: JointFixtureRuntimeEvidence,
     val measurementKind: JointRuntimeMeasurementKind = JointRuntimeMeasurementKind.SAMPLE_IMAGES_TWO_MODEL,
-    val policyVersion: String = JointRuntimeChoicePolicy.VERSION,
+    val policyVersion: String = JointRuntimeChoicePolicy.activeVersion,
     /** One logical measurement; identical timings from another check still get a different ID. */
     val measurementId: String = UUID.randomUUID().toString(),
 ) {
     fun isValid(expectedBinding: String, availableProcessors: Int): Boolean =
-        bindingHash == expectedBinding && policyVersion == JointRuntimeChoicePolicy.VERSION &&
+        bindingHash == expectedBinding && policyVersion == JointRuntimeChoicePolicy.activeVersion &&
             measurementKind == JointRuntimeMeasurementKind.SAMPLE_IMAGES_TWO_MODEL &&
             JointRuntimeChoicePolicy.validMeasurementId(measurementId) &&
             JointRuntimeChoicePolicy.validHash(bindingHash) &&
@@ -85,6 +86,14 @@ object JointRuntimeChoicePolicy {
     const val MAXIMUM_TURNAROUND_MS = 800L
     /** Sample P95 leaves 200ms engineering headroom; it promises neither camera latency nor CPU/GPU utilization. */
     const val MAXIMUM_SAMPLE_P95_MS = 600L
+    // Measured fixture-only budget on the checked AVD. Primary timing, the required completion
+    // count/fraction, output equivalence and native lifecycle evidence are still mandatory.
+    internal val maximumAuxiliarySampleP95Ms =
+        if (CheckedEmulatorDiagnostics.enabled) 1_200L else MAXIMUM_SAMPLE_P95_MS
+    internal val maximumAuxiliaryTurnaroundMs =
+        if (CheckedEmulatorDiagnostics.enabled) 1_500L else MAXIMUM_TURNAROUND_MS
+    internal val activeVersion =
+        if (CheckedEmulatorDiagnostics.enabled) "joint-fixture-runtime-768-v3-qa-aux1200-1500" else VERSION
     const val MINIMUM_DURATION_MS = 10_000L
     const val MINIMUM_COMPLETIONS = 10
     const val MAXIMUM_SAMPLES = 4096
@@ -126,14 +135,14 @@ object JointRuntimeChoicePolicy {
             e.auxiliarySubmittedFrames !in e.auxiliaryTurnaroundMs.size..MAXIMUM_SAMPLES) return "completion_count"
         if (e.primaryTurnaroundMs.any { it > MAXIMUM_TURNAROUND_MS } ||
             e.primaryTurnaroundMs.size.toDouble() / e.primarySubmittedFrames < MINIMUM_COMPLETION_FRACTION) return "primary_turnaround"
-        val timelyAuxiliary = e.auxiliaryTurnaroundMs.count { it <= MAXIMUM_TURNAROUND_MS }
+        val timelyAuxiliary = e.auxiliaryTurnaroundMs.count { it <= maximumAuxiliaryTurnaroundMs }
         if (timelyAuxiliary < MINIMUM_COMPLETIONS ||
             timelyAuxiliary.toDouble() / e.auxiliarySubmittedFrames < MINIMUM_COMPLETION_FRACTION) return "auxiliary_turnaround"
         if (!positive(e.primaryLongestGapMs) || !positive(e.auxiliaryLongestGapMs) ||
             e.primaryLongestGapMs > minOf(e.durationMs, candidate.primaryIntervalMs + MAXIMUM_TURNAROUND_MS) ||
-            e.auxiliaryLongestGapMs > minOf(e.durationMs, candidate.auxiliaryIntervalMs + MAXIMUM_TURNAROUND_MS)) return "completion_gap"
+            e.auxiliaryLongestGapMs > minOf(e.durationMs, candidate.auxiliaryIntervalMs + maximumAuxiliaryTurnaroundMs)) return "completion_gap"
         if (percentile95(e.primaryTurnaroundMs) > MAXIMUM_SAMPLE_P95_MS ||
-            percentile95(e.auxiliaryTurnaroundMs) > MAXIMUM_SAMPLE_P95_MS) return "runtime_headroom"
+            percentile95(e.auxiliaryTurnaroundMs) > maximumAuxiliarySampleP95Ms) return "runtime_headroom"
         return null
     }
 
@@ -147,7 +156,7 @@ object JointRuntimeChoicePolicy {
         choices.filter { it.isValid(it.bindingHash, availableProcessors) }
             .minWithOrNull(compareBy<ValidatedJointRuntimeChoice>(
                 { percentile95(it.evidence.primaryTurnaroundMs) },
-                { -it.evidence.auxiliaryTurnaroundMs.count { age -> age <= MAXIMUM_TURNAROUND_MS }.toDouble() / it.evidence.durationMs },
+                { -it.evidence.auxiliaryTurnaroundMs.count { age -> age <= maximumAuxiliaryTurnaroundMs }.toDouble() / it.evidence.durationMs },
                 { percentile95(it.evidence.auxiliaryTurnaroundMs) },
                 { it.candidate.primary.numThreads + it.candidate.auxiliary.numThreads },
             ))

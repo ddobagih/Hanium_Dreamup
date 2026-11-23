@@ -3,6 +3,10 @@ package kr.co.hanium.dreamup.walksafe.runtime.vision.capture
 import kr.co.hanium.dreamup.walksafe.AndroidRiskSelectionPolicy
 import kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownTactilePublication
 import kr.co.hanium.dreamup.walksafe.feedback.delivery.FeedbackRejectionProducerScope
+import kr.co.hanium.dreamup.walksafe.feedback.checkedObstacleFeedbackAllowed
+import kr.co.hanium.dreamup.walksafe.feedback.usesMeasuredProximity
+import kr.co.hanium.dreamup.walksafe.feedback.isMeasuredProximityWarning
+import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
 import kr.co.hanium.dreamup.walksafe.navigation.capture.TactileCaptureSourceFacts
 import kr.co.hanium.dreamup.walksafe.navigation.capture.TactileCaptureReceiptFacts
 import kr.co.hanium.dreamup.walksafe.navigation.WarningRegionContext
@@ -39,19 +43,24 @@ internal class CompletedTactileCapturePublisher<L : Any, S : kr.co.hanium.dreamu
         val independent = risk.freshIndependentOutputs(nowMs).filter {
             it.sourceEpoch == owner.epoch && it.isFreshAt(nowMs)
         }
-        val gate = risk.deviceGate(
-            bestOutput = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(outputs + independent.flatMap { it.outputs }).firstOrNull {
-                it.source.metric && it.confidence.finalScore >= minimumDepthConfidence
-            },
-            staleReason = null,
-            arGeneration = owner.arGeneration,
-            qualitativeOutput = outputs.firstOrNull { it.isCurrentQualitativeCaution(nowMs) },
-        )
+        val candidates = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(outputs + independent.flatMap { it.outputs })
+        val trusted = candidates.firstOrNull {
+            it.source.metric && !it.isMeasuredProximityWarning() && it.confidence.finalScore >= minimumDepthConfidence &&
+                it.checkedObstacleFeedbackAllowed(nowMs)
+        }
+        val supplemental = if (trusted == null) candidates.firstOrNull {
+            it.isMeasuredProximityWarning() && it.measuredProximityRejection(nowMs) == null
+        } else null
+        val gate = if (supplemental != null) risk.measuredProximityDeviceGate(supplemental, owner.arGeneration)
+            else risk.deviceGate(trusted, null, owner.arGeneration,
+                outputs.firstOrNull { !usesMeasuredProximity(it.className) && it.isCurrentQualitativeCaution(nowMs) })
         val warningContext = kr.co.hanium.dreamup.walksafe.navigation.WarningRegionContext(
             owner.epoch, publication.geometryId, owner.frameGeneration)
+        val producer = FeedbackRejectionProducerScope(owner.epoch, owner.frameGeneration, owner.arGeneration,
+            geometryVersion = publication.geometryVersion)
         val delivery = TactileFrameFeedbackActuator { dispatch ->
             risk.emitFeedback(dispatch,
-                scope = FeedbackRejectionProducerScope(owner.epoch, owner.frameGeneration, owner.arGeneration),
+                scope = producer,
                 startIsCurrent = sourceIsCurrent, producerIsCurrent = sourceIsCurrent)
         }
         tactile.consumeCurrent(receipt) { risk.rememberFrame(frame, stale = false, qualitative = false,
@@ -59,7 +68,7 @@ internal class CompletedTactileCapturePublisher<L : Any, S : kr.co.hanium.dreamu
             actuator = delivery, warningContext = warningContext, receipt = receipt,
             delivery = { dispatch, current ->
                 risk.emitFeedback(dispatch,
-                    scope = FeedbackRejectionProducerScope(owner.epoch, owner.frameGeneration, owner.arGeneration),
+                    scope = producer,
                     startIsCurrent = { sourceIsCurrent() && current() }, producerIsCurrent = sourceIsCurrent)
             }) }
         tactile.dispatchFeedback(receipt, frame, stale = false, deviceGateAllowsAlerts = gate.alertsAllowed,

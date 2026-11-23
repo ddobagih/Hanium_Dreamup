@@ -196,36 +196,17 @@ class MainActivityRouteDecisionSpeechBehaviorTest {
 
     @Test fun everyRoutineOutputEntryUsesInputOwnershipWhileRiskKeepsPriority() {
         val source = File("src/main/java/kr/co/hanium/dreamup/walksafe/MainActivity.kt").readText()
-        val advisoryOwner = File("src/main/java/kr/co/hanium/dreamup/walksafe/feedback/delivery/CameraNonMetricAdvisoryDeliveryController.kt").readText()
-        val advisoryPorts = MainActivityRefactorSource.composition(source, "cameraAdvisoryDelivery")
         val entries = listOf(
             "private fun dispatchNavigationSpeech(" to "!isGuidanceVoiceInputActive()",
             "private fun maybeSpeakCrosswalkReference(" to "!isGuidanceVoiceInputActive()",
             "internal fun maybeSpeakTactileDotReference(" to "!isGuidanceVoiceInputActive()",
-            "private fun speakAdvisory(" to "if (isGuidanceVoiceInputActive())",
             "private fun maybePlayProgressBeep(" to "if (isGuidanceVoiceInputActive()) return",
-            "private fun isCameraFallbackAdvisoryStillDeliverable(" to "!isGuidanceVoiceInputActive()",
         )
         entries.forEach { (entry, guard) ->
             when (entry) {
                 "private fun dispatchNavigationSpeech(" -> {
                     assertTrue(MainActivityRefactorSource.function(source, entry).contains("reader.navigationOwnerIsCurrent(owner)"))
                     assertTrue(MainActivityRefactorSource.member(source, "createSpeechOutputController").contains(guard))
-                }
-                "private fun speakAdvisory(" -> {
-                    assertTrue(advisoryPorts.contains("speechOutputController.speakAdvisory(message, deadline, current, delivered, failed)"))
-                    assertTrue(MainActivityRefactorSource.member(MainActivityRefactorSource.speech, "speakAdvisory")
-                        .contains("reader.guidanceVoiceInputActive()"))
-                    assertTrue(MainActivityRefactorSource.member(source, "createSpeechOutputController")
-                        .contains("override fun guidanceVoiceInputActive() = isGuidanceVoiceInputActive()"))
-                }
-                "private fun isCameraFallbackAdvisoryStillDeliverable(" -> {
-                    val current = MainActivityRefactorSource.member(advisoryOwner, "stillDeliverable")
-                    assertTrue(current.contains("authority.newOutputAllowed(nowMs)"))
-                    assertTrue(current.contains("authority.ownerCurrent(epoch, fallbackGeneration, lifecycleGeneration, nowMs)"))
-                    assertTrue(current.contains("nowMs <= action.validUntilMs"))
-                    assertTrue(advisoryPorts.contains("override fun newOutputAllowed(nowMs: Long) ="))
-                    assertTrue(advisoryPorts.contains("$guard && currentRawCameraFrameAllowsNewOutput(nowMs)"))
                 }
                 "internal fun maybeSpeakTactileDotReference(" -> {
                     assertTrue("$entry must keep the shared command-input guard",
@@ -242,41 +223,6 @@ class MainActivityRouteDecisionSpeechBehaviorTest {
         assertTrue(navigation.substringAfter("fun outputCurrent()").substringBefore("fun failOnce()")
             .contains("reader.navigationOwnerIsCurrent(owner)"))
         assertTrue(navigation.contains("isStillValid = ::outputCurrent"))
-        val advisory = MainActivityRefactorSource.member(advisoryOwner, "dispatch")
-        assertTrue(MainActivityRefactorSource.member(source, "createPrimaryCameraFallbackDetectorWorker")
-            .contains("cameraAdvisoryDelivery.dispatch(action, epoch, generation, deliveryOwner)"))
-        assertTrue(advisory.substringAfter("current = {").substringBefore("delivered = {")
-            .contains("stillDeliverable(action, epoch, fallbackGeneration, lifecycleGeneration) &&"))
-        assertTrue(advisory.contains("policy.isDeliveryCurrent(action)"))
-        assertTrue(advisoryPorts.contains("policy = nonMetricAdvisoryPolicy"))
-        assertTrue(advisoryPorts.contains("mountingLock = { phoneMountingObservationLock }"))
-        assertTrue(advisoryPorts.contains("elapsedRealtimeMs = SystemClock::elapsedRealtime"))
-        assertTrue(advisoryPorts.contains("recordDelivered = ::recordCameraFallbackAdvisoryDelivery"))
-        assertTrue(advisoryPorts.contains("isCameraFallbackAdvisoryOwnerCurrent(\n                epoch, fallbackGeneration, lifecycleGeneration, nowMs)"))
-        val outputAdvisory = MainActivityRefactorSource.member(MainActivityRefactorSource.speech, "speakAdvisory")
-        assertTrue(outputAdvisory.contains("isStillValid = isStillDeliverable"))
-        assertTrue(ReportStaticSourceInspector.appearsInOrder(outputAdvisory,
-            "val terminal = AtomicBoolean(false)",
-            "val delivered = { if (terminal.compareAndSet(false, true)) onDelivered() }",
-            "val failed = { if (terminal.compareAndSet(false, true)) onFailed() }",
-            "val accepted = ensureFeedbackActuator().speakAdvisory(",
-            "onCompleted = delivered, onFailed = failed",
-            "if (!accepted) failed()", "return accepted",
-        ))
-        assertTrue(ReportStaticSourceInspector.appearsInOrder(advisory,
-            "delivered = {", "val nowMs = elapsedRealtimeMs()", "val confirmed = complete(action, nowMs)",
-            "authority.ownerCurrent(epoch, fallbackGeneration, lifecycleGeneration, nowMs)",
-            "if (confirmed) recordDelivered(action, nowMs)",
-        ))
-        val completion = MainActivityRefactorSource.member(advisoryOwner, "complete")
-        assertTrue(MainActivityRefactorSource.member(source, "completeCameraFallbackAdvisory")
-            .contains("cameraAdvisoryDelivery.complete(action, nowMs, ownerCurrent)"))
-        assertTrue(completion.contains("synchronized(mountingLock())"))
-        assertTrue(completion.contains("!ownerCurrent() || !authority.mountingAllowed()"))
-        assertTrue(completion.contains("policy.confirmDelivery(action, nowMs)"))
-        assertFalse("A delivered sentence retains completion ownership", completion.contains("isGuidanceVoiceInputActive("))
-        assertFalse("A real DONE keeps its owner after the START admission expires", completion.contains("newOutputAllowed("))
-        assertFalse("A real DONE keeps its owner after the START admission expires", completion.contains("stillDeliverable("))
         val risk = sourceFunction(source, "private fun emitFeedbackAction(")
         assertTrue(risk.contains("val isRisk = action.level != MessageLevel.INFO"))
         assertTrue(MainActivityRefactorSource.composition(source, "riskFeedbackComponents.delivery")

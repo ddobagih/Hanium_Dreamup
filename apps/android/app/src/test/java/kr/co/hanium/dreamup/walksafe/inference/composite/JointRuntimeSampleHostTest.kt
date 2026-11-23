@@ -32,7 +32,7 @@ class JointRuntimeSampleHostTest {
             val failure = assertThrows(expected) {
                 host.auxiliarySample(host.entries().first(), VisionPurpose.BENCHMARK, false)
             }
-            assertEquals(if (atDeadline) "sample_phase_deadline" else "sample_auxiliary_admission", failure.message)
+            assertEquals(if (atDeadline) "sample_phase_deadline" else "sample_auxiliary_admission_CLOSED", failure.message)
             assertEquals(atDeadline, f.clock.get() >= budget.deadlineMs)
             assertEquals(initial.rejected + 1, service.stats().rejected)
             assertEquals(initial.admitted, service.stats().admitted)

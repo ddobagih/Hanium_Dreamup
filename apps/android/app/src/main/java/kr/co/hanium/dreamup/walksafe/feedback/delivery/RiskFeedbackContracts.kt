@@ -6,7 +6,17 @@ import kr.co.hanium.dreamup.walksafe.feedback.*
 import kr.co.hanium.dreamup.walksafe.navigation.*
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
-internal data class FeedbackRejectionProducerScope(val epoch: WalkRuntimeEpoch, val detectorGeneration: Int, val arSessionGeneration: Long)
+internal data class FeedbackRejectionProducerScope(
+    val epoch: WalkRuntimeEpoch,
+    val detectorGeneration: Int,
+    val arSessionGeneration: Long,
+    /** Original geometry generation for a publisher that owns a camera capture. */
+    val geometryVersion: Long? = null,
+) {
+    fun sameRuntimeProducer(other: FeedbackRejectionProducerScope): Boolean =
+        epoch == other.epoch && detectorGeneration == other.detectorGeneration &&
+            arSessionGeneration == other.arSessionGeneration
+}
 
 /** Original lifetime and sensor owners are queried at their original branch, never in a snapshot. */
 internal interface RiskFeedbackAdmission {
@@ -17,6 +27,8 @@ internal interface RiskFeedbackAdmission {
     fun evaluateSafety(nowMs: Long): WalkRuntimeSafetyDecision
     fun qualitativeAllowsWork(nowMs: Long): Boolean
     fun deviceGateAllowsAlerts(): Boolean
+    /** Stable producer scope only; receipt identity is checked separately before native submission. */
+    fun measuredCaptureScopeCurrent(scope: FeedbackRejectionProducerScope): Boolean = false
     fun freshUnknownFeedbackBatches(nowMs: Long): List<UnknownObjectFeedbackBatch>
     fun unknownFeedbackTrackIsCurrent(trackId: String): Boolean
     fun phoneMountingOutputsAllowed(): Boolean

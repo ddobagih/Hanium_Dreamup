@@ -23,6 +23,7 @@ internal class PostLoginDeviceCheckController(
         val developmentQuickStartEnabled: Boolean = false,
         val developmentGateBypassed: Boolean = false,
         val savingTimeoutMs: Long = 15_000L,
+        val emulatorDiagnosticsWithoutWakePhrase: Boolean = false,
     )
 
     @Volatile private var current = PostLoginDeviceCheckPolicy.initial()
@@ -154,8 +155,11 @@ internal class PostLoginDeviceCheckController(
         val actorId = actor.actorId ?: return false
         val generation = actor.sessionGeneration ?: return false
         val binding = current.bindingOrNull
-        if (binding == null && config.developmentGateBypassed) {
+        if (config.developmentGateBypassed && binding == null) {
             return actor.sessionVerified && actor.sessionUsable && !actor.storageBlocked && !actor.deletionRecoveryOnly
+        }
+        if (config.emulatorDiagnosticsWithoutWakePhrase && !current.passesFeatureGate) {
+            return currentSessionBinding() != null
         }
         binding ?: return false
         return binding.actorId == actorId && binding.sessionGeneration == generation &&
@@ -281,13 +285,20 @@ internal class PostLoginDeviceCheckController(
     }
 
     fun beginFromUserAction(expectedSession: PostLoginDeviceCheckBinding) {
-        if (!savedResults.mayBeginAttempt()) return
-        val processBinding = currentSessionBinding() ?: return
+        fun blocked(reason: DeviceCheckTraceReason) {
+            trace.emit(DeviceCheckTraceEvent(DeviceCheckTraceIds.next(), DeviceCheckTraceStage.ATTEMPT,
+                DeviceCheckTraceOutcome.BLOCKED, reason, expectedSession.sessionGeneration,
+                expectedSession.attemptGeneration, current.state, current.failure))
+        }
+        if (!savedResults.mayBeginAttempt()) {
+            effects.showStatus("기기 점검 대기", "저장된 점검 상태를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+            return blocked(DeviceCheckTraceReason.STORAGE_UNCERTAIN)
+        }
+        val processBinding = currentSessionBinding() ?: return blocked(DeviceCheckTraceReason.NOT_CURRENT)
         if (!facts.actor().foreground || processBinding.actorId != expectedSession.actorId ||
-            processBinding.sessionGeneration != expectedSession.sessionGeneration) return
+            processBinding.sessionGeneration != expectedSession.sessionGeneration) return blocked(DeviceCheckTraceReason.NOT_CURRENT)
         val started = PostLoginDeviceCheckPolicy.beginFromUserAction(current, processBinding.actorId, processBinding.sessionGeneration, true)
-        if (started === current) return
-        if (!publish(started)) return
+        if (started === current || !publish(started)) return blocked(DeviceCheckTraceReason.NOT_CURRENT)
         val binding = started.bindingOrNull ?: return
         backgroundFailurePending = false
         cancel("user_started_new_attempt")
@@ -495,7 +506,8 @@ internal class PostLoginDeviceCheckController(
         if (!isRunningBindingCurrent(binding)) return
         if (expireBeforeAcceptance(binding)) return
         val previous = current
-        val next = PostLoginDeviceCheckPolicy.evaluate(previous, binding, facts.actor().foreground, observation)
+        val next = PostLoginDeviceCheckPolicy.evaluate(previous, binding, facts.actor().foreground, observation,
+            requireWakePhrase = !config.emulatorDiagnosticsWithoutWakePhrase)
         if (current !== previous || !isSnapshotBindingLive(binding)) return
         if (next.passesFeatureGate && expireBeforeAcceptance(binding)) return
         if (next.passesFeatureGate && next != previous) {

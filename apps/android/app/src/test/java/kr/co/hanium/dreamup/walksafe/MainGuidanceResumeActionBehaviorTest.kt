@@ -62,9 +62,11 @@ class MainGuidanceResumeActionBehaviorTest {
         f.base.lifecycle.handle(WalkSessionEvent.EnteredForeground)
         assertNotEquals(previous?.epoch, f.base.lifecycle.snapshot().epoch)
         assertNull(f.base.lifecycle.snapshot().confirmationToken)
-        assertEquals(DestinationGuidanceResumeAction.NONE, f.main.currentNativeGuidanceResumeAction())
-        assertFalse(f.click())
+        assertEquals(DestinationGuidanceResumeAction.RECHECK, f.main.currentNativeGuidanceResumeAction())
+        assertTrue(f.click())
+        assertEquals(1, f.rechecks)
         assertEquals(0, f.confirmations)
+        assertNull(f.base.lifecycle.snapshot().confirmationToken)
         f.ready()
         val current = f.base.lifecycle.snapshot().confirmationToken
         assertNotEquals(previous, current)
@@ -106,11 +108,12 @@ class MainGuidanceResumeActionBehaviorTest {
         assertEquals(WalkSessionState.PAUSED, f.base.lifecycle.snapshot().state)
     }
 
-    @Test fun retiredCalibrationOrMissingRequestCannotConsumeTheOrdinaryPreparationRetry() {
+    @Test fun missingCalibrationRoutesOnlyToPhysicalPreparationNotAdmission() {
         val f = Fixture()
         f.base.set("nativePhoneMountingCheckRequest", null)
-        assertEquals(DestinationGuidanceResumeAction.NONE, f.main.currentNativeGuidanceResumeAction())
-        assertFalse(f.click())
+        assertEquals(DestinationGuidanceResumeAction.RECHECK, f.main.currentNativeGuidanceResumeAction())
+        assertTrue(f.click())
+        assertEquals(1, f.rechecks)
         assertEquals(0, f.confirmations)
         f.base.set("nativePhoneMountingCheckRequest", f.request.copy())
         assertEquals(DestinationGuidanceResumeAction.PREPARING, f.main.currentNativeGuidanceResumeAction())
@@ -227,6 +230,7 @@ class MainGuidanceResumeActionBehaviorTest {
             NativeGuidanceCalibrationSession::class.java.getDeclaredField(name).apply { isAccessible = true }.set(session, value)
         }
         fun confirmNotice() { base.set("confirmedStartupCapabilityDecision", decision) }
-        fun click() = main.handleNativeGuidanceResumeAction { confirmations++ }
+        var rechecks = 0
+        fun click() = main.handleNativeGuidanceResumeAction(recheck = { rechecks++ }, confirm = { confirmations++ })
     }
 }

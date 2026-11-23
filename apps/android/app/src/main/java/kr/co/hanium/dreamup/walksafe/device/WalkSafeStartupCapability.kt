@@ -9,8 +9,8 @@ const val WALKSAFE_PRODUCT_PURPOSE_STATEMENT_KO =
 const val WALKSAFE_PRODUCT_SAFETY_LIMITATION_KO =
     "워크세이프는 보행 안전을 보장하지 않으며 흰지팡이·안내견·보호자를 대신하지 않습니다."
 const val WALKSAFE_LIMITED_DISTANCE_NOTICE_KO =
-    "사용할 수 없는 기능: 미터 단위 거리 측정. " +
-        "이 휴대폰은 거리를 잴 수 없어 물체 종류만 알려드립니다. 거리와 안전 여부는 판단하지 않습니다"
+    "미터 단위 거리 측정과 거리 기반 장애물 음성 경고를 사용할 수 없습니다. " +
+        "인식 화면에는 물체를 표시하지만 거리와 보행 안전 여부는 판단하지 않습니다."
 
 val WALKSAFE_PRODUCT_PURPOSE_NOTICE_KO = """
     $WALKSAFE_PRODUCT_PURPOSE_STATEMENT_KO

@@ -242,6 +242,22 @@ class PostLoginDeviceCheckPolicyTest {
     }
 
     @Test
+    fun emulatorWakeWaiverRestrictsHandsFreeAndStillRequiresTheActualModelPair() {
+        val (running, binding) = runningAttempt()
+        val observation = readyObservation().copy(wakePhraseRecognition = PostLoginDeviceCheckSignal.PENDING)
+        fun observe(value: PostLoginDeviceCheckObservation) =
+            PostLoginDeviceCheckPolicy.evaluate(running, binding, true, value, requireWakePhrase = false)
+
+        assertEquals(PostLoginDeviceCheckState.RUNNING,
+            observe(observation.copy(cameraPipeline = PostLoginDeviceCheckSignal.PENDING)).state)
+        assertEquals(PostLoginDeviceCheckFailure.CAMERA_PIPELINE_UNAVAILABLE,
+            observe(observation.copy(blockingFailure = PostLoginDeviceCheckFailure.CAMERA_PIPELINE_UNAVAILABLE)).failure)
+        val limited = observe(observation)
+        assertEquals(PostLoginDeviceCheckState.LIMITED, limited.state)
+        assertEquals(setOf(PostLoginDeviceCheckFeature.HANDS_FREE_VOICE), limited.disabledFeatures)
+    }
+
+    @Test
     fun vibrationProbeStateDoesNotChangeTheCompletedDeviceCheck() {
         PostLoginDeviceCheckSignal.entries.forEach { hapticSignal ->
             val (running, binding) = runningAttempt()

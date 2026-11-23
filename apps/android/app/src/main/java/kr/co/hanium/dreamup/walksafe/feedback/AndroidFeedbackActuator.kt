@@ -120,6 +120,11 @@ class AndroidFeedbackActuator private constructor(
     /** Separate test diagnostics; never replaces the consented speech-storage listener. */
     @Volatile
     internal var guidanceDiagnosticListener: ((SpeechOutputEvent) -> Unit)? = null
+
+    /** Only a validated native START for a supplemental measured or recognition warning. */
+    @Volatile
+    internal var onValidatedObstacleSpeechStart: ((Long) -> Unit)? = null
+
     /**
      * S08-34 (nav-F5): true only while a start validator runs for an utterance the engine has
      * actually started (main thread). Submission and start-watchdog checks leave it false.
@@ -225,7 +230,11 @@ class AndroidFeedbackActuator private constructor(
         val listenerResult = installSpeechListener(
             object : FeedbackSpeechRuntime.Listener {
                 override fun onStart(utteranceId: String?) {
+                    val startedAtMs = elapsedRealtime()
                     postUtteranceCallback(engineGeneration, utteranceId) {
+                        if (utteranceId == null || synchronized(pendingUtterances) { pendingUtterances[utteranceId]?.started != false }) {
+                            return@postUtteranceCallback
+                        }
                         logSpeechEvent("started", utteranceId)
                         emitSpeechOutcome(SpeechOutputOutcome.STARTED, utteranceId)
                         validatingStartedSpeech = true
@@ -235,7 +244,7 @@ class AndroidFeedbackActuator private constructor(
                             validatingStartedSpeech = false
                         }
                         if (validAtStart) {
-                            armUtteranceTerminalWatchdog(utteranceId)
+                            armUtteranceTerminalWatchdog(utteranceId, startedAtMs)
                         }
                     }
                 }
@@ -445,9 +454,13 @@ class AndroidFeedbackActuator private constructor(
             return RiskFeedbackDispatchResult(NavigationSpeechDispatchResult.SUPPRESSED, false)
         }
         val generation = outputGate.generation()
+        val supplementalObstacleWarning =
+            policyOwner?.usesObstacleSpeechSlot == true || action.isMeasuredProximityWarning()
         val current = {
             outputGate.isCurrent(generation, action.validUntilMs) &&
+                (!supplementalObstacleWarning || policyOwner?.isClaimed() != false) &&
                 runCatching(isStillValidAtStart).getOrDefault(false) &&
+                (!supplementalObstacleWarning || policyOwner?.isClaimed() != false) &&
                 outputGate.isCurrent(generation, action.validUntilMs)
         }
         if (!current()) return RiskFeedbackDispatchResult(NavigationSpeechDispatchResult.SUPPRESSED, false)
@@ -484,6 +497,7 @@ class AndroidFeedbackActuator private constructor(
             riskDeliveryOwner = policyOwner,
             onCloseCancelled = onSpeechCancelled,
             messageFamily = SpeechMessageFamily.RISK,
+            supplementalObstacleWarning = supplementalObstacleWarning,
         )
         val vibrationCurrent = {
             (policyOwner == null || policyOwner.isClaimed()) && current() &&
@@ -1172,6 +1186,7 @@ class AndroidFeedbackActuator private constructor(
         onAdvisoryRegistered: (() -> Unit)? = null,
         messageFamily: SpeechMessageFamily? = null,
         deferToCurrentSpeech: Boolean = false,
+        supplementalObstacleWarning: Boolean = false,
     ): NavigationSpeechDispatchResult {
         if (message.isBlank()) return NavigationSpeechDispatchResult.SUPPRESSED
         if (!speechAllowed()) return NavigationSpeechDispatchResult.UNAVAILABLE
@@ -1204,6 +1219,7 @@ class AndroidFeedbackActuator private constructor(
             onAdvisoryRegistered,
             messageFamily,
             deferToCurrentSpeech,
+            supplementalObstacleWarning,
         )
     }
 
@@ -1229,6 +1245,7 @@ class AndroidFeedbackActuator private constructor(
         onAdvisoryRegistered: (() -> Unit)? = null,
         messageFamily: SpeechMessageFamily? = null,
         deferToCurrentSpeech: Boolean = false,
+        supplementalObstacleWarning: Boolean = false,
     ): NavigationSpeechDispatchResult {
         if (!outputGate.isCurrent()) return NavigationSpeechDispatchResult.SUPPRESSED
         // A synchronous native stop callback must not reenter TTS speak before stop returns.
@@ -1257,10 +1274,13 @@ class AndroidFeedbackActuator private constructor(
         ) return NavigationSpeechDispatchResult.SUPPRESSED
         // Only an unstarted, same-rank owner with an actual false start check may yield.
         // Caller checks can reenter or wait for another request, so take and evaluate separately.
-        val invalidatedRiskStarts = if (isRisk && riskRank != null) {
+        // Supplemental speech cannot replace same-rank speech, nor be replaced at that rank.
+        // It leaves only on its own terminal/validity check or higher-priority preemption.
+        val invalidatedRiskStarts = if (isRisk && riskRank != null && !supplementalObstacleWarning) {
             val checks = synchronized(pendingUtterances) {
                 pendingUtterances.mapNotNull { id ->
                     if (pendingUtterances[id]?.started == true || pendingUtterances[id]?.riskRank != riskRank) return@mapNotNull null
+                    if (pendingUtterances[id]?.supplementalObstacleWarning == true) return@mapNotNull null
                     val deadline = pendingUtterances[id]?.startDeadlineMs ?: return@mapNotNull null
                     val validator = pendingUtterances[id]?.startValidator ?: return@mapNotNull null
                     RiskStartCheck(id, deadline, validator)
@@ -1271,12 +1291,13 @@ class AndroidFeedbackActuator private constructor(
         if (!submissionOwnerIsCurrent()) return NavigationSpeechDispatchResult.UNAVAILABLE
         val replacedPolicyOwner = riskDeliveryOwner?.replacesDeliveryOwner
         fun authorizedReplacementIdLocked(): String? {
-            if (!isRisk || riskDeliveryOwner == null || replacedPolicyOwner == null ||
+            if (!isRisk || supplementalObstacleWarning || riskDeliveryOwner == null || replacedPolicyOwner == null ||
                 !riskDeliveryOwner.isClaimed() || !replacedPolicyOwner.isClaimed() ||
                 riskDeliveryOwner.trackId != replacedPolicyOwner.trackId
             ) return null
             return pendingUtterances.singleOrNull { id ->
                 val registration = pendingUtterances[id]?.riskDelivery
+                pendingUtterances[id]?.supplementalObstacleWarning == false &&
                 pendingUtterances[id]?.riskRank == riskRank && registration != null &&
                     registration.owner === replacedPolicyOwner &&
                     registration.engineGeneration == dispatchEngineGeneration &&
@@ -1322,6 +1343,7 @@ class AndroidFeedbackActuator private constructor(
                 advisoryReceipt?.let {
                     AdvisoryDeliveryRegistration(it, dispatchEngineGeneration, dispatchOutputGeneration)
                 },
+                supplementalObstacleWarning,
             )
         }
         var queueMode = TextToSpeech.QUEUE_ADD
@@ -1763,6 +1785,7 @@ class AndroidFeedbackActuator private constructor(
         riskDelivery: RiskDeliveryRegistration?,
         onCloseCancelled: (() -> Unit)?,
         advisoryDelivery: AdvisoryDeliveryRegistration?,
+        supplementalObstacleWarning: Boolean,
     ) {
         synchronized(pendingUtterances) {
             pendingUtterances.reserve(UtteranceRecord(
@@ -1774,6 +1797,7 @@ class AndroidFeedbackActuator private constructor(
                 startDeadlineMs = startDeadlineMs,
                 startValidator = startValidator,
                 requiresExplicitTerminalCallback = requiresExplicitTerminalCallback,
+                supplementalObstacleWarning = supplementalObstacleWarning,
             ))
             utteranceCallbacks.register(utteranceId, onCompleted, onFailed, protectsFromFollowingSpeech,
                 onCancelled, onCloseCancelled)
@@ -1808,12 +1832,12 @@ class AndroidFeedbackActuator private constructor(
         return false
     }
 
-    private fun armUtteranceTerminalWatchdog(utteranceId: String?) {
-        if (utteranceId == null) return
+    private fun armUtteranceTerminalWatchdog(utteranceId: String, startedAtMs: Long) {
         val inferredWatchdogs = mutableListOf<Runnable>()
         val inferredTerminalCallbacks = mutableListOf<() -> Unit>()
+        val supplementalObstacleStarted: Boolean
         synchronized(pendingUtterances) {
-            if (utteranceId !in pendingUtterances) return
+            if (pendingUtterances[utteranceId]?.started != false) return
             val predecessors = pendingUtterances.detachPredecessors(utteranceId)
             predecessors.forEach { record ->
                 val predecessor = record.id
@@ -1826,10 +1850,15 @@ class AndroidFeedbackActuator private constructor(
                 )?.let(inferredTerminalCallbacks::add)
             }
             val started = pendingUtterances.markStarted(utteranceId) ?: return
+            supplementalObstacleStarted = started.supplementalObstacleWarning
             scheduleUtteranceWatchdogLocked(
                 utteranceId,
                 started.terminalBudgetMs,
             )
+        }
+        if (supplementalObstacleStarted) {
+            logSpeechEvent("obstacle_start_validated", utteranceId)
+            runCatching { onValidatedObstacleSpeechStart?.invoke(startedAtMs) }
         }
         inferredWatchdogs.forEach(mainHandler::removeCallbacks)
         inferredTerminalCallbacks.forEach { it() }

@@ -137,28 +137,6 @@ class MainActivityCameraOutputFreshnessTest {
     }
 
     @Test
-    fun distanceLimitedDirectionAdvisoriesUseTheCurrentRawFrameAtStart() {
-        val source = File("src/main/java/kr/co/hanium/dreamup/walksafe/MainActivity.kt").readText()
-        val delivery = MainActivityRefactorSource.property(source, "cameraAdvisoryDelivery")
-        assertTrue(delivery.contains("CameraNonMetricAdvisoryDeliveryController("))
-        val authority = ReportStaticSourceInspector.blockAfter(delivery, "authority = object : CameraAdvisoryDeliveryAuthority")
-        assertTrue("A transient cover must not authorize a queued left/right camera advisory",
-            authority.contains("override fun newOutputAllowed(nowMs: Long) =") &&
-                authority.contains("!isGuidanceVoiceInputActive() && currentRawCameraFrameAllowsNewOutput(nowMs)"))
-        assertTrue(delivery.contains("speechOutputController.speakAdvisory(message, deadline, current, delivered, failed)"))
-        assertTrue(MainActivityRefactorSource.factory(source, "createPrimaryCameraFallbackDetectorWorker")
-            .contains("cameraAdvisoryDelivery.dispatch(action, epoch, generation, deliveryOwner)"))
-        val owner = File("src/main/java/kr/co/hanium/dreamup/walksafe/feedback/delivery/CameraNonMetricAdvisoryDeliveryController.kt").readText()
-        val current = MainActivityRefactorSource.member(owner, "stillDeliverable")
-        assertTrue(ReportStaticSourceInspector.appearsInOrder(current,
-            "val nowMs = elapsedRealtimeMs()", "nowMs <= action.validUntilMs", "authority.newOutputAllowed(nowMs)", "authority.ownerCurrent("))
-        val dispatch = MainActivityRefactorSource.member(owner, "dispatch")
-        val atStart = ReportStaticSourceInspector.blockAfter(dispatch, "current = ")
-        assertTrue(atStart.contains("stillDeliverable(action, epoch, fallbackGeneration, lifecycleGeneration) &&"))
-        assertTrue(atStart.contains("policy.isDeliveryCurrent(action)"))
-    }
-
-    @Test
     fun metricAndQualitativeConsumersCheckTheCurrentRawFrameWithoutBlockingCameraAcquisition() {
         val source = File("src/main/java/kr/co/hanium/dreamup/walksafe/MainActivity.kt").readText()
         fun function(name: String) = source.substringAfter("private fun $name(").substringBefore("private fun ")

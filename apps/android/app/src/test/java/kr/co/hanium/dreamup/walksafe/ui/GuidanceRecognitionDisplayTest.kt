@@ -61,6 +61,29 @@ class GuidanceRecognitionDisplayTest {
         assertTrue(item(output()).label(60_000).contains("판단 거리(Raw)"))
         assertTrue(item(output().copy(source = DepthSource.ARCORE_FULL_DEPTH)).label(60_000).contains("Full 추정"))
     }
+    @Test fun historicalFullDistanceNamesItsCaptureAndExpiresAtTheOriginalLease() {
+        val original = output(depthObservedAtMs = 9_900L).copy(
+            source = DepthSource.ARCORE_FULL_DEPTH, sourceValidUntilElapsedRealtimeMs = 60_300L)
+        val until = requireNotNull(GuidanceRecognitionDisplay.captureDistanceUntil(original, 60_000L, 60_200L))
+        assertEquals(60_300L, until)
+        val item = GuidanceRecognitionDisplay.captureItem(original, original.bboxNorm, 60_000L, until)
+        assertTrue(item.label(until).contains("촬영 당시 거리(Full 추정) 1.25m · 현재 경고 판단 아님"))
+        assertTrue(item.label(until + 1).contains("거리 미확인"))
+        assertNull(GuidanceRecognitionDisplay.captureDistanceUntil(original, 60_000L, until + 1))
+    }
+
+    @Test fun historicalMeasurementRequiresPositiveSamplesAndBothClocks() {
+        val original = output(depthObservedAtMs = 9_900L)
+        assertEquals(60_700L, GuidanceRecognitionDisplay.captureDistanceUntil(
+            original.copy(sourceValidUntilElapsedRealtimeMs = 65_000L), 60_000L, 60_100L))
+        for (unusable in listOf(original.copy(riskDistanceM = 0f), original.copy(validSampleCount = 0),
+            original.copy(depthAvailability = DepthAvailability.UNAVAILABLE), original.copy(sourceObservedAtElapsedRealtimeMs = null),
+            original.copy(sourceMaxAgeMs = null), original.copy(sourceValidUntilElapsedRealtimeMs = null),
+            original.copy(depthObservedAtMs = null), original.copy(sourceObservedAtElapsedRealtimeMs = 60_001L))) {
+            assertNull(GuidanceRecognitionDisplay.captureDistanceUntil(unusable, 60_000L, 60_100L))
+        }
+    }
+
     private fun item(output: TrackedObjectDepth) = GuidanceRecognitionDisplay.item(
         output.className, output.detectionConfidence, null, 60_000, output)
 

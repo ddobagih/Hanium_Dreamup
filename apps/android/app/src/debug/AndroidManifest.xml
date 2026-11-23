@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="com.google.ar.core" />
+    </queries>
     <application android:networkSecurityConfig="@xml/debug_network_security_config">
         <!-- Retained only for explicit legacy fault diagnostics; device check uses :vision_runtime. -->
         <service

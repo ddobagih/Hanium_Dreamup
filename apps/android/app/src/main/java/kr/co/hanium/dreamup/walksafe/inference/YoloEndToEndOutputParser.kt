@@ -26,7 +26,17 @@ class YoloEndToEndOutputParser(
     private val thresholdForClassId: ((Int) -> Float)? = null,
     private val pixelCoordinates: Boolean = false,
 ) {
-    fun parse(flatOutput: FloatArray, rows: Int = DEFAULT_ROWS, columns: Int = DEFAULT_COLUMNS): List<DetectionCandidate> {
+    fun parse(flatOutput: FloatArray, rows: Int = DEFAULT_ROWS, columns: Int = DEFAULT_COLUMNS): List<DetectionCandidate> =
+        parse(flatOutput, null, null, rows, columns)
+
+    /** Exclude padding-only rows before they can suppress a visible row of the same class. */
+    internal fun parse(
+        flatOutput: FloatArray,
+        transform: LetterboxTransform?,
+        validImageCrop: YuvCropRect?,
+        rows: Int = DEFAULT_ROWS,
+        columns: Int = DEFAULT_COLUMNS,
+    ): List<DetectionCandidate> {
         require(inputSize > 0) { "inputSize must be positive" }
         require(columns == DEFAULT_COLUMNS) { "YOLO end-to-end output must have 6 columns" }
         require(flatOutput.size >= rows * columns) { "output is smaller than rows*columns" }
@@ -50,7 +60,8 @@ class YoloEndToEndOutputParser(
                 y2 = flatOutput[offset + 3],
             ) ?: return@mapNotNull null
             if (bbox.width <= 0f || bbox.height <= 0f) return@mapNotNull null
-            DetectionCandidate(className = className, detectionConfidence = score, bboxNorm = bbox)
+            if (transform != null && !transform.intersectsImageContent(bbox, validImageCrop)) return@mapNotNull null
+            DetectionCandidate(className = className, detectionConfidence = score, bboxNorm = bbox, rawYoloClassId = classId)
         }
         val discarded = BooleanArray(detections.size)
         // Keep classes independent. For identical boxes the lower-scoring vehicle class can be correct.

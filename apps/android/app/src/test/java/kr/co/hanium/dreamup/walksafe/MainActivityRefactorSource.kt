@@ -332,7 +332,6 @@ internal object MainActivityRefactorSource {
         Domain("postLoginDeviceInteraction", "startup/interaction/PostLoginDeviceInteractionController.kt", "createPostLoginDeviceInteraction", constructor = "PostLoginDeviceInteractionController", strictConstructor = true),
         Domain("startupResourceSafetyAdmission", "startup/interaction/StartupResourceSafetyAdmission.kt", "createStartupResourceSafetyAdmission", constructor = "StartupResourceSafetyAdmission", strictConstructor = true),
         Domain("voiceDataSettingsRecovery", "startup/interaction/VoiceDataSettingsRecoveryController.kt", "createVoiceDataSettingsRecovery", constructor = "VoiceDataSettingsRecoveryController", strictConstructor = true),
-        Domain("cameraAdvisoryDelivery", "feedback/delivery/CameraNonMetricAdvisoryDeliveryController.kt", constructor = "CameraNonMetricAdvisoryDeliveryController", strictConstructor = true),
         Domain("destinationSearchController", "navigation/DestinationSearchController.kt", constructor = "DestinationSearchController", strictConstructor = true),
         Domain("primaryDetectorOwner", "runtime/vision/primary/PrimaryDetectorExecutionOwner.kt", constructor = "PrimaryDetectorExecutionOwner", strictConstructor = true),
     )

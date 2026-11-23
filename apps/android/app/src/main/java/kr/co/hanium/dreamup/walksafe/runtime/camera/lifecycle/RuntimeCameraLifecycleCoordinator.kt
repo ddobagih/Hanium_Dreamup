@@ -290,12 +290,8 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
         fallback().beginRequestedSession()
         presentation.localRouteState("localRoute=disabled:camera_non_metric_advisory")
         presentation.reportStatus("reportCandidate=blocked:camera_non_metric_tier")
-        presentation.startAction("카메라 보조 경고 실행 중", false)
-        presentation.status(
-            status = "카메라 보조 경고 · 거리 제한 모드",
-            detail = "미터 거리 안내와 거리 수치가 필요한 자동 위험 판정만 제한됩니다. " +
-                "카메라 방향 장애물 안내와 현재 사용 가능한 위치·경로·걸음 수·음성·진동 기능은 계속됩니다.",
-        )
+        presentation.startAction("카메라 인식 실행 중", false)
+        presentation.status("카메라 인식 · 거리 제한 모드", WALKSAFE_LIMITED_DISTANCE_NOTICE_KO)
         renderer.bindFallbackCurrent()
     }
 
@@ -312,15 +308,12 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
                     "metric" to false, "reports_allowed" to false,
                     "reason" to event.reason.fieldValue, "state" to event.availability.name,
                 ))
-                presentation.status("카메라 보조 경고 · 거리 제한 모드",
-                    "미터 거리 안내와 거리 수치가 필요한 자동 위험 판정만 제한됩니다. " +
-                        "카메라 방향 장애물 안내와 현재 사용 가능한 위치·경로·걸음 수·음성·진동 기능은 계속됩니다.")
+                presentation.status("카메라 인식 · 거리 제한 모드", WALKSAFE_LIMITED_DISTANCE_NOTICE_KO)
             }
             is CameraFallbackEvent.Stopped -> {
                 renderer.syncScreenPolicy()
                 if (presentation.previewInitialized()) presentation.previewVisible(false)
                 frames.resetPacing()
-                frames.resetNonMetricPolicy()
                 if (event.wasRequested && presentation.fieldLogInitialized())
                     presentation.recordEvent("camera_non_metric_session_stopped")
                 if (event.updateUi && presentation.actionInitialized())

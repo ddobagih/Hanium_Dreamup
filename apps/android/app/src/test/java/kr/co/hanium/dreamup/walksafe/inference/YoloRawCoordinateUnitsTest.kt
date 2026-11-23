@@ -14,9 +14,13 @@ class YoloRawCoordinateUnitsTest {
             this[2 * anchors] = 0.4f * scale
             this[3 * anchors] = 0.6f * scale
             this[4 * anchors] = 0.9f
-        }).single().bboxNorm
-        val normalized = parse(true)
-        val pixels = parse(false)
+        }).single()
+        val normalizedDetection = parse(true)
+        val pixelDetection = parse(false)
+        assertEquals(0, normalizedDetection.rawYoloClassId)
+        assertEquals(0, pixelDetection.rawYoloClassId)
+        val normalized = normalizedDetection.bboxNorm
+        val pixels = pixelDetection.bboxNorm
         assertEquals(0.3f, normalized.x, 0.00001f)
         assertEquals(0.2f, normalized.y, 0.00001f)
         assertEquals(0.4f, normalized.width, 0.00001f)

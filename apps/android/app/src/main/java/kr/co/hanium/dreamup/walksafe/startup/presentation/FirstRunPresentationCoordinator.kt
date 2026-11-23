@@ -54,10 +54,10 @@ internal class FirstRunPresentationCoordinator(
                 )
             }
         }
-        val mayTrain = !facts.quickStartEnabled &&
+        val mayUseWalk = facts.complete()
+        val mayTrain = !mayUseWalk && !facts.quickStartEnabled &&
             snapshot.stage == FirstRunOnboardingStage.FP004_TRAINING
-        val showWalkPreparation = snapshot.isComplete ||
-            (facts.quickStartEnabled && facts.complete())
+        val showWalkPreparation = snapshot.isComplete || mayUseWalk
         val showPhoneMountingPreparation = showWalkPreparation && facts.cameraAnalysisEnabled()
         val mayCheckDevice = !facts.quickStartEnabled &&
             snapshot.flow == FirstRunOnboardingFlow.EMAIL_ACCOUNT_V4 &&
@@ -68,7 +68,6 @@ internal class FirstRunPresentationCoordinator(
                 FirstRunOnboardingStage.FP004_TRAINING,
                 FirstRunOnboardingStage.COMPLETE,
             )
-        val mayUseWalk = facts.complete()
         val walkState = facts.walkStateOrReady()
         val walkScreenVisible = mayUseWalk && walkState in setOf(WalkSessionState.ACTIVE, WalkSessionState.PAUSED)
         effects.bindRuntimeViews()

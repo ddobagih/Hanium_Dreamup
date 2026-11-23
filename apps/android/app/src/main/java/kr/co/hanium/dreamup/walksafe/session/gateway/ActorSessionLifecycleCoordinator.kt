@@ -73,6 +73,7 @@ internal class ActorSessionLifecycleCoordinator(
         fun expireAuthentication()
         fun invalidateRecoveryScope()
         fun enforceAccountEligibility()
+        fun allowsDebugTrainingSkip(snapshot: FirstRunOnboardingSnapshot): Boolean = false
     }
     interface Device {
         fun bindSession(actorId: String?, generation: Long?)
@@ -187,8 +188,9 @@ internal class ActorSessionLifecycleCoordinator(
                 )
             }
             if (
-                appliedFirstRun.isComplete &&
-                reporterActorId == actorId &&
+                ((appliedFirstRun.isComplete && reporterActorId == actorId) ||
+                    (permissions.allowsDebugTrainingSkip(appliedFirstRun) &&
+                        appliedFirstRun.verifiedActorBinding?.value == actorId)) &&
                 !snapshot.storageBlocked &&
                 verifiedActorSession.verificationState ==
                 GatewaySessionVerificationState.VERIFIED &&

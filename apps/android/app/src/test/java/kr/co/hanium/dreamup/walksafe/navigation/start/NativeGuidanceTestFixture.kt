@@ -52,6 +52,7 @@ internal class NativeGuidanceTestFixture(val enableRealCalibration: Boolean = fa
     var readinessStatus = WalkSessionReadinessStatus.PENDING
     var afterPermissionRecoveryRecheck: () -> Unit = {}
     var decision: WalkSafeStartupCapabilityDecision? = null
+    var readinessBlockReason: String? = null
     val calibration: GuidanceStartCalibration get() = NativeGuidanceCalibrationSession::class.java
         .getDeclaredField("nativeGuidanceCalibration").apply { isAccessible = true }
         .get(calibrationSession) as GuidanceStartCalibration
@@ -124,6 +125,7 @@ internal class NativeGuidanceTestFixture(val enableRealCalibration: Boolean = fa
                 "startupRetryRequired" -> retryRequired
                 "environmentReadiness", "mountingReadiness" -> readinessStatus
                 "startupDecision" -> decision
+                "readinessBlockReason" -> readinessBlockReason
                 "cameraDiagnosticReason" -> "BRIGHTNESS_OUTSIDE_APPROVED_RANGE"
                 "cameraAdjustmentDetail" -> "카메라: 밝기를 확인하세요."
                 "failureSpeech" -> "다시 시도를 눌러 주세요."

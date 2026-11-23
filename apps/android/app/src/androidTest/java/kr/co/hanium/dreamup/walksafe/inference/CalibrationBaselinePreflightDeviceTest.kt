@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.inference
 
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CompletableFuture
@@ -10,6 +11,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kr.co.hanium.dreamup.walksafe.device.AndroidRuntimeCalibrationRunner
 import kr.co.hanium.dreamup.walksafe.device.RuntimeCalibrationResult
+import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.RemoteVisionClient
+import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionDiagnosticScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -41,9 +44,15 @@ class CalibrationBaselinePreflightDeviceTest {
                 return fixtures.loadArgb(positive)
             }
         }
+        val scope = VisionDiagnosticScope(context)
+        val ownerId = "calibration-invalid-fixture"
+        val scopedContext = scope.context(ownerId)
+        RemoteVisionClient.forMainProcess(context).acquireForDiagnostics(
+            scope.owner(ownerId), SystemClock.elapsedRealtime() + 5_000L, scope.authority,
+        )
         val owner = Executors.newSingleThreadExecutor()
         val baseline = owner.submit<TfliteAndroidFrameDetector> {
-            val load = TfliteAndroidFrameDetector.createWithStatus(context, config)
+            val load = TfliteAndroidFrameDetector.createWithStatus(scopedContext, config)
             assertFalse(load.fallbackUsed)
             requireNotNull(load.detector) { load.reason }
         }.get(30, TimeUnit.SECONDS)
@@ -52,7 +61,7 @@ class CalibrationBaselinePreflightDeviceTest {
         val processors = AtomicInteger()
         val environments = AtomicInteger()
         val selections = AtomicInteger()
-        val runner = AndroidRuntimeCalibrationRunner(context, config, baseline, owner,
+        val runner = AndroidRuntimeCalibrationRunner(scopedContext, config, baseline, owner,
             RuntimeCandidate(RuntimeBackend.CPU, 2), "controlled-invalid-fixture",
             RuntimeFeatureScope.CAMERA_TRACKING, YuvPreprocessingStrategy.FUSED_YUV_TO_TENSOR,
             environmentProvider = { environments.incrementAndGet(); error("No environment measurement allowed") },
@@ -77,8 +86,12 @@ class CalibrationBaselinePreflightDeviceTest {
         } finally {
             runner.cancel("test_cleanup")
             check(drained.await(60, TimeUnit.SECONDS)) { "Baseline owner must survive native drain" }
-            try { owner.submit { baseline.close() }.get(30, TimeUnit.SECONDS) }
-            finally { owner.shutdown(); check(owner.awaitTermination(5, TimeUnit.SECONDS)) }
+            try {
+                owner.submit { baseline.close() }.get(30, TimeUnit.SECONDS)
+            } finally {
+                owner.shutdown()
+                scope.retireRuntime(ownerId)
+            }
         }
     }
 }

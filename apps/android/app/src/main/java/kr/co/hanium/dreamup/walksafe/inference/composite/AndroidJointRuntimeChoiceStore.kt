@@ -176,7 +176,7 @@ internal object JointFixtureBinding {
             processArchitecture, runtimeContract, fixtureVersion).all(::validText))
         require(JointRuntimeChoicePolicy.validHash(fixtureHash))
         val fields = buildList {
-            add(JointRuntimeChoicePolicy.VERSION); add(JointRuntimeMeasurementKind.SAMPLE_IMAGES_TWO_MODEL.name)
+            add(JointRuntimeChoicePolicy.activeVersion); add(JointRuntimeMeasurementKind.SAMPLE_IMAGES_TWO_MODEL.name)
             add(config.bundleVersion); add(config.primaryModelKey); add(config.fallbackModelKey.orEmpty())
             add(model.key); add(model.asset); add(model.artifactSha256!!); add(model.inputSize.toString())
             add(PRIMARY_INPUT); add(AUXILIARY_INPUT); add(OUTPUT_GATES); add(SCHEDULE); add(runtimeContract)

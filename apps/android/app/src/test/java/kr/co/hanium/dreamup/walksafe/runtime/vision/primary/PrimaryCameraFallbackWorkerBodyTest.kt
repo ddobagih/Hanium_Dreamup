@@ -6,7 +6,6 @@ import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.TimeUnit
 import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.feedback.*
-import kr.co.hanium.dreamup.walksafe.feedback.delivery.*
 import kr.co.hanium.dreamup.walksafe.inference.*
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackFrameCapture
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackImageAccess
@@ -70,12 +69,12 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertEquals(listOf("analyzed", "metadata", "sample"), f.events.filter {
             it in setOf("analyzed", "metadata", "sample")
         })
-        assertEquals(2, f.completionGuards)
+        assertEquals(1, f.completionGuards)
         assertFalse(f.owner.projection().workInFlight)
         assertEquals(listOf(true), f.completions)
     }
 
-    @Test fun unavailableResultIsNotAnEmptyCompletedSceneAndProducesNoMetadataOrAdvisory() {
+    @Test fun unavailableResultIsNotAnEmptyCompletedSceneAndProducesNoMetadataOrRecognition() {
         val f = Fixture(); f.detector.result = AndroidDetectionResult.unavailable()
         f.run()
         assertTrue(f.metadata.isEmpty())
@@ -94,7 +93,7 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertTrue(f.metadata.isEmpty())
     }
 
-    @Test fun staleBeforeCompletionEffectsCannotRecordAnAnalyzedFrameOrEvaluateTheAdvisory() {
+    @Test fun staleBeforeCompletionEffectsCannotRecordAnAnalyzedFrameOrRecognition() {
         val f = Fixture(); f.firstCompletionCurrent = false
         f.run()
         assertTrue(f.metadata.isEmpty())
@@ -102,21 +101,17 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertEquals(1, f.completionGuards)
     }
 
-    @Test fun staleAfterAdvisoryEvaluationResetsTheSamePolicyAndDoesNotQueueItsAction() {
-        val f = Fixture(); f.secondCompletionCurrent = false
+    @Test fun cameraOnlyDetectionStillPublishesRecognitionWithTheOriginalOwnerGuard() {
+        val f = Fixture().apply { displayGeneration = 44L }
         f.run()
-        assertTrue(f.mainTasks.isEmpty())
-        assertEquals(2, f.completionGuards)
-        // The policy was reset: even an earlier frame id can now be accepted afresh.
-        assertNotNull(f.policy.evaluate(f.detector.result.detections, f.gate, 1L, 100L))
-    }
-
-    @Test fun validNonMetricAdvisoryQueuesTheOriginalEpochGenerationAndDeliveryOwner() {
-        val f = Fixture(); f.run()
-        assertEquals(1, f.mainTasks.size)
-        assertTrue(f.presented.isEmpty())
-        f.mainTasks.removeFirst().invoke()
-        assertEquals(listOf(Triple(f.epoch, 4, 9)), f.presented)
+        assertEquals(1, f.recognition.size)
+        val (result, capturedAt, generation) = f.recognition.single()
+        assertEquals(f.detector.result.detections, result.detections)
+        assertEquals(100L, capturedAt)
+        assertEquals(44L, generation)
+        assertTrue(f.recognitionCurrent?.invoke() == true)
+        f.secondCompletionCurrent = false
+        assertTrue(f.recognitionCurrent?.invoke() == false)
     }
 
     @Test fun originalTimingFallbackReadsAnExtraClockOnlyWhenReportedInferenceTimingIsAbsent() {
@@ -143,22 +138,14 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertEquals(listOf(1_000L), f.sampleObservedAtTimes)
         assertEquals(1_000L, f.detector.timestamp)
         assertEquals(596L, f.metadata.single().inferenceDurationMs)
-        assertEquals(1, f.mainTasks.size)
-        f.mainTasks.removeFirst().invoke()
-        assertEquals(listOf(Triple(f.epoch, 4, 9)), f.presented)
-        assertEquals(1_000L, f.actions.single().observedAtMs)
-        assertEquals(2_500L, f.actions.single().validUntilMs)
     }
 
-    @Test fun analyzerQueueWaitConsumesTheOriginalAdvisoryLifetimeWithoutComparingSensorClocks() {
+    @Test fun analyzerQueueWaitDoesNotReplaceTheOriginalCaptureTimeWithDetectorReturnTime() {
         val f = Fixture()
         f.image.analyzerQueuedAtElapsedMs = 850L
         f.runWithNativeImuUpdate(1_590L)
         assertEquals(listOf(1_596L), f.gateTimes)
         assertEquals(listOf(850L), f.sampleObservedAtTimes)
-        f.mainTasks.removeFirst().invoke()
-        assertEquals(850L, f.actions.single().observedAtMs)
-        assertEquals(2_350L, f.actions.single().validUntilMs)
     }
 
     @Test fun queueWaitAndNativeWorkTogetherCanExpireAnOtherwiseFreshDetectorReturn() {
@@ -175,7 +162,7 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertEquals(listOf(true, false), f.completions)
     }
 
-    @Test fun firstOldOutputArmsTheSupervisorWithoutIssuingAnAdvisoryFromThatImage() {
+    @Test fun firstOldOutputArmsTheSupervisorWithoutPublishingStaleRecognition() {
         val f = Fixture()
         f.image.analyzerQueuedAtElapsedMs = 200L
         f.runWithNativeImuUpdate(1_590L)
@@ -185,38 +172,15 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertEquals(listOf(false), f.completions)
     }
 
-    @Test fun theLiveGateRejectsActuallyStaleAndFutureImuAfterNativeWork() {
+    @Test fun liveDiagnosticsRejectActuallyStaleAndFutureImuAfterNativeWork() {
         for (imuAtMs in listOf(95L, 1_597L)) {
             val f = Fixture(); f.runWithNativeImuUpdate(imuAtMs)
             assertEquals(1, f.detector.calls)
             assertEquals(listOf(1_596L), f.gateTimes)
             assertEquals(listOf(1_000L), f.sampleObservedAtTimes)
             assertEquals(listOf(true), f.completions)
-            assertTrue("An IMU timestamp of $imuAtMs must not reserve an advisory", f.mainTasks.isEmpty())
-            assertTrue(f.actions.isEmpty())
+            assertEquals(listOf(false), f.sampleImuFresh)
         }
-    }
-
-    @Test fun aFreshReturnTimeGateCannotExtendTheCaptureBoundActionStartDeadline() {
-        val f = Fixture(); f.runWithNativeImuUpdate(1_590L)
-        f.mainTasks.removeFirst().invoke()
-        val action = f.actions.single()
-        assertEquals(1_000L, action.observedAtMs)
-        assertEquals(2_500L, action.validUntilMs)
-        assertTrue(f.policy.isDeliveryCurrent(action))
-        f.now = 2_501L
-        var speechRequests = 0
-        val delivery = CameraNonMetricAdvisoryDeliveryController(f.policy,
-            object : CameraAdvisoryDeliveryAuthority {
-                override fun newOutputAllowed(nowMs: Long) = true
-                override fun ownerCurrent(epoch: WalkRuntimeEpoch, fallbackGeneration: Int,
-                    lifecycleGeneration: Int, nowMs: Long) = true
-                override fun mountingAllowed() = true
-            }, CameraAdvisorySpeech { _, _, _, _, _ -> speechRequests += 1; true },
-            { f }, { f.now }, { it() }, { _, _ -> fail("An expired action cannot be delivered") })
-        delivery.dispatch(action, f.epoch, 4, 9)
-        assertEquals("Return-time freshness cannot renew the capture-bound start TTL", 0, speechRequests)
-        assertFalse(f.policy.isDeliveryCurrent(action))
     }
 
     private class Fixture {
@@ -239,13 +203,14 @@ class PrimaryCameraFallbackWorkerBodyTest {
         var imuObservedAtMs: Long? = null
         val gateTimes = mutableListOf<Long>()
         val sampleObservedAtTimes = mutableListOf<Long>()
-        val actions = mutableListOf<NonMetricObstacleAdvisoryAction>()
-        val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(minStableFrames = 1, minStableMs = 0L))
+        val sampleImuFresh = mutableListOf<Boolean>()
+        var displayGeneration: Long? = null
+        val recognition = mutableListOf<Triple<AndroidDetectionResult, Long, Long>>()
+        var recognitionCurrent: (() -> Boolean)? = null
         val metadata = mutableListOf<PrimaryCompletedInference>()
         val failures = mutableListOf<RuntimeException>()
         val completions = mutableListOf<Boolean>()
         val mainTasks = ArrayDeque<() -> Unit>()
-        val presented = mutableListOf<Triple<WalkRuntimeEpoch, Int, Int>>()
         val owner = PrimaryDetectorExecutionOwner(Any(), Lane(), Lane(), ::elapsed,
             object : PrimaryNativeFlightScheduler {
                 override fun postDelayed(task: Runnable, delayMs: Long) = true
@@ -283,14 +248,20 @@ class PrimaryCameraFallbackWorkerBodyTest {
                 override fun analyzed(epoch: WalkRuntimeEpoch, fallbackGeneration: Int, deliveryOwner: Int) { events += "analyzed" }
                 override fun completed(event: PrimaryCompletedInference) { events += "metadata"; metadata += event }
                 override fun sample(result: AndroidDetectionResult, tier: AndroidLocalTactileTier, gate: NonMetricAdvisoryGate,
-                    observedAtElapsedRealtimeMs: Long) { events += "sample"; sampleObservedAtTimes += observedAtElapsedRealtimeMs }
-            }, policy, PrimaryWorkCompletion { ticket, invoked, duration, valid ->
+                    observedAtElapsedRealtimeMs: Long) {
+                    events += "sample"; sampleObservedAtTimes += observedAtElapsedRealtimeMs; sampleImuFresh += gate.imuFresh
+                }
+                override fun recognitionDisplayGeneration() = displayGeneration
+                override fun recognition(result: AndroidDetectionResult,
+                    projection: kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackBoxProjection?,
+                    observedAtMs: Long, displayGeneration: Long, sourceIsCurrent: () -> Boolean) {
+                    recognition += Triple(result, observedAtMs, displayGeneration)
+                    recognitionCurrent = sourceIsCurrent
+                }
+            }, PrimaryWorkCompletion { ticket, invoked, duration, valid ->
                 events += "finish"; completions += valid
                 owner.finishWork(ticket, invoked, duration, valid, { PrimaryCompletionObservation(false, null) }, { _, _ -> })
-            }, PrimaryFallbackPresentation { action, epoch, generation, delivery ->
-                actions += action; presented += Triple(epoch, generation, delivery)
-            },
-            { mainTasks.addLast(it) }, ::elapsed)
+            }, ::elapsed)
         init { val load = PrimaryLoadedDetector(detector, true)
             owner.adoptLoadedOnNativeLane(owner.beginLoad(), load) { false }
             owner.admitLoadedOnMain(owner.beginLoad(), load) { false }

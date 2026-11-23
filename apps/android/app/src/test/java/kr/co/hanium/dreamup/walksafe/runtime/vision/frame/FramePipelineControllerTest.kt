@@ -10,6 +10,7 @@ import kr.co.hanium.dreamup.walksafe.MetadataCaptureLogEntry
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
 import kr.co.hanium.dreamup.walksafe.device.DeviceGateState
+import kr.co.hanium.dreamup.walksafe.feedback.PROXIMITY_WARNING_MESSAGE
 import kr.co.hanium.dreamup.walksafe.feedback.TactileDotReferenceDeliveryOwner
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.delivery.FeedbackRejectionProducerScope
@@ -111,6 +112,7 @@ class FramePipelineControllerTest {
         assertEquals("사람", person.name)
         assertNull(person.distanceM)
         assertNull("An earlier detection has no current image correspondence", person.rect)
+        assertFalse(f.trace.contains("dispatch"))
     }
 
     @Test fun unavailableTrackingCanShowExactCaptureGeometryAndPreservesAnUnprocessedScene() {
@@ -175,6 +177,49 @@ class FramePipelineControllerTest {
         assertSame(f.primarySnapshot, f.audit?.depth)
     }
 
+    @Test fun exactCaptureWarnsAtTwoSecondsWithoutPromotingReportOrTactileEvidence() {
+        val f = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            metadataStaleReason = "source_age>800ms"
+            publishExactPerson(capturedAtMs = 98_000L, wallAgeMs = 2_000L)
+        }
+        f.draw()
+        val output = requireNotNull(f.dispatched).guidance.outputs.single()
+        assertEquals(2f, requireNotNull(output.riskDistanceM), .01f)
+        assertEquals(20, output.rawYoloClassId)
+        assertEquals(98_000L, output.sourceObservedAtElapsedRealtimeMs)
+        assertEquals(100_000L, output.sourceValidUntilElapsedRealtimeMs)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, output.userFacing.message)
+        assertEquals(MessageLevel.WARNING, output.userFacing.messageLevel)
+        assertTrue(f.proximityGateRead)
+        assertTrue(requireNotNull(f.result).guidance.outputs.isEmpty())
+        assertNull(f.report?.automaticOutput)
+    }
+
+    @Test fun expiredAndForeignExactCapturesCannotWarn() {
+        for ((captured, geometry) in listOf(97_999L to 0L, 99_900L to 1L)) {
+            val f = Fixture(exactCaptureProximity = true).apply {
+                frame.tracking = true
+                publishExactPerson(capturedAtMs = captured, wallAgeMs = 100_000L - captured, geometryVersion = geometry)
+            }
+            f.draw()
+            assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+            assertFalse(f.proximityGateRead)
+        }
+    }
+
+    @Test fun excludedOriginalYoloCandidateRetainsItsDetectionIndexWithoutPublishingAWarnableOutput() {
+        val f = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            metadataStaleReason = "source_age>800ms"
+            publishExactPerson(capturedAtMs = 98_000L, wallAgeMs = 2_000L, rawYoloClassId = 3)
+        }
+        f.draw()
+        assertEquals(listOf(3), f.synthesis.detectionSnapshot.detections.map { it.rawYoloClassId })
+        assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+        assertFalse(f.proximityGateRead)
+    }
+
     @Test fun reportRejectionTerminatesDeliveryWithoutDiscardingTheOriginalMetadata() {
         val f = Fixture(); f.reportAllowed = false; f.draw()
         assertTrue(f.trace.contains("metadata"))
@@ -216,7 +261,7 @@ class FramePipelineControllerTest {
         assertEquals(0, other.gateTextReads)
     }
 
-    private class Fixture {
+    private class Fixture(private val exactCaptureProximity: Boolean = false) {
         val trace = mutableListOf<String>(); val ui = ArrayDeque<() -> Unit>()
         val epoch = WalkRuntimeEpoch("walk", 7L); val lease = Any(); val receipt = Any(); val lock = Any()
         var current = true; var metric = true; var visual = true; var startup = true; var epochPresent = true
@@ -229,6 +274,8 @@ class FramePipelineControllerTest {
         var sourceOwner: TactileDotReferenceDeliveryOwner? = null; var dotOwner: TactileDotReferenceDeliveryOwner? = null
         var result: TactileSnapshotFrameResult? = null; var remembered: TactileSnapshotFrameResult? = null
         var dispatched: TactileSnapshotFrameResult? = null; var dispatchedReceipt: Any? = null; var qualitativeMode = false
+        var metadataStaleReason: String? = null
+        var proximityGateRead = false
         var report: FrameReportPublication? = null; var audit: FrameCaptureAudit? = null
         var cameraStatus = ""; var statusLabel = ""; var detail = ""; var statusOwner = Any()
         var recognitionGeneration: Long? = null
@@ -324,6 +371,10 @@ class FramePipelineControllerTest {
             override fun freshIndependentOutputs(nowElapsedMs: Long) = emptyList<UnknownObjectFeedbackBatch>()
             override fun deviceGate(bestOutput: TrackedObjectDepth?, staleReason: String?, arGeneration: Long,
                 qualitativeOutput: TrackedObjectDepth?, qualitativeRuntimeReady: Boolean): DeviceGateState { trace += "gate"; return DeviceGateState() }
+            override fun measuredProximityDeviceGate(bestOutput: TrackedObjectDepth, arGeneration: Long): DeviceGateState {
+                proximityGateRead = true
+                return DeviceGateState()
+            }
             override fun currentAlertsAllowed() = true
             override fun gateText(gate: DeviceGateState): String { gateTextReads++; return "gate" }
             override fun qualitativeAlertsAllowed(nowElapsedMs: Long) = true
@@ -338,7 +389,7 @@ class FramePipelineControllerTest {
             override fun buildCaptureEntry(audit: FrameCaptureAudit): MetadataCaptureLogEntry {
                 this@Fixture.audit = audit; trace += "entry"
                 return MetadataCaptureLogEntry(frameTimestampMs = audit.timestampMs, detectorFrameTimestampMs = null, detectorAgeMs = null,
-                    detectionCount = 0, detectionsUsedForDepth = false, staleReason = null, topDetectionClassName = null,
+                    detectionCount = 0, detectionsUsedForDepth = false, staleReason = metadataStaleReason, topDetectionClassName = null,
                     topDetectionConfidence = null, topDetectionBbox = null, bestDepthClassName = null, bestDepthSource = null,
                     bestDepthMedianM = null, bestDepthValidSampleCount = null, bestDepthValidSampleRatio = null, bestDepthBbox = null)
             }
@@ -433,7 +484,26 @@ class FramePipelineControllerTest {
             override fun motionContext(capturedElapsedMs: Long): MotionContext { error("No tracked source") }
             override fun navigationActive() = false
             override fun tmapOnRoute() = false
-        }, tactile, risk, recording, { presentation }, publication, { "none" }, clock)
+        }, tactile, risk, recording, { presentation }, publication, { "none" }, clock,
+            exactCaptureProximity = exactCaptureProximity)
+
+        fun publishExactPerson(capturedAtMs: Long, wallAgeMs: Long, geometryVersion: Long = 0L, rawYoloClassId: Int = 20) {
+            val id = 900_000_000L
+            val cameraImageId = 890_000_000L
+            val depth = DepthFrameSnapshot(id, null, null, DepthImage16(100, 100, IntArray(10_000) { 2_000 }),
+                fullDepthTimestampNs = cameraImageId, cameraImageTimestampNs = cameraImageId)
+            val mapper = FrozenImageToTextureCoordinateMapper(id, requireNotNull(FrozenImageToDepthTransform.create(id,
+                listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f))),
+                ImageSize(100, 100))
+            val evidence = DetectionFrameEvidence(id, 900L, depth, mapper,
+                TactileProjectionContext(id, null, null, null, null, null, null, null, capturedAtMs),
+                MotionContext(), false, false, geometryVersion = geometryVersion)
+            check(synthesis.publishSourceSnapshot(DetectionSnapshot.empty().copy(
+                detections = listOf(DetectionCandidate("person", .9f, RectNorm(.1f, .1f, .4f, .5f), rawYoloClassId = rawYoloClassId)),
+                identity = AndroidDetectionSnapshotFrameIdentity(id, 900L),
+                capturedAtMs = 7_000L - wallAgeMs, completedAtMs = 6_950L, imageWidth = 100, imageHeight = 100,
+                frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAtMs), null, null))
+        }
         fun publishUnavailablePerson(captureId: Long, capturedAt: Long) {
             visual = false
             cameraVisible = true

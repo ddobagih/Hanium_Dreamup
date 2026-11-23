@@ -1,9 +1,12 @@
 package kr.co.hanium.dreamup.walksafe.fieldlog
 
+import kr.co.hanium.dreamup.walksafe.RouteResponseInstallLocationStatus
 import kr.co.hanium.dreamup.walksafe.device.WalkSafeStartupRequirement
 import kr.co.hanium.dreamup.walksafe.device.environment.OfficialEnvironmentPreflightPhase
+import kr.co.hanium.dreamup.walksafe.navigation.NavigationFailureReason
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionReadinessStatus
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionState
+import java.util.Locale
 
 /** Converts existing structured observations without keeping UI sentences, addresses or coordinates. */
 internal object GuidanceDiagnosticMetadata {
@@ -13,6 +16,30 @@ internal object GuidanceDiagnosticMetadata {
     private val prewalkStages = setOf("MEASUREMENT_REQUESTED", "OWNER_CANCELLED", "MEASUREMENT_FAILED_OR_TIMED_OUT",
         "WAIT_DIRECTION_CALIBRATION", "LOCATION_ACCESS_UNAVAILABLE", "WAIT_ENVIRONMENT_OR_MOUNTING", "WAIT_STARTUP_DECISION", "WAIT_CONFIRMATION_OR_READINESS", "POST_START_CONFIRMATION")
     private val reason = Regex("(?:^| )reason=([A-Za-z][A-Za-z0-9_]{0,63})(?: |$)")
+    private val routeWaitingStages = setOf("route_waiting", "route_blocked", "route_failed")
+    private val routeWaitingHints = setOf(
+        "trusted_gps_missing", "gps_permission_missing", "current_connection_missing", "request_in_flight",
+        "timeout", "route_snapshot_preparing", "start_request_pending", "explicit_start_required",
+        "automatic_retry_pending", "automatic_retry_limit", "executor_rejected",
+    )
+    private val routeWaitingReasons = NavigationFailureReason.entries.map { it.statusToken }.toSet() +
+        RouteResponseInstallLocationStatus.entries.map { it.name.lowercase(Locale.ROOT) }
+    private val resourceHints = WalkSessionReadinessStatus.entries.mapTo(mutableSetOf()) {
+        "device_resources=${it.name.lowercase(Locale.ROOT)}"
+    }
+
+    /** Only fixed local codes; never return the original status string. */
+    fun routeWaitingDetail(text: String): String? {
+        val match = status.find(text) ?: return null
+        if (match.groupValues[1] != "navigation" || match.groupValues[2] !in routeWaitingStages) return null
+        val hints = text.split(' ').filter { it in routeWaitingHints || it in resourceHints }
+        val token = reason.find(text)?.groupValues?.get(1)?.takeIf(routeWaitingReasons::contains)
+        return buildString {
+            append("navigation=").append(match.groupValues[2])
+            if (token != null) append(" reason=").append(token)
+            for (hint in hints) append(' ').append(hint)
+        }
+    }
 
     fun navigationStatus(text: String): Event? {
         val match = status.find(text) ?: return null

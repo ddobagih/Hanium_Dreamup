@@ -159,6 +159,23 @@ class NativePrewalkControllerTest {
         assertTrue(f.events.contains("completeStartupConfirmation"))
     }
 
+    @Test fun visibleStartCanUseRefreshedReadinessForItsOwnWalkPlan() {
+        val f = ready().apply { awaitUserStart = true }
+        f.prewalk.beginFromHome()
+        f.completeReadiness()
+        f.prewalk.continueIfReady()
+        f.startupPosts.single().invoke()
+        val (current, confirmed) = f.userStartConfirmations.single()
+
+        val previous = f.walk.confirmationToken
+        f.now++
+        f.completeReadiness()
+        assertNotEquals(previous, f.walk.confirmationToken)
+        assertTrue(current())
+        confirmed()
+        assertEquals(1, f.events.count { it == "completeStartupConfirmation" })
+    }
+
     @Test fun readyPreparationCompletesOnlyAfterItsCurrentPostedConfirmation() {
         val f = ready()
         f.prewalk.beginFromHome()
@@ -217,6 +234,47 @@ class NativePrewalkControllerTest {
         old()
         assertTrue(f.startupPosts.isEmpty())
         assertFalse(f.events.contains("completeStartupConfirmation"))
+    }
+
+    @Test fun reportsLiveCapabilityAndModelBlocksWithoutInventingAStartToken() {
+        val f = ready()
+        f.prewalk.beginFromHome()
+        f.completeReadiness()
+        f.walk = f.walk.copy(readiness = null)
+        val readyDecision = requireNotNull(f.decision)
+        f.decision = readyDecision.copy(tier = WalkSafeStartupCapabilityTier.BLOCKED,
+            pendingRequirements = listOf(WalkSafeStartupRequirement.METRIC_DISTANCE),
+            noticeKo = "거리 측정 지원 조회에 실패했습니다.")
+        f.prewalk.continueIfReady()
+        assertEquals("보행 안내를 시작하지 않았습니다. 거리 측정 지원 조회에 실패했습니다.", f.prewalk.visibleStartBlock)
+        assertNull(f.walk.confirmationToken)
+        assertTrue(f.startupPosts.isEmpty())
+
+        f.decision = readyDecision.copy(tier = WalkSafeStartupCapabilityTier.LIMITED,
+            unavailableRequirements = listOf(WalkSafeStartupRequirement.METRIC_DISTANCE))
+        f.readinessBlockReason = "장애물 탐지 모델을 확인하지 못했습니다."
+        f.prewalk.continueIfReady()
+        assertEquals("보행 안내를 시작하지 않았습니다. 장애물 탐지 모델을 확인하지 못했습니다.", f.prewalk.visibleStartBlock)
+        assertTrue(f.startupPosts.isEmpty())
+
+        f.readinessBlockReason = null
+        f.prewalk.continueIfReady()
+        assertNull(f.prewalk.visibleStartBlock)
+        assertNull(f.walk.confirmationToken)
+        assertTrue(f.startupPosts.isEmpty())
+    }
+
+    @Test fun reportedBlockDoesNotOutliveItsPrewalkOwner() {
+        val f = ready()
+        f.prewalk.beginFromHome()
+        f.preflightFailed = true
+        f.prewalk.continueIfReady()
+        assertNotNull(f.prewalk.visibleStartBlock)
+        f.actor = "replacement"
+        f.prewalk.continueIfReady()
+        assertNull(f.prewalk.visibleStartBlock)
+        assertNull(f.workflow.nativePhoneMountingCheckRequest)
+        assertTrue(f.startupPosts.isEmpty())
     }
 
     @Test fun retiredActorCannotRepostAChangedCapabilityConfirmation() {

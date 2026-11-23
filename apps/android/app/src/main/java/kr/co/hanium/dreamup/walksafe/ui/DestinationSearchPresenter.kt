@@ -88,6 +88,8 @@ internal class DestinationSearchPresenter {
         resumeAction: DestinationGuidanceResumeAction = DestinationGuidanceResumeAction.NONE,
     ) {
         val retryMessage = when (resumeAction) {
+            DestinationGuidanceResumeAction.RECHECK ->
+                "\n보행 재개 상태 다시 확인을 눌러 현재 기기 상태를 점검하세요."
             DestinationGuidanceResumeAction.PREPARING ->
                 "\n방향 교정 안내와 관측을 진행하고 있습니다. 준비가 끝날 때까지 기다려 주세요."
             DestinationGuidanceResumeAction.NOTICE ->

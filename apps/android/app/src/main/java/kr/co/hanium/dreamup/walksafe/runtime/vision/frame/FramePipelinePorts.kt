@@ -74,6 +74,8 @@ internal interface FrameRiskOutputPeer<R> {
     fun freshIndependentOutputs(nowElapsedMs: Long): List<UnknownObjectFeedbackBatch>
     fun deviceGate(bestOutput: TrackedObjectDepth?, staleReason: String?, arGeneration: Long,
         qualitativeOutput: TrackedObjectDepth? = null, qualitativeRuntimeReady: Boolean = false): DeviceGateState
+    fun measuredProximityDeviceGate(bestOutput: TrackedObjectDepth, arGeneration: Long): DeviceGateState =
+        deviceGate(bestOutput, null, arGeneration)
     fun currentAlertsAllowed(): Boolean
     fun gateText(gate: DeviceGateState): String
     fun qualitativeAlertsAllowed(nowElapsedMs: Long): Boolean

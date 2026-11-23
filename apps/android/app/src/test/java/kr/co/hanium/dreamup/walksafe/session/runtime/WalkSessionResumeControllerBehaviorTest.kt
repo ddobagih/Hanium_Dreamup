@@ -19,6 +19,24 @@ class WalkSessionResumeControllerBehaviorTest {
         assertTrue(f.controller.promptPending); assertEquals(0, f.microphones)
         f.done!!(); assertEquals(1, f.microphones)
     }
+    @Test fun explicitTouchRecheckOwnsOnlyThisEpochAndLeavesVoiceAvailableForTheNextPause() {
+        val f = ResumeFixture()
+        val first = f.paused()
+        f.controller.preferTouchConfirmation(first.epoch)
+        f.controller.requestWalkSessionResumeConfirmation()
+        assertNull(f.done)
+        assertFalse(f.controller.promptPending)
+        f.controller.confirmWalkSessionResumeFromButton()
+        assertEquals(WalkSessionState.ACTIVE, f.lifecycle.snapshot().state)
+        assertEquals(1, f.activations)
+
+        f.lifecycle.handle(WalkSessionEvent.RecheckRequested)
+        f.lifecycle.handle(WalkSessionEvent.RecoveryRecheckCompleted(f.readiness(WalkSessionAction.RESUME_WALK)))
+        assertNotEquals(first.epoch, f.lifecycle.snapshot().epoch)
+        f.controller.requestWalkSessionResumeConfirmation()
+        f.done!!()
+        assertEquals(1, f.microphones)
+    }
     @Test fun oldGenerationCompletionAndFailureDoNotMutateCurrentPrompt() {
         val f = ResumeFixture(); f.paused(); f.controller.requestWalkSessionResumeConfirmation()
         val done = f.done!!; val failed = f.failed!!; val token = f.controller.confirmationToken

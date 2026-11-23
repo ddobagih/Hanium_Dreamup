@@ -41,6 +41,8 @@ data class ObjectGeometry(
     val aspectRatio: Float? = null,
     /** Captured clockwise sensor-to-upright rotation; null means the display orientation is unknown. */
     val imageQuarterTurns: Int? = 0,
+    /** Original YOLO output class ID; absent for class-agnostic observations. */
+    val rawYoloClassId: Int? = null,
 ) {
     // Keep all stored geometry in the source image plane for depth/pose projection and association.
     val uprightCenterNorm: Point2? get() = sensorPointToUpright(centerNorm)
@@ -281,6 +283,8 @@ data class TrackedObjectDepth(
     val measuredSurfaceRangeM: Float? = null,
     /** Another currently observed person's depth surface also supplies this object's displayed Z statistic. */
     val namedDisplayDepthContested: Boolean = false,
+    /** Original YOLO output class ID, never a SAM mask index. */
+    val rawYoloClassId: Int? = null,
 ) {
     /** Original numeric approach time, with the original capture/lease and retirement behavior. */
     val approachTimeMs: Long? get() = timeToCollisionMs

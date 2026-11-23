@@ -85,7 +85,8 @@ internal class JointRuntimeSampleTestFixture(val name: String,
         return JointPairPrimarySample(AndroidCalibrationDetectionResult(AndroidDetectionResult(emptyList(),
             AndroidDetectorTiming(modelKey = config.primaryModelKey, completedModels = listOf(config.primaryModelKey),
                 modelRuntime = primaryRuntime(), modelInferenceMs = 20, modelParseMs = 0)),
-            if (raw) FloatArray(1800).also { if (fixture.definition.id == corruptFixture) it[0] = 100f } else null), inputDigest)
+            if (raw) FloatArray(1800).also { if (fixture.definition.id == corruptFixture) it[0] = 100f } else null),
+            if (raw) inputDigest else null)
     }
     override fun createAuxiliary(epoch: Long, options: FastSamRuntimeOptions, listener: FastSamRuntimeService.Listener<Unit>): FastSamRuntimeService<Unit> {
         optionsAuxiliary = options

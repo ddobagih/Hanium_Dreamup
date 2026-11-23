@@ -286,29 +286,6 @@ class SpeechOutputControllerBehaviorTest {
     }
 
     @Test
-    fun advisoryKeepsProducerGuardAndWaitsForActualNativeDone() {
-        val f = Fixture()
-        var current = false
-        var completed = 0
-        var failed = 0
-        assertFalse(f.controller.speakAdvisory("주변을 확인하세요.", f.clock.now + 2_000L,
-            { current }, { completed++ }, { failed++ }))
-        assertTrue(f.runtimes.isEmpty())
-        assertEquals(1, failed)
-        current = true
-        f.controller.ensureFeedbackActuator()
-        f.runtime.ready()
-        assertTrue(f.controller.speakAdvisory("주변을 확인하세요.", f.clock.now + 2_000L,
-            { current }, { completed++ }, { failed++ }))
-        assertEquals(0, completed)
-        val id = f.runtime.spoken.single().id
-        f.runtime.start(id)
-        f.runtime.done(id)
-        assertEquals(1, completed)
-        assertEquals(1, failed)
-    }
-
-    @Test
     fun talkbackRiskPriorityAndDeferredInteractionRetainTheirExistingAdmission() {
         val f = Fixture()
         assertTrue(f.controller.announceForTalkBack("위험", SpeechAnnouncementPriority.RISK,

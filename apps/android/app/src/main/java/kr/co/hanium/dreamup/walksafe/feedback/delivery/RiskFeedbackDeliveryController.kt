@@ -40,6 +40,12 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         val producerIsCurrent: (() -> Boolean)? = null,
     )
 
+    private data class MeasuredWarningCapture(
+        val source: TrackedObjectDepth,
+        val scope: FeedbackRejectionProducerScope,
+        val independentBatch: UnknownObjectFeedbackBatch?,
+    )
+
     private data class PendingFeedbackTerminalResolution(
         val action: FeedbackAction,
         val policyEvaluatedAtMs: Long,
@@ -71,6 +77,13 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         val activeRiskTrackIds = dispatch.activeRiskTrackIds
         val feedbackAction = dispatch.action
         val elapsedRealtimeMs = dispatch.policyEvaluatedAtMs
+        val measuredCapture = if (feedbackAction?.isMeasuredProximityWarning() == true &&
+            producerScope != null && producerIsCurrent != null && startIsCurrent != null
+        ) {
+            dispatch.distanceOutputsByDeliveryKey[feedbackAction.deliveryKey]?.let {
+                MeasuredWarningCapture(it, producerScope, dispatch.measuredWarningBatch)
+            }
+        } else null
         scheduler.runOnUiThread {
             if (!admission.lifecycleCurrent(feedbackGeneration)) {
                 feedbackAction?.let { action ->
@@ -124,7 +137,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 }
             }
             output.reconcileTalkBackRiskTracks(activeRiskTrackIds)
-            feedbackAction?.let { emitFeedbackAction(it, elapsedRealtimeMs, startIsCurrent) }
+            feedbackAction?.let { emitFeedbackAction(it, elapsedRealtimeMs, startIsCurrent, measuredCapture) }
         }
     }
 
@@ -139,6 +152,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         action: FeedbackAction,
         policyEvaluatedAtMs: Long,
         startIsCurrent: (() -> Boolean)? = null,
+        submittedCapture: MeasuredWarningCapture? = null,
     ) {
         val generation = admission.generation()
         if (!scheduler.isMainThread()) {
@@ -147,12 +161,15 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
                     return@runOnUiThread
                 }
-                emitFeedbackAction(action, policyEvaluatedAtMs, startIsCurrent)
+                emitFeedbackAction(action, policyEvaluatedAtMs, startIsCurrent, submittedCapture)
             }
             return
         }
+        val measuredWarning = action.isMeasuredProximityWarning()
+        val obstacleSpeech = action.deliveryOwner?.usesObstacleSpeechSlot == true || measuredWarning
         if (!admission.lifecycleCurrent(generation) || startIsCurrent?.invoke() == false ||
-            !isFeedbackActionStillDeliverable(action)) {
+            (measuredWarning && action.deliveryOwner == null) ||
+            !isFeedbackActionStillDeliverable(action, submittedCapture)) {
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             return
         }
@@ -170,6 +187,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             return
         }
         val expectedWalkEpoch = admission.runtimeEpochOrNull()
+        var measuredSpeechAccepted = false
+        var obstacleActor: AndroidFeedbackActuator? = null
         var cancelled = false
         val completionCurrent: () -> Boolean = {
             !cancelled && expectedWalkEpoch != null &&
@@ -178,8 +197,11 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 feedbackPolicy.hasClaimedFeedbackDelivery(action)
         }
         val outputCurrent: () -> Boolean = {
-            completionCurrent() && startIsCurrent?.invoke() != false && isFeedbackActionStillDeliverable(action) &&
-                (action.level != MessageLevel.INFO || !output.guidanceVoiceInputActive())
+            completionCurrent() && (measuredSpeechAccepted || startIsCurrent?.invoke() != false) &&
+                isFeedbackActionStillDeliverable(action, submittedCapture, measuredSpeechAccepted) &&
+                (action.level != MessageLevel.INFO || !output.guidanceVoiceInputActive()) &&
+                (!obstacleSpeech || ((obstacleActor == null || output.currentActor() === obstacleActor) &&
+                    feedbackPolicy.obstacleSpeechAllowed(scheduler.nowMs())))
         }
         val cancelDelivery: () -> Unit = {
             scheduler.runOnUiThread {
@@ -204,6 +226,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             return
         }
         val actuator = output.ensureActor()
+        if (obstacleSpeech) obstacleActor = actuator
         if (isRisk) {
             val warningState = latestFeedbackDeliveryState
             val warningSource = warningState.distanceOutputsByDeliveryKey[action.deliveryKey]
@@ -243,6 +266,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 },
                 onSpeechCancelled = cancelDelivery,
                 distanceAfterWarning = distance@{
+                    if (obstacleSpeech) return@distance null
                     val source = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey] ?: return@distance null
                     val refreshed = action.copy(validUntilMs = source.sourceValidUntilElapsedRealtimeMs ?: return@distance null)
                     val text = source.distanceBriefingFor(action, scheduler.nowMs()) ?: return@distance null
@@ -251,13 +275,14 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                             !admission.lifecycleCurrent(generation) || admission.runtimeEpochOrNull() != expectedWalkEpoch) return false
                         val currentState = latestFeedbackDeliveryState
                         val currentSource = currentState.distanceOutputsByDeliveryKey[action.deliveryKey]
-                        if (warningScope != null && currentState.producerScope != null && currentState.producerScope != warningScope) return false
+                        val currentScope = currentState.producerScope
+                        if (warningScope != null && currentScope != null && !currentScope.sameRuntimeProducer(warningScope)) return false
                         val originalCurrent = startIsCurrent?.invoke() != false
                         // A later measurement may own the numeric sentence after the original warning started.
                         val currentProducer = currentState.producerIsCurrent?.invoke()
-                        val corroborated = currentProducer == true && currentState.producerScope != null &&
-                            currentState.producerScope == warningScope &&
-                            currentState.producerScope.epoch == expectedWalkEpoch && currentSource != null &&
+                        val corroborated = currentProducer == true && currentScope != null && warningScope != null &&
+                            currentScope.sameRuntimeProducer(warningScope) &&
+                            currentScope.epoch == expectedWalkEpoch && currentSource != null &&
                             warningSource != null && currentSource.isSubsequentMeasurementOf(warningSource)
                         return currentProducer != false && (originalCurrent || corroborated) &&
                             isFeedbackActionStillDeliverable(refreshed) &&
@@ -274,6 +299,9 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     }
                 },
             )
+            // The receipt authorized only this original submission. Later frames may neither
+            // renew its lease nor revoke it just by publishing a newer, still-authorized receipt.
+            measuredSpeechAccepted = measuredWarning && dispatch.speech == NavigationSpeechDispatchResult.ACCEPTED
             vibrationAccepted = dispatch.vibrationAccepted
             if (dispatch.speech != NavigationSpeechDispatchResult.ACCEPTED && !cancelled) {
                 if (vibrationAccepted) {
@@ -332,9 +360,14 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         }
     }
 
-    private fun isFeedbackActionStillDeliverable(action: FeedbackAction): Boolean {
+    private fun isFeedbackActionStillDeliverable(
+        action: FeedbackAction,
+        measuredCapture: MeasuredWarningCapture? = null,
+        measuredSpeechAccepted: Boolean = false,
+    ): Boolean {
         val current = latestFeedbackDeliveryState
         val nowMs = scheduler.nowMs()
+        val measuredWarning = action.isMeasuredProximityWarning()
         val requiresRuntimeSafetyPermission = action.reason == "fresh_metric_depth_alert" ||
             action.reason == "fresh_metric_path_guidance" ||
             action.reason == "fresh_qualitative_depth_caution"
@@ -345,7 +378,36 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 decision.epoch != epoch || !decision.safetyOutputsAllowed
             ) return false
         }
-        if (action.trackId.startsWith("unknown:") && admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
+        if (feedbackPolicy.proximityOnly && !measuredWarning && action.level >= MessageLevel.CAUTION) {
+            val source = current.distanceOutputsByDeliveryKey[action.deliveryKey] ?: return false
+            if (!source.checkedObstacleFeedbackAllowed(nowMs)) return false
+        }
+        if (measuredWarning) {
+            val capture = measuredCapture ?: return false
+            val source = capture.source
+            if (!feedbackPolicy.proximityOnly || !source.isMeasuredProximityWarning() ||
+                source.trackId != action.trackId || source.measuredProximityRejection(nowMs) != null ||
+                !admission.runtimeEpochCurrent(capture.scope.epoch) ||
+                admission.runtimeEpochOrNull() != capture.scope.epoch ||
+                !admission.measuredCaptureScopeCurrent(capture.scope) ||
+                current.producerScope?.sameRuntimeProducer(capture.scope) == false) return false
+            if (!measuredSpeechAccepted && current.distanceOutputsByDeliveryKey[action.deliveryKey] !== source) return false
+            if (action.trackId.startsWith("unknown:")) {
+                val originalBatch = capture.independentBatch ?: return false
+                if (!admission.unknownFeedbackTrackIsCurrent(action.trackId)) return false
+                if (!measuredSpeechAccepted && admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
+                        batch.sourceEpoch == capture.scope.epoch && batch.isFreshAt(nowMs) &&
+                            batch.sharesCaptureWith(originalBatch) && batch.outputs.any { output ->
+                                output.frameId == source.frameId && output.timestampMs == source.timestampMs &&
+                                    output.sourceObservedAtElapsedRealtimeMs == source.sourceObservedAtElapsedRealtimeMs &&
+                                    output.trackId == source.trackId && output.source == source.source &&
+                                    output.riskDistanceM == source.riskDistanceM && output.isMeasuredProximityWarning()
+                            }
+                    }) return false
+            }
+        }
+        if (!measuredWarning && action.trackId.startsWith("unknown:") &&
+            admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
                 batch.outputs.any { output ->
                     output.trackId == action.trackId && output.userFacing.message == action.message &&
                         output.userFacing.messageLevel == action.level
@@ -358,7 +420,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             admission.deviceGateAllowsAlerts()
         }
         return nowMs <= action.validUntilMs &&
-            action.deliveryKey in current.activeFeedbackDeliveryKeys &&
+            (measuredSpeechAccepted || action.deliveryKey in current.activeFeedbackDeliveryKeys) &&
             current.deviceGateAllowsAlerts &&
             current.observedAtMs <= nowMs &&
             currentDeliveryGateAllowsAlerts

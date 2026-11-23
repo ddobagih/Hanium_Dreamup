@@ -70,6 +70,7 @@ class JointRuntimeReferenceSet private constructor(val bindingHash: String,
                 host.open(JointRuntimeCandidate(cpu1, cpu1, 400, 600), budget, isCurrent)
                 val cases = host.entries()
                 val model = requireNotNull(host.config.unifiedWalksafe)
+                host.lastStep = "fixture_reference"
                 for (fixture in cases) {
                     val primary = host.consumePrimary(fixture, VisionPurpose.REFERENCE, true) { sample ->
                         val raw = requireNotNull(sample.output.rawOutput); val detections = sample.output.result.detections
@@ -77,7 +78,7 @@ class JointRuntimeReferenceSet private constructor(val bindingHash: String,
                             !roles(fixture.definition, detections, detections, raw, raw, model))
                             accuracy("reference_primary_roles_or_output_${fixture.definition.id}")
                         retainAllocation(host, raw.size.toLong() * 4 + detections.size * 256L + 4_096L, retained) {
-                            PrimaryReference(raw.copyOf(), detections.toList(), sample.inputDigest,
+                            PrimaryReference(raw.copyOf(), detections.toList(), requireNotNull(sample.inputDigest),
                                 requireNotNull(sample.output.result.timing.modelRuntime))
                         }
                     }

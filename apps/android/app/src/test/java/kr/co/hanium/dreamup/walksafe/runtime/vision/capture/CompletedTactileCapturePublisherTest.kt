@@ -108,7 +108,7 @@ class CompletedTactileCapturePublisherTest {
             depthMedianM=.8f,depthP20M=.8f,depthIqrM=0f,trend=Trend.STABLE,approachScore=0f,approachSpeedMps=null,timeToCollisionMs=null,
             confidence=DepthConfidenceBreakdown(1f,1f,1f,1f,1f,1f,1f,1f),
             userFacing=UserFacingDepth(null,MessageLevel.STOP,"멈추세요. 주변을 확인하세요."),
-            trackAgeFrames=4,trackStableMs=700L,depthObservedAtMs=1_000L,
+            trackAgeFrames=4,trackStableMs=700L,depthObservedAtMs=1_000L,depthReprojected=false,walkingObstacleCandidate=true,
             sourceObservedAtElapsedRealtimeMs=capturedAt,sourceValidUntilElapsedRealtimeMs=capturedAt+800L,sourceMaxAgeMs=800L)
         return UnknownObjectFeedbackBatch(output.frameId,output.timestampMs,capturedAt*1_000_000L,completedAt,epoch,listOf(output))
     }
