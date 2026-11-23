@@ -444,6 +444,7 @@ class ObjectTracker(
     private var lastSourceObservationAtMs: Long? = null
     private var lastMaskCameraTimestampNs: Long? = null
     private var maskAmbiguousIndices = emptySet<Int>()
+    private var previousUnassignedMasks = emptyList<IndexedObjectGeometry>()
 
     fun update(geometries: List<ObjectGeometry>, timestampMs: Long): List<TrackState> =
         updateInternal(geometries, timestampMs)
@@ -465,12 +466,17 @@ class ObjectTracker(
         }
         val maskGeometryIndices = if (maskAware) geometries.indices.filter { geometries[it].className == UNNAMED_OBSTACLE_CLASS }.toSet() else emptySet()
         val maskTrackIndices = if (maskAware) tracks.indices.filter { tracks[it].latestMaskAssociationEvidence != null }.toSet() else emptySet()
+        if (!maskAware || maskGeometryIndices.any { associations.getOrNull(it) == null }) previousUnassignedMasks = emptyList()
+        // Negative keys belong to last frame's unassigned silhouettes and carry no track or metric state.
+        val unassigned = previousUnassignedMasks.mapIndexed { index, item -> -(index + 1) to requireNotNull(item.association) }
         val maskResult = MaskCorrespondencePolicy.associate(
-            maskTrackIndices.map { it to requireNotNull(tracks[it].latestMaskAssociationEvidence) },
+            maskTrackIndices.map { it to requireNotNull(tracks[it].latestMaskAssociationEvidence) } + unassigned,
             maskGeometryIndices.mapNotNull { index -> associations.getOrNull(index)?.let { index to it } },
-            candidateAllowed = { old, current -> tracks[old].latestGeometry?.let {
-                !continuityIsUncertain(it, geometries[current])
-            } == true },
+            previousUnassignedMasks.firstOrNull()?.association?.frameTimestampMs,
+            candidateAllowed = { old, current ->
+                val geometry = if (old < 0) previousUnassignedMasks[-old - 1].geometry else tracks[old].latestGeometry
+                geometry != null && !continuityIsUncertain(geometry, geometries[current])
+            },
         )
         maskAmbiguousIndices = maskResult.ambiguous + maskGeometryIndices.filter { associations.getOrNull(it) == null }
         // Only an observation at this same current time can anchor a current box. Comparing
@@ -535,10 +541,14 @@ class ObjectTracker(
             trackCount = tracks.size,
             geometryCount = geometries.size,
         ).filter { candidate ->
-            anchoredMatches.none { it.trackIndex == candidate.trackIndex || it.geometryIndex == candidate.geometryIndex }
+            // Retain disjoint alternatives in the ambiguity graph, but center proximity alone
+            // cannot transfer a departed object's distance to a different, disjoint object.
+            candidate.iou > 0f && anchoredMatches.none {
+                it.trackIndex == candidate.trackIndex || it.geometryIndex == candidate.geometryIndex
+            }
         }
         // S11-20: weak neighbors need not erase a complete, strongly separated correspondence.
-        // Count changes, tied costs and crossing paths still cannot inherit the old identities.
+        // A local count change, tied costs or crossing paths still prevent the group from inheriting IDs.
         val distinctMatches = completeDistinctMatches(candidates,
             eligibleTrackIndicesByClass.filterKeys { it !in completeAnchoredClasses },
             geometryIndicesByClass, geometries, timestampMs, detectorSourceOnly, currentTimestampMs)
@@ -633,6 +643,7 @@ class ObjectTracker(
     }
 
     fun predictOnly() {
+        previousUnassignedMasks = emptyList()
         tracks.forEach { it.markMissed() }
         tracks.removeAll { it.missedFrames > maxMissedFrames }
     }
@@ -696,6 +707,7 @@ class ObjectTracker(
         val unique = geometries.filter { it.sourceDetectionIndex >= 0 && counts[it.sourceDetectionIndex] == 1 }
         val staleFrame = timestampMs < 0L || lastGeometryObservationAtMs?.let { timestampMs <= it } == true
         if (staleFrame) {
+            previousUnassignedMasks = emptyList()
             tracks.filter { it.latestMaskAssociationEvidence != null }.forEach { it.holdMaskAssociation(timestampMs) }
             return geometries.map { MaskTrackAssignment(it.sourceDetectionIndex, null, MaskAssociationStatus.AMBIGUOUS, "FRAME_NOT_NEW") }
         }
@@ -707,9 +719,14 @@ class ObjectTracker(
         val associations = unique.map { indexed -> indexed.association?.takeIf {
             validCameraFrame && it.validAt(timestampMs) && it.cameraTimestampNs == cameraTime
         } }
+        if (!validCameraFrame || unique.size != geometries.size) previousUnassignedMasks = emptyList()
         val observed = updateInternal(unique.map { it.geometry }, timestampMs, associations, maskAware = true)
             .filter { it.missedFrames == 0 }
         if (validCameraFrame && cameraTime != null) lastMaskCameraTimestampNs = cameraTime
+        previousUnassignedMasks = if (validCameraFrame && unique.size == geometries.size &&
+            unique.indices.all { unique[it].geometry.className != UNNAMED_OBSTACLE_CLASS || associations[it] != null }
+        ) unique.filterIndexed { i, item -> i in maskAmbiguousIndices && item.geometry.className == UNNAMED_OBSTACLE_CLASS }
+        else emptyList()
         return geometries.map { indexed ->
             val index = unique.indexOfFirst { it === indexed }
             val track = if (index >= 0 && index !in maskAmbiguousIndices)
@@ -838,7 +855,14 @@ class ObjectTracker(
         val spatiallyNonClosing = motionEstimate.observedAtMs == track.lastSeenAtMs &&
             motionEstimate.confidence >= 0.55f &&
             motionEstimate.relativeClosingSpeedMps?.let { it.isFinite() && it <= 0f } == true
-        val approachTimeMs = if (speedSupported && !spatiallyNonClosing)
+        val reference = usable.first().cameraPoseEvidence?.referenceId
+        val poseSupportsApproachTime = !track.requiresIndependentDistance() || usable.all { sample ->
+            sample.cameraPoseEvidence?.let { pose ->
+                pose.referenceId == reference && pose.referenceId >= 0L && pose.timestampMs == sample.timestampMs &&
+                    pose.objectCenterInAnchor(Point2(.5f, .5f), 1f) != null
+            } == true
+        }
+        val approachTimeMs = if (speedSupported && !spatiallyNonClosing && poseSupportsApproachTime)
             ((currentDistanceM / approachSpeed) * 1000f).toLong() else null
         return ApproachKinematics(
             trend = trend,
@@ -862,16 +886,18 @@ class ObjectTracker(
                     b.depthObservationTimestampNs <= a.depthObservationTimestampNs
             }
         ) return false
-        val firstPose = samples.firstOrNull()?.cameraPoseEvidence ?: return false
-        if (firstPose.referenceId < 0L ||
-            samples.mapNotNull {it.depthObservationTimestampNs?.takeIf { stamp -> stamp > 0L }}.distinct().size != samples.size
-        ) return false
+        // Missing pose cannot cancel rotation already visible in the other observations.
+        // With no rotation evidence, the scalar trend remains usable; TTC separately needs
+        // a complete valid pose history in the independent runtime path above.
+        val poses = samples.mapNotNull { sample -> sample.cameraPoseEvidence?.takeIf { pose ->
+            sample.source.trustedForStepGuidance && sample.confidence >= .55f && sample.confidence.isFinite() &&
+                pose.referenceId >= 0L && pose.timestampMs == sample.timestampMs &&
+                pose.objectCenterInAnchor(Point2(.5f, .5f), 1f) != null
+        } }
+        val firstPose = poses.firstOrNull() ?: return false
         var rotated = false
-        for (sample in samples) {
-            val pose = sample.cameraPoseEvidence ?: return false
-            if (!sample.source.trustedForStepGuidance || sample.confidence < 0.55f || !sample.confidence.isFinite() ||
-                pose.referenceId != firstPose.referenceId || pose.timestampMs != sample.timestampMs ||
-                pose.objectCenterInAnchor(Point2(.5f,.5f),1f) == null) return false
+        for (pose in poses) {
+            if (pose.referenceId != firstPose.referenceId) return true
             val alignment = pose.forwardX*firstPose.forwardX + pose.forwardY*firstPose.forwardY + pose.forwardZ*firstPose.forwardZ
             if (alignment < .9961947f) rotated = true
         }
@@ -894,7 +920,7 @@ class ObjectTracker(
         return track.latestDetectionGeometry?.let { track.lastDetectionAtMs to it }
     }
 
-    /** Only a complete class population can use dominant costs instead of graph degree one. */
+    /** Dominant costs require complete correspondence within the same observed population. */
     private fun completeDistinctMatches(
         candidates: List<MatchingCandidate>, tracksByClass: Map<String, List<Int>>,
         geometriesByClass: Map<String, List<Int>>, geometries: List<ObjectGeometry>,
@@ -902,8 +928,41 @@ class ObjectTracker(
     ): List<MatchingCandidate> {
         val byTrack = candidates.groupBy { it.trackIndex }
         val byGeometry = candidates.groupBy { it.geometryIndex }
-        return tracksByClass.flatMap classMatches@ { (className, trackIndices) ->
+        fun reference(index: Int): Pair<Long, ObjectGeometry>? {
+            val track = tracks[index]
+            return if (detectorSourceOnly) sourceReference(track, timestampMs, currentTimestampMs)
+                else track.latestGeometry?.let { track.lastSeenAtMs to it }
+        }
+        val populations = tracksByClass.flatMap { (className, trackIndices) ->
             val geometryIndices = geometriesByClass[className].orEmpty()
+            when {
+                trackIndices.size < 2 || geometryIndices.size < 2 -> emptyList()
+                trackIndices.size == geometryIndices.size -> listOf(MatchingPopulation(trackIndices, geometryIndices))
+                else -> {
+                    // Changing the count at one edge of the image need not split a distant pair.
+                    // Include every old and new box, even when it has no plausible match.
+                    val previous = trackIndices.associateWith { reference(it) ?: return@flatMap emptyList() }
+                    val observedAt = previous.values.first().first
+                    if (timestampMs - observedAt !in 0L..maxObservationGapMs ||
+                        previous.values.any { it.first != observedAt }) return@flatMap emptyList()
+                    val boxes = previous.mapValues { it.value.second.bboxNorm }.toMutableMap()
+                    for (index in geometryIndices) boxes[tracks.size + index] = geometries[index].bboxNorm
+                    // An unlocalized or empty observation cannot establish a clear image boundary.
+                    if (boxes.values.any {
+                            it.x !in 0f..1f || it.y !in 0f..1f || it.width <= 0f || it.height <= 0f ||
+                                it.x + it.width !in 0f..1f || it.y + it.height !in 0f..1f
+                        }) return@flatMap emptyList()
+                    val edges = trackIndices.flatMap { byTrack[it].orEmpty() }
+                    val columns = associationBands(boxes.mapValues { (_, box) -> box.x to box.x + box.width }, edges)
+                    val rows = associationBands(boxes.mapValues { (_, box) -> box.y to box.y + box.height }, edges)
+                    boxes.keys.groupBy { columns.getValue(it) to rows.getValue(it) }.values.map { nodes ->
+                        val (old, current) = nodes.partition { it < tracks.size }
+                        MatchingPopulation(old, current.map { it - tracks.size })
+                    }
+                }
+            }
+        }
+        return populations.flatMap classMatches@ { (trackIndices, geometryIndices) ->
             if (trackIndices.size < 2 || trackIndices.size != geometryIndices.size) return@classMatches emptyList()
             val winners = trackIndices.mapNotNull { index ->
                 val choices = byTrack[index].orEmpty()
@@ -919,11 +978,7 @@ class ObjectTracker(
             }
             if (winners.size != trackIndices.size ||
                 winners.map { it.geometryIndex }.toSet() != geometryIndices.toSet()) return@classMatches emptyList()
-            val references = winners.map { candidate ->
-                val track = tracks[candidate.trackIndex]
-                if (detectorSourceOnly) sourceReference(track, timestampMs, currentTimestampMs)
-                else track.latestGeometry?.let { track.lastSeenAtMs to it }
-            }
+            val references = winners.map { reference(it.trackIndex) }
             // Different observation times cannot define one shared pair trajectory.
             if (references.any { it == null } || references.map { it?.first }.distinct().size != 1 ||
                 references.any { timestampMs - requireNotNull(it).first !in 0L..maxObservationGapMs }
@@ -937,6 +992,30 @@ class ObjectTracker(
                     )) return@classMatches emptyList()
             }
             winners
+        }
+    }
+
+    private data class MatchingPopulation(val tracks: List<Int>, val geometries: List<Int>)
+
+    /** An empty image band is a boundary only if no candidate motion crosses it, including center-only alternatives. */
+    private fun associationBands(
+        intervals: Map<Int, Pair<Float, Float>>, candidates: List<MatchingCandidate>,
+    ): Map<Int, Int> {
+        val ends = intervals.mapValues { it.value.second }.toMutableMap()
+        for (candidate in candidates) {
+            val old = candidate.trackIndex
+            val current = tracks.size + candidate.geometryIndex
+            val a = intervals.getValue(old)
+            val b = intervals.getValue(current)
+            val first = if (a.first <= b.first) old else current
+            ends[first] = maxOf(ends.getValue(first), a.second, b.second)
+        }
+        var region = 0
+        var end = Float.NEGATIVE_INFINITY
+        return intervals.keys.sortedBy { intervals.getValue(it).first }.associateWith { index ->
+            if (intervals.getValue(index).first > end) region++
+            end = maxOf(end, ends.getValue(index))
+            region
         }
     }
 
@@ -1161,3 +1240,4 @@ private const val MAX_VISUAL_TREND_SAMPLES = 96
 private const val MAX_CONTINUOUS_CENTER_MOVE_NORM = 0.35f
 private const val MAX_CONTINUOUS_AREA_RATIO = 4f
 private const val MIN_COMPARABLE_AREA_NORM = 0.0001f
+

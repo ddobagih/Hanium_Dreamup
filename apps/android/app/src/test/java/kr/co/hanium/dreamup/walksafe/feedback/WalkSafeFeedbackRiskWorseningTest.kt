@@ -35,6 +35,37 @@ class WalkSafeFeedbackRiskWorseningTest {
         }
     }
 
+    @Test fun firstOrChangedSourceApproachUrgencyCanReplayOneVerifiedRawEmergency() {
+        for (previousSource in listOf(DepthSource.ARCORE_RAW_DEPTH, DepthSource.ARCORE_FULL_DEPTH)) {
+            val policy = WalkSafeFeedbackPolicy()
+            deliver(policy, risk(1_000L, null, .98f, previousSource), 1_000L)
+            assertNull("Global spacing still applies", policy.evaluate(risk(1_650L, 250L, .80f), true, 1_650L))
+            val emergency = risk(1_800L, 250L, .80f).let {
+                if (previousSource == it.source) it else it.copy(timestampMs = 200L)
+            }
+            deliver(policy, emergency, 1_800L)
+            assertNull("Same urgency cannot keep replaying", policy.evaluate(risk(2_600L, 250L, .80f), true, 2_600L))
+        }
+    }
+
+    @Test fun firstOrChangedSourceApproachStillNeedsAQualifiedRawEmergencyToReplay() {
+        for (previousSource in listOf(DepthSource.ARCORE_RAW_DEPTH, DepthSource.ARCORE_FULL_DEPTH)) {
+            val emergency = risk(1_800L, 250L, .80f)
+            for (later in listOf(
+                emergency.copy(timeToCollisionMs = 301L),
+                emergency.copy(riskDistanceM = .901f),
+                emergency.copy(confidence = .89f),
+                emergency.copy(source = DepthSource.ARCORE_FULL_DEPTH),
+                emergency.copy(validUntilMs = 2_200L),
+                emergency.copy(trackAgeFrames = 2, trackStableMs = 100L),
+            )) {
+                val policy = WalkSafeFeedbackPolicy()
+                deliver(policy, risk(1_000L, null, .98f, previousSource), 1_000L)
+                assertNull("prior=$previousSource current=$later", policy.evaluate(later, true, 1_800L))
+            }
+        }
+    }
+
     @Test fun boundaryJitterAndLargeChangesWithinTheSameRiskBandCannotReplay() {
         for ((previous, current) in listOf(30_001L to 30_000L, 10_001L to 10_000L,
                 3_001L to 3_000L, 301L to 300L, 2_000L to 400L)) {

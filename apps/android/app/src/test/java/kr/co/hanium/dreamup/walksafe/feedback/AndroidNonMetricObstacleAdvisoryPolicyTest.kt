@@ -3,12 +3,161 @@ package kr.co.hanium.dreamup.walksafe.feedback
 import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidNonMetricObstacleAdvisoryPolicyTest {
+
+    @Test fun deliveredIdentityKeepsItsCooldownAcrossMissingFramesAndLateDone() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(minStableFrames = 1, minStableMs = 0L))
+        val candidate = detection(centerX = .5f, className = "person")
+        val first = requireNotNull(policy.evaluate(listOf(candidate), gate, 1L, 1_000L))
+        assertTrue(policy.claimDelivery(first))
+        assertNull(policy.evaluate(emptyList(), gate, 2L, 1_100L))
+        assertNull(policy.evaluate(emptyList(), gate, 3L, 1_200L))
+        assertFalse(policy.isDeliveryCurrent(first))
+        assertTrue(policy.confirmDelivery(first, 5_000L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 4L, 5_000L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 5L, 12_999L))
+        val next = requireNotNull(policy.evaluate(listOf(candidate), gate, 6L, 13_000L))
+        assertEquals(first.key, next.key)
+        assertFalse(policy.confirmDelivery(first, 13_001L))
+        assertTrue(policy.isDeliveryCurrent(next))
+    }
+
+    @Test fun absentDeliveredIdentityCannotBecomeAQueuedSourceAfterCooldown() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(minStableFrames = 1, minStableMs = 0L, globalIntervalMs = 0L))
+        val first = requireNotNull(policy.evaluate(listOf(detection(centerX = .5f)), gate, 1L, 1_000L))
+        assertTrue(policy.claimDelivery(first)); assertTrue(policy.confirmDelivery(first, 1_000L))
+        assertNull(policy.evaluate(emptyList(), gate, 2L, 9_000L))
+        assertNull(policy.evaluate(emptyList(), gate, 3L, 9_001L))
+    }
+
+    @Test fun anotherObjectInTheSameZoneDoesNotInheritTheMissingObjectsCooldown() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(minStableFrames = 1, minStableMs = 0L, globalIntervalMs = 0L))
+        val left = DetectionCandidate("person", .9f, RectNorm(.38f, .3f, .1f, .6f))
+        val right = DetectionCandidate("person", .9f, RectNorm(.52f, .3f, .1f, .6f))
+        val first = requireNotNull(policy.evaluate(listOf(left), gate, 1L, 1_000L))
+        assertTrue(policy.claimDelivery(first)); assertTrue(policy.confirmDelivery(first, 1_000L))
+        assertNull(policy.evaluate(emptyList(), gate, 2L, 1_100L))
+        val second = requireNotNull(policy.evaluate(listOf(right), gate, 3L, 1_200L))
+        assertEquals(first.direction, second.direction)
+        assertNotEquals(first.key, second.key)
+    }
+
+    @Test fun returningIdentityRestartsConfirmationAndCannotReviveTheOldClaim() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy()
+        val candidate = detection(centerX = .5f)
+        assertNull(policy.evaluate(listOf(candidate), gate, 1L, 1_000L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 2L, 1_400L))
+        val first = requireNotNull(policy.evaluate(listOf(candidate), gate, 3L, 1_800L))
+        assertTrue(policy.claimDelivery(first))
+        assertNull(policy.evaluate(emptyList(), gate, 4L, 1_900L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 5L, 2_000L))
+        assertFalse(policy.isDeliveryCurrent(first))
+        assertNull(policy.evaluate(listOf(candidate), gate, 6L, 2_400L))
+        assertTrue(policy.rejectDelivery(first))
+        val next = requireNotNull(policy.evaluate(listOf(candidate), gate, 7L, 2_800L))
+        assertEquals(first.key, next.key)
+        assertFalse(policy.claimDelivery(first))
+        assertTrue(policy.claimDelivery(next))
+    }
+
+    @Test fun gateGapPreservesDeliveredIdentityButNotItsStartPermission() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(minStableFrames = 1, minStableMs = 0L, globalIntervalMs = 0L))
+        val candidate = detection(centerX = .5f)
+        val first = requireNotNull(policy.evaluate(listOf(candidate), gate, 1L, 1_000L))
+        assertTrue(policy.claimDelivery(first)); assertTrue(policy.confirmDelivery(first, 1_000L))
+        assertNull(policy.evaluate(emptyList(), gate.copy(imuFresh = false), 2L, 6_000L))
+        assertFalse(policy.isDeliveryCurrent(first))
+        assertNull(policy.evaluate(listOf(candidate), gate, 3L, 6_100L))
+        val next = requireNotNull(policy.evaluate(listOf(candidate), gate, 4L, 9_000L))
+        assertEquals(first.key, next.key)
+    }
+
+    @Test fun expiredUnobservedIdentityCannotBeReissuedAsTheOldSource() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(minStableFrames = 1, minStableMs = 0L, globalIntervalMs = 0L))
+        val candidate = detection(centerX = .5f)
+        val first = requireNotNull(policy.evaluate(listOf(candidate), gate, 1L, 1_000L))
+        assertTrue(policy.claimDelivery(first)); assertTrue(policy.confirmDelivery(first, 1_000L))
+        assertNull(policy.evaluate(emptyList(), gate, 2L, 1_100L))
+        val next = requireNotNull(policy.evaluate(listOf(candidate), gate, 3L, 11_000L))
+        assertNotEquals(first.key, next.key)
+    }
+
+
+    @Test fun blockedGateRevokesUnstartedDeliveryEvenWithARepeatedOrOlderFrame() {
+        val blocked = listOf(gate.copy(cameraPermissionGranted = false), gate.copy(cameraFallbackRunning = false),
+            gate.copy(detectorAvailable = false), gate.copy(imuFresh = false))
+        for (frameId in listOf(9L, 10L)) for (closedGate in blocked) {
+            val policy = immediatePolicy()
+            val action = requireNotNull(policy.evaluate(listOf(detection(centerX = .5f)), gate, 10L, 1_000L))
+            assertNull(policy.evaluate(emptyList(), closedGate, frameId, 1_001L))
+            assertFalse(policy.isDeliveryCurrent(action))
+            assertFalse(policy.claimDelivery(action))
+            val current = requireNotNull(policy.evaluate(listOf(detection(centerX = .5f)), gate, 11L, 1_002L))
+            assertFalse(policy.rejectDelivery(action))
+            assertTrue(policy.claimDelivery(current))
+        }
+    }
+
+    @Test fun blockedGateRevokesClaimedOwnershipEvenWithARepeatedOrOlderFrame() {
+        for (frameId in listOf(9L, 10L)) {
+            val policy = immediatePolicy()
+            val action = requireNotNull(policy.evaluate(listOf(detection(centerX = .5f)), gate, 10L, 1_000L))
+            assertTrue(policy.claimDelivery(action))
+            assertNull(policy.evaluate(emptyList(), gate.copy(imuFresh = false), frameId, 1_001L))
+            assertFalse(policy.isDeliveryCurrent(action))
+            assertFalse(policy.hasClaimedDelivery(action))
+            assertFalse(policy.confirmDelivery(action, 1_002L))
+        }
+    }
+
+    @Test fun blockedOlderFrameCannotRewindTheAcceptedFrameWatermark() {
+        val policy = immediatePolicy()
+        val candidate = detection(centerX = .5f)
+        requireNotNull(policy.evaluate(listOf(candidate), gate, 10L, 1_000L))
+        assertNull(policy.evaluate(emptyList(), gate.copy(imuFresh = false), 9L, 1_001L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 9L, 1_002L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 10L, 1_003L))
+        assertNotNull(policy.evaluate(listOf(candidate), gate, 11L, 1_004L))
+    }
+
+    @Test fun directionBoundaryDoesNotRestartTheSameOverlappingObjectsConfirmation() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy()
+        assertNull(policy.evaluate(listOf(detection(centerX = .37f)), gate, 1L, 1_000L))
+        assertNull(policy.evaluate(listOf(detection(centerX = .39f)), gate, 2L, 1_400L))
+        assertNotNull(policy.evaluate(listOf(detection(centerX = .37f)), gate, 3L, 1_800L))
+    }
+    @Test fun twoSameClassObjectsInTheSameZoneSurviveChangingVisualPriority() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(globalIntervalMs = 0L))
+        val delivered = mutableListOf<String>()
+        for (i in 0..5) {
+            val candidates = listOf(.41f, .59f).mapIndexed { index, center ->
+                detection(centerX = center, className = "person").copy(
+                    bboxNorm = kr.co.hanium.dreamup.walksafe.depth.RectNorm(center - .07f, .3f, .14f, .6f),
+                    detectionConfidence = if (index == i % 2) .99f else .90f)
+            }
+            policy.evaluate(candidates, gate, i + 1L, 1_000L + i * 400L)?.let { action ->
+                delivered += action.key
+                assertTrue(policy.claimDelivery(action)); assertTrue(policy.confirmDelivery(action))
+            }
+        }
+        assertEquals(2, delivered.distinct().size)
+    }
+    @Test fun briefImuGapRetiresStartPermissionButKeepsDeliveredCooldowns() {
+        val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(minStableFrames = 1, minStableMs = 0L))
+        val candidate = detection(centerX = .5f)
+        val action = requireNotNull(policy.evaluate(listOf(candidate), gate, 1L, 1_000L))
+        assertTrue(policy.claimDelivery(action)); assertTrue(policy.confirmDelivery(action))
+        assertNull(policy.evaluate(emptyList(), gate.copy(imuFresh = false), 2L, 1_001L))
+        for (i in 0..5) assertNull(policy.evaluate(listOf(candidate), gate, i + 3L, 1_200L + i * 800L))
+        assertNull(policy.evaluate(listOf(candidate), gate, 10L, 6_000L))
+    }
     private val gate = NonMetricAdvisoryGate(
         cameraPermissionGranted = true,
         cameraFallbackRunning = true,
@@ -138,7 +287,7 @@ class AndroidNonMetricObstacleAdvisoryPolicyTest {
         assertNull(policy.evaluate(listOf(candidate), gate, frameId = 5L, nowMs = 10_200L))
         val fresh = policy.evaluate(listOf(candidate), gate, frameId = 6L, nowMs = 10_500L)
         requireNotNull(fresh)
-        assertEquals(first.key, fresh.key)
+        assertNotEquals(first.key, fresh.key)
         assertEquals(10_500L, fresh.observedAtMs)
     }
 
@@ -164,7 +313,7 @@ class AndroidNonMetricObstacleAdvisoryPolicyTest {
         assertNull(policy.evaluate(listOf(older), gate, 14L, 3_400L))
         val fresh = policy.evaluate(listOf(older), gate, 15L, 3_700L)
         requireNotNull(fresh)
-        assertEquals("person|LEFT", fresh.key)
+        assertEquals("person|LEFT", fresh.key.substringBefore('#'))
     }
 
     @Test
@@ -320,19 +469,19 @@ class AndroidNonMetricObstacleAdvisoryPolicyTest {
 
         val first = policy.evaluate(detections, gate, 1L, 1_000L)
         requireNotNull(first)
-        assertEquals("e_scooter_obstruction|CENTER", first.key)
+        assertEquals("e_scooter_obstruction|CENTER", first.key.substringBefore('#'))
         assertTrue(policy.claimDelivery(first))
         assertNull(policy.evaluate(detections, gate, 2L, 1_001L))
 
         assertTrue(policy.confirmDelivery(first, 1_002L))
         val second = policy.evaluate(detections.drop(1), gate, 3L, 1_003L)
         requireNotNull(second)
-        assertEquals("person|CENTER", second.key)
+        assertEquals("person|CENTER", second.key.substringBefore('#'))
         assertTrue(policy.claimDelivery(second))
         assertTrue(policy.confirmDelivery(second, 1_004L))
         val third = policy.evaluate(detections.drop(2), gate, 4L, 1_005L)
         requireNotNull(third)
-        assertEquals("bicycle|CENTER", third.key)
+        assertEquals("bicycle|CENTER", third.key.substringBefore('#'))
     }
 
     @Test
@@ -464,3 +613,4 @@ class AndroidNonMetricObstacleAdvisoryPolicyTest {
         ),
     )
 }
+

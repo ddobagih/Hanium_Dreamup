@@ -15,6 +15,7 @@ public final class UnknownRuntimeServiceTestFactory {
     public CountDownLatch releaseLoad;
     public volatile CountDownLatch closeEntered;
     public volatile CountDownLatch releaseClose;
+    public java.util.function.Consumer<float[][]> nativeOutputs;
 
     public <T> FastSamRuntimeService<T> create(long epoch, FastSamRuntimeOptions options,
             FastSamRuntimeService.Listener<T> listener, LongSupplier clock) {
@@ -31,8 +32,10 @@ public final class UnknownRuntimeServiceTestFactory {
                 public FastSamRuntimeInfo runtime() { return runtime; }
                 public Output invoke(int[] argb, int width, int height) {
                     if (Thread.currentThread().getId() != owner) throw new AssertionError("foreign native owner");
-                    return new Output(new float[][] { new float[FastSamModelContract.DETECTION_FLOATS],
-                        new float[FastSamModelContract.PROTOTYPE_FLOATS] }, 0, 0, 0);
+                    float[][] outputs = { new float[FastSamModelContract.DETECTION_FLOATS],
+                        new float[FastSamModelContract.PROTOTYPE_FLOATS] };
+                    if (nativeOutputs != null) nativeOutputs.accept(outputs);
+                    return new Output(outputs, 0, 0, 0);
                 }
                 public void close() {
                     if (Thread.currentThread().getId() != owner) throw new AssertionError("foreign close owner");

@@ -57,6 +57,7 @@ class MessagePolicy(
 ) {
     private val lastEmitAtByKey = mutableMapOf<String, Long>()
     private val activeObstacleLevelByKey = mutableMapOf<String, MessageLevel>()
+    private val lastObservedAtByKey = linkedMapOf<String, Long>()
 
     /** Final delivery queues own speech cooldowns; every frame must retain its current candidate. */
     fun forFeedbackQueue(): MessagePolicy = copyPolicy(
@@ -70,6 +71,7 @@ class MessagePolicy(
         MessagePolicy(stepLengthM, config).also {
             it.lastEmitAtByKey.putAll(lastEmitAtByKey)
             it.activeObstacleLevelByKey.putAll(activeObstacleLevelByKey)
+            it.lastObservedAtByKey.putAll(lastObservedAtByKey)
         }
 
     fun buildUserFacing(result: MetricDepthDecision, nowMs: Long = System.currentTimeMillis()): UserFacingDepth {
@@ -91,6 +93,7 @@ class MessagePolicy(
     }
 
     fun evaluate(result: MetricDepthDecision, nowMs: Long = System.currentTimeMillis()): MessagePolicyDecision {
+        retainCurrentHistory(stateKeyFor(result), nowMs)
         val candidate = when {
             CrosswalkReferencePolicy.isCrosswalkDetectorClass(result.className) -> crosswalkGuidanceMessage(result)
             WalkMateClassPolicy.isTrafficLightClass(result.className) -> none("traffic light color guidance deferred")
@@ -224,12 +227,14 @@ class MessagePolicy(
         val previous = activeObstacleLevelByKey[stateKey]
         val distanceMargin = if (previous != null) config.hysteresis.distanceMarginM else 0f
         val stopDistance = config.stopDistanceM + if (previous == MessageLevel.STOP) distanceMargin else 0f
-        val warningDistance = config.warningDistanceM + distanceMargin
-        val approachingDistance = config.approachingWarningDistanceM + distanceMargin
+        val warningMargin = if (previous != null && previous >= MessageLevel.WARNING) distanceMargin else 0f
+        val warningDistance = config.warningDistanceM + warningMargin
+        val stopConfidenceDistance = config.warningDistanceM + if (previous == MessageLevel.STOP) distanceMargin else 0f
+        val approachingDistance = config.approachingWarningDistanceM + warningMargin
 
         val distanceLevel = when {
             distance <= stopDistance -> MessageLevel.STOP
-            distance <= warningDistance && result.confidenceFinal >= config.stopConfidence -> MessageLevel.STOP
+            distance <= stopConfidenceDistance && result.confidenceFinal >= config.stopConfidence -> MessageLevel.STOP
             distance <= warningDistance -> MessageLevel.WARNING
             result.trend == Trend.APPROACHING && distance <= approachingDistance -> MessageLevel.WARNING
             else -> MessageLevel.NONE
@@ -296,6 +301,22 @@ class MessagePolicy(
 
     private fun stateKeyFor(result: MetricDepthDecision): String {
         return result.trackKey ?: "${result.className.lowercase()}:${result.source.name}"
+    }
+
+    private fun retainCurrentHistory(key: String, nowMs: Long) {
+        val retentionMs = maxOf(10_000L, config.rateLimit.obstacleWarningIntervalMs,
+            config.rateLimit.approachCautionIntervalMs, config.rateLimit.pathGuidanceIntervalMs)
+        val retired = lastObservedAtByKey.filter { (_, at) -> nowMs >= at && nowMs - at > retentionMs }.keys.toMutableSet()
+        retired.forEach(lastObservedAtByKey::remove)
+        lastObservedAtByKey.remove(key)
+        lastObservedAtByKey[key] = nowMs
+        while (lastObservedAtByKey.size > 512) {
+            val oldest = lastObservedAtByKey.keys.first()
+            lastObservedAtByKey.remove(oldest)
+            retired += oldest
+        }
+        activeObstacleLevelByKey.keys.removeAll(retired)
+        lastEmitAtByKey.keys.removeAll { it.substringAfter(':') in retired }
     }
 
     private fun metricSourceThreshold(source: DepthSource): Float {
@@ -372,3 +393,4 @@ internal fun ObjectMotionEstimate.isCurrentMeasuredMotion(frameTimestampMs: Long
 
 private fun Vec3?.hasFiniteComponents(): Boolean =
     this != null && x.isFinite() && y.isFinite() && z.isFinite()
+

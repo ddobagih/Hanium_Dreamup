@@ -28,7 +28,8 @@ class WalkVoiceNotificationDeviceTest {
         val manager = context.getSystemService(NotificationManager::class.java)
         val previousSessions = audio.activeRecordingConfigurations.map { it.clientAudioSessionId }.toSet()
         val events = mutableListOf<String>()
-        val recorder = ForegroundAacRecorder(directory, onSpeechEnded = {})
+        val recorder = ForegroundAacRecorder(directory,
+            onLimitReached = { fail("Capture limit reached before notification stop") }, onSpeechEnded = {})
         val controller = object : WalkVoiceSessionController {
             override fun start(): Boolean { events += "start"; return recorder.start() }
             override fun stop() { events += "stop"; recorder.cancel() }

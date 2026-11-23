@@ -58,9 +58,9 @@ class LiveServerSpeechDeviceTest {
                 instrumentation.runOnMainSync {
                     call("cancelForegroundHomeWakeListening", false)
                     recorder = kr.co.hanium.dreamup.walksafe.feedback.ForegroundAacRecorder(directory,
-                        onInputSilenced = { captureFailure = "silenced"; ended.countDown() },
-                        onInputRouteChanged = { captureFailure = "route_changed"; ended.countDown() },
-                        onCaptureLimitExceeded = { captureFailure = "limit"; ended.countDown() }) { ended.countDown() }
+                        onLimitReached = { captureFailure = "limit"; ended.countDown() },
+                        onInputFailure = { captureFailure = it.name.lowercase(); ended.countDown() },
+                        onSpeechEnded = { ended.countDown() })
                     assertTrue(recorder!!.start())
                 }
                 report("ACOUSTIC_DIAGNOSTIC_READY case=$id")

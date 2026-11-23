@@ -13,12 +13,77 @@ import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointLuma
 import kr.co.hanium.dreamup.walksafe.inference.unknown.*
 import kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.*
 import kr.co.hanium.dreamup.walksafe.navigation.TactileMaskCaptureBundle
+import kr.co.hanium.dreamup.walksafe.navigation.FrozenImageToDepthTransform
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import org.junit.Assert.*
 import org.junit.Test
 
 /** Real lease/tracker/depth consumer. Controlled measured flow does not claim Android/native LK. */
 class UnknownCaptureCoordinatorTest {
+    @Test fun retainedOnlyDepthResultBeforeMainDispatchKeepsTheOriginalMeasuredWarningAndDeadline() {
+        val f = Fixture(nativeEnabled = true, allowSubmission = true, measuredMask = true, regionalSurface = true)
+        val service = f.startService()
+        try {
+            for (at in 0L..750L step 250L) {
+                f.queueCapture(service, at)
+                val result = f.awaitResult()
+                f.nowMs += 50L
+                f.coordinator.consumeUnknownObjectResult(result)
+            }
+            val original = f.coordinator.freshUnknownFeedbackBatches(f.nowMs).single()
+            assertTrue(original.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION })
+            assertTrue(f.postedRisk.isEmpty())
+            f.queueCapture(service, 1_000L, depthAt = 750L)
+            val repeated = f.awaitResult()
+            f.nowMs += 50L
+            f.coordinator.consumeUnknownObjectResult(repeated)
+            val retained = f.coordinator.freshUnknownFeedbackBatches(f.nowMs).single()
+            assertNotSame(original, retained)
+            assertEquals(original.sourceFrameId, retained.sourceFrameId)
+            assertEquals(original.validUntilElapsedRealtimeMs, retained.validUntilElapsedRealtimeMs)
+            assertEquals(original.outputs.map { it.trackId }, retained.outputs.map { it.trackId })
+            f.mainCallbacks.toList().forEach { it() }
+            assertEquals(1, f.postedRisk.size)
+            assertSame(original, f.postedRisk.single().first)
+            assertTrue(f.postedRisk.single().second())
+            f.nowMs = original.validUntilElapsedRealtimeMs + 1
+            assertFalse(f.postedRisk.single().second())
+        } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+    }
+
+    @Test fun completedMeasuredMaskEvaluatesWithoutAnotherFrameWhileOriginalScopeAndDeadlineOwnIt() {
+        val f = Fixture(nativeEnabled = true, allowSubmission = true, measuredMask = true)
+        val service = f.startService()
+        try {
+            var batch: UnknownObjectFeedbackBatch? = null
+            for (at in 0L..2_000L step 250L) {
+                f.queueCapture(service, at)
+                val result = f.awaitResult()
+                assertEquals(1, result.masks.size)
+                f.nowMs += 100L
+                f.coordinator.consumeUnknownObjectResult(result)
+                f.coordinator.consumeUnknownObjectResult(result)
+                batch = f.coordinator.freshUnknownFeedbackBatches(f.nowMs).firstOrNull { item ->
+                    item.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION }
+                }
+                if (batch != null) break
+            }
+            val expected = requireNotNull(batch) { "A near, repeatedly measured source must qualify before testing delivery" }
+            assertEquals("The newly completed original batch must be evaluated exactly once without a later camera frame",
+                1, f.postedRisk.size)
+            val posted = f.postedRisk.single()
+            assertSame(expected, posted.first)
+            assertTrue(posted.second())
+            f.nowMs = expected.validUntilElapsedRealtimeMs
+            assertTrue(posted.second())
+            ++f.feedbackGeneration
+            assertFalse(posted.second())
+            --f.feedbackGeneration
+            ++f.nowMs
+            assertFalse(posted.second())
+        } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+    }
+
     @Test fun actualServiceResultCompletesItsOriginalCaptureOnceWithoutDuplicateLoadObservation() {
         val f = Fixture(nativeEnabled = true, allowSubmission = true)
         val service = f.startService()
@@ -212,7 +277,8 @@ class UnknownCaptureCoordinatorTest {
     }
 
     private class Fixture(private val nativeEnabled: Boolean = false, queueFrames: Boolean = false,
-        private val allowSubmission: Boolean = false,
+        private val allowSubmission: Boolean = false, private val measuredMask: Boolean = false,
+        private val regionalSurface: Boolean = false,
     ) : UnknownCaptureClock {
         var nowMs = 100_100L
         var authorityReads = 0
@@ -224,11 +290,24 @@ class UnknownCaptureCoordinatorTest {
         var latestFrameId = 10L
         var evidenceCopies = 0
         var cameraObservations = 0
+        var feedbackGeneration = 3
+        val postedRisk = mutableListOf<Pair<UnknownObjectFeedbackBatch, () -> Boolean>>()
+        val mainCallbacks = mutableListOf<() -> Unit>()
         val tasks = mutableListOf<Runnable>()
         private val results = ConcurrentLinkedDeque<FastSamResult<UnknownRuntimeAttachment>>()
         val loadCompletions = mutableListOf<RuntimeLoadCompletion>()
         private val frameExecutor = Executor { if (queueFrames) tasks += it else it.run() }
-        private val native = UnknownRuntimeServiceTestFactory()
+        private val native = UnknownRuntimeServiceTestFactory().also { factory ->
+            if (measuredMask) factory.nativeOutputs = java.util.function.Consumer { planes ->
+                // One central decoder proposal with a solid measured surface in a 40×32 camera.
+                val anchors = FastSamModelContract.DETECTION_FLOATS / 37
+                val box = if (regionalSurface) listOf(.425f, .5f, .45f, .6f) else listOf(.5f, .5f, .5f, .4f)
+                (box + listOf(.99f, 1f)).forEachIndexed { index, value ->
+                    planes[0][index * anchors] = value
+                }
+                for (cell in planes[1].indices step 32) planes[1][cell] = 1f
+            }
+        }
         private val serviceCallbacks = ConcurrentLinkedDeque<() -> Unit>()
         val depthOrder = mutableListOf<String>()
         override fun elapsedRealtimeMs(): Long {
@@ -259,11 +338,12 @@ class UnknownCaptureCoordinatorTest {
             override fun speechActive(): Boolean { authorityReads++; return false }
         }, this, Executor { it.run() }, { serviceCallbacks.addLast(it) },
             { invalidateCoordinator() }, { results.addLast(it) }, { token, reason -> discardCoordinator(token, reason) }, {})
-        val coordinator: UnknownCaptureCoordinator = UnknownCaptureCoordinator(Any(), frameExecutor, { it() },
+        val coordinator: UnknownCaptureCoordinator = UnknownCaptureCoordinator(Any(), frameExecutor,
+            { if (regionalSurface) mainCallbacks += it else it() },
             object : UnknownCaptureScopeReader {
                 override fun runtime(): UnknownCaptureRuntimeScope {
                     authorityReads++
-                    return UnknownCaptureRuntimeScope(WalkRuntimeEpoch("walk", 1L), true, false, 4, 7L, 2L, 9L, 3, .65f, null)
+                    return UnknownCaptureRuntimeScope(WalkRuntimeEpoch("walk", 1L), true, false, 4, 7L, 2L, 9L, feedbackGeneration, .65f, null)
                 }
                 override fun withDepthAuthority(lease: UnknownCaptureProcessingLease,
                     check: (UnknownCaptureDepthAuthority) -> Boolean): Boolean {
@@ -281,6 +361,8 @@ class UnknownCaptureCoordinatorTest {
                 override fun powerSaveMode() = false
             }, this, object : UnknownCaptureObserver {
                 override fun observeCamera(observation: CameraFrameQualityObservation) { cameraObservations++ }
+                override fun evaluateCompletedRisk(batch: UnknownObjectFeedbackBatch, feedbackGeneration: Int,
+                    arGeneration: Long, sourceIsCurrent: () -> Boolean) { postedRisk += batch to sourceIsCurrent }
                 override fun projectTactile(bundle: TactileMaskCaptureBundle, atElapsedRealtimeNs: Long): List<TactileMaskSurfaceResult> = emptyList()
                 override fun publishTactile(bundle: TactileMaskCaptureBundle, surfaces: List<TactileMaskSurfaceResult>,
                     publication: UnknownTactilePublication, decisionNs: Long,
@@ -312,26 +394,42 @@ class UnknownCaptureCoordinatorTest {
         fun leaseOf(result: FastSamResult<UnknownRuntimeAttachment>) = result.attachment.javaClass
             .getDeclaredField("captureLease").apply { isAccessible = true }.get(result.attachment) as
             kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointCaptureLease
-        fun queueCapture(service: FastSamRuntimeService<UnknownRuntimeAttachment>, at: Long) {
-            val scene = UnknownMaterialPointTestScene()
-            val token = scene.token(at, service.sessionEpoch, "7:2:40x32:q0")
+        fun queueCapture(service: FastSamRuntimeService<UnknownRuntimeAttachment>, at: Long, depthAt: Long = at) {
+            val width = if (regionalSurface) 100 else 40
+            val height = if (regionalSurface) 100 else 32
+            val scene = UnknownMaterialPointTestScene(width = width, height = height)
+            val token = scene.token(at, service.sessionEpoch, "7:2:${width}x${height}:q0")
+            val rawTimestamp = scene.token(depthAt).cpuImageTimestampNs
             nowMs = token.capturedElapsedNs / 1_000_000L
             latestFrameId = token.frameId
-            val y = ByteBuffer.wrap(ByteArray(40 * 32) { 77 })
-            val chroma = ByteBuffer.wrap(ByteArray(20 * 16) { 128.toByte() })
-            val owned = OwnedYuvFrame.copyOf(40, 32, y, chroma, chroma, 40, 1, 20, 1)
+            val y = ByteBuffer.wrap(ByteArray(width * height) { 77 })
+            val chroma = ByteBuffer.wrap(ByteArray(width * height / 4) { 128.toByte() })
+            val owned = OwnedYuvFrame.copyOf(width, height, y, chroma, chroma, width, 1, width / 2, 1)
             val luma = requireNotNull(UnknownMaterialPointLumaCapture.copyFromLuma(token, 0,
-                token.cpuImageTimestampNs, 40, 32, y, 40, 1))
+                token.cpuImageTimestampNs, width, height, y, width, 1))
             val epoch = WalkRuntimeEpoch("walk", 1L)
             val quality = CameraFrameQualityObservation(epoch, nowMs, true, .5, 0.0, null, 0.0)
             val input = UnknownCaptureFrameInput(owned, token.cpuImageTimestampNs, quality, 0, 2L,
                 UnknownCaptureLumaInput(service, luma), null)
-            val snapshot = DepthFrameSnapshot(token.frameId, null, null, null,
-                cameraImageTimestampNs = token.cpuImageTimestampNs)
+            val snapshot = DepthFrameSnapshot(token.frameId,
+                if (measuredMask) DepthImage16(width, height, IntArray(width * height) { pos ->
+                    if (!regionalSurface) 1_100 else if (pos % width in 42..57 && pos / width in 40 until 60) 1_000 else 8_000
+                }) else null,
+                if (measuredMask) ConfidenceImage8(width, height, ByteArray(width * height) { -1 }) else null, null,
+                rawDepthTimestampNs = rawTimestamp.takeIf { measuredMask },
+                rawConfidenceTimestampNs = rawTimestamp.takeIf { measuredMask },
+                cameraImageTimestampNs = token.cpuImageTimestampNs,
+                cameraPoseEvidence = if (measuredMask) CameraPoseEvidence(7L, token.frameId / 1_000_000L,
+                    0f, 1.5f, 0f, 0f, 0f, -1f, CameraImageProjection(width, height, width * .8f, height.toFloat(), width / 2f, height / 2f,
+                        1f, 0f, 0f, 0f, 1f, 0f), gravityUpInAnchor = Vec3(0f, 1f, 0f)) else null)
+            val mapper = if (measuredMask) FrozenImageToTextureCoordinateMapper(token.frameId,
+                requireNotNull(FrozenImageToDepthTransform.create(token.frameId,
+                    listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f))),
+                ImageSize(width, height)) else null
             val capture = UnknownCaptureProcessingLease(UnknownCameraSourceLease(Any(), 7L), token.frameId, nowMs, null)
             coordinator.scheduleUnknownDetectionIfDue(input, snapshot, token.frameId, nowMs, 4, epoch, capture) {
                 evidenceCopies++
-                UnknownCaptureEvidence(token.frameId, snapshot, null, MotionContext(), 0, capture, 9L)
+                UnknownCaptureEvidence(token.frameId, snapshot, mapper, MotionContext(), 0, capture, 9L)
             }
         }
     }

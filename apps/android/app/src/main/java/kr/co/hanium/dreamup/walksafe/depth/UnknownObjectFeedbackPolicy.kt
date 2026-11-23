@@ -4,14 +4,23 @@ import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import java.util.Collections
 
 /** Frozen source evidence; these outputs are never relabelled as current-camera geometry. */
-class UnknownObjectFeedbackBatch internal constructor(
+class UnknownObjectFeedbackBatch private constructor(
     val sourceFrameId: Long,
     val sourceTimestampMs: Long,
     val sourceCapturedAtElapsedRealtimeNs: Long,
     val completedAtElapsedRealtimeMs: Long,
     val sourceEpoch: WalkRuntimeEpoch,
     outputs: List<TrackedObjectDepth>,
+    private val captureOwner: Any,
 ) {
+    internal constructor(sourceFrameId: Long, sourceTimestampMs: Long, sourceCapturedAtElapsedRealtimeNs: Long,
+        completedAtElapsedRealtimeMs: Long, sourceEpoch: WalkRuntimeEpoch, outputs: List<TrackedObjectDepth>) :
+        this(sourceFrameId, sourceTimestampMs, sourceCapturedAtElapsedRealtimeNs, completedAtElapsedRealtimeMs,
+            sourceEpoch, outputs, Any())
+
+    /** Only retainRegions can carry this measured capture's identity into a restricted subset. */
+    internal fun sharesCaptureWith(other: UnknownObjectFeedbackBatch) = captureOwner === other.captureOwner
+
     val outputs: List<TrackedObjectDepth> = Collections.unmodifiableList(outputs.map { output ->
         output.copy(polygonNorm = Collections.unmodifiableList(output.polygonNorm.toList()))
     })
@@ -29,7 +38,7 @@ class UnknownObjectFeedbackBatch internal constructor(
         if (retained.isEmpty()) return null
         return UnknownObjectFeedbackBatch(
             sourceFrameId, sourceTimestampMs, sourceCapturedAtElapsedRealtimeNs,
-            completedAtElapsedRealtimeMs, sourceEpoch, retained,
+            completedAtElapsedRealtimeMs, sourceEpoch, retained, captureOwner,
         )
     }
 }

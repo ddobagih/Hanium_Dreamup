@@ -70,6 +70,12 @@ class MainSettingsKoreanSpeechRecoveryStaticTest {
         assertTrue(returnCheck.contains("probe.recheck()"))
         val completion = code(MainActivityRefactorSource.member(recovery, "completeVoiceDataInstallRecheckIfPossible"))
         assertTrue(ReportStaticSourceInspector.appearsInOrder(completion,
-            "val available = probe.snapshot()", "if (!available)", "if (!effects.recoverPassedGate())", "effects.offlineTtsOverride = true"))
+            "val available = probe.snapshot()", "if (!available)", "effects.recoverPassedGate { committed",
+            "generation == current.recoveryGeneration && current.facts.snapshot.bindingOrNull == binding",
+            "current.finishRecovery(committed)"))
+        assertFalse(completion.contains("effects.offlineTtsOverride = true"))
+        val finish = code(MainActivityRefactorSource.member(recovery, "finishRecovery"))
+        assertTrue(ReportStaticSourceInspector.appearsInOrder(finish,
+            "if (!committed)", "return", "effects.offlineTtsOverride = true"))
     }
 }

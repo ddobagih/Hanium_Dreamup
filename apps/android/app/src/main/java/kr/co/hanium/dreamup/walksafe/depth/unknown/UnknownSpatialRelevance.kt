@@ -29,6 +29,8 @@ data class UnknownSpatialEvidence(
     val reason: String,
     /** Optional calibrated radial upper bound for an already established depth prediction. */
     val predictionUpperRangeM: Float? = null,
+    /** Nearest observed radial sample inside the forward corridor, including narrow protrusions. */
+    val nearestCorridorSampleRangeM: Float? = null,
 )
 
 /** Conservative geometric selection. An uncertain plane or unsupported side region stays uncertain. */
@@ -54,7 +56,7 @@ object UnknownSpatialRelevance {
             (it.pointInAnchor - origin).norm() in .1f..20f }
         if (valid.size < 3) return uncertain("insufficient_measured_spatial_support")
         val confidence = valid.map { it.confidence }.sorted()[valid.size / 2]
-        // Shared with named-object briefing; the original selection rule is unchanged.
+        // The spatial policy checks the masked surface below after choosing a coherent radial range.
         val range = nearestCoherentMeasuredRange(valid.map { (it.pointInAnchor - origin).norm() })
             ?: return uncertain("incoherent_spatial_range")
         val up = context.gravityUpInAnchor?.takeIf { finite(it) && abs(it.norm() - 1f) <= .01f }
@@ -62,7 +64,7 @@ object UnknownSpatialRelevance {
         val cameraForward = Vec3(pose.forwardX, pose.forwardY, pose.forwardZ)
         val travel = context.travelVelocityInAnchorMps?.takeIf { finite(it) && it.norm() in .15f..3.5f }
             ?.let { it - up * it.dot(up) }?.takeIf { it.norm() >= .15f }
-        val forward = (travel ?: (cameraForward - up * cameraForward.dot(up)))
+        val forward = (travel?.normalized() ?: (cameraForward - up * cameraForward.dot(up)))
             .takeIf { it.norm() >= .25f }?.normalized()
             ?: return uncertain("camera_vertical_travel_direction_unknown", range, confidence)
         val right = cross(forward, up).normalized()
@@ -83,9 +85,12 @@ object UnknownSpatialRelevance {
             return UnknownSpatialEvidence(UnknownSpatialDisposition.FLAT_FLOOR, range, confidence,
                 "tracked_below_camera_plane_and_connected_depth_floor")
         }
-        if (coordinates.any { it.forward > 0f && abs(it.lateral) <= CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M }) {
+        val nearestCorridorSample = coordinates.asSequence()
+            .filter { it.forward > 0f && abs(it.lateral) <= CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M }
+            .minOfOrNull { (it.sample.pointInAnchor - origin).norm() }
+        if (nearestCorridorSample != null) {
             return UnknownSpatialEvidence(UnknownSpatialDisposition.CORRIDOR_OBSTACLE, range, confidence,
-                "measured_corridor_surface_$direction")
+                "measured_corridor_surface_$direction", nearestCorridorSampleRangeM = nearestCorridorSample)
         }
         return uncertain("insufficient_evidence_for_spatial_exclusion_$direction", range, confidence)
     }
@@ -168,3 +173,4 @@ object UnknownSpatialRelevance {
     private fun finite(point: Vec3) = point.x.isFinite() && point.y.isFinite() && point.z.isFinite()
     private fun cross(a: Vec3, b: Vec3) = Vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
+

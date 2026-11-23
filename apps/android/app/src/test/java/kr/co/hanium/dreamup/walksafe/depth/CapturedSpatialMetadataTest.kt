@@ -53,13 +53,25 @@ class CapturedSpatialMetadataTest {
             { Vec3(0f, 1f, 0f) }, { List(100) { it } }, { inspected++; square() },
         )
         assertEquals(MAX_CAPTURED_HORIZONTAL_PLANES, valid.horizontalPlaneCandidates.size)
-        assertEquals(MAX_CAPTURED_HORIZONTAL_PLANES, inspected)
+        assertEquals(MAX_INSPECTED_HORIZONTAL_PLANES, inspected)
         inspected = 0
         val invalid = pose().withCapturedSpatialMetadata(
             { Vec3(0f, 1f, 0f) }, { List(100) { it } }, { inspected++; null },
         )
         assertTrue(invalid.horizontalPlaneCandidates.isEmpty())
         assertEquals(MAX_INSPECTED_HORIZONTAL_PLANES, inspected)
+    }
+
+    @Test fun underCameraFloorAfterSixteenOtherPlanesIsRetainedRegardlessOfOrder() {
+        val camera = pose().copy(positionY = 1.5f)
+        val floor = square()
+        val others = (1..20).map { i -> square().map { it + Vec3(i * 4f, .8f, 0f) } }
+        fun capture(planes: List<List<Vec3>>) = camera.withCapturedSpatialMetadata(
+            { Vec3(0f, 1f, 0f) }, { planes }, { it }).horizontalPlaneCandidates.map { it.polygonInAnchor }
+        val candidates = others + listOf(floor)
+        assertEquals(floor, capture(candidates).first())
+        assertEquals(capture(candidates), capture(candidates.reversed()))
+        assertEquals(MAX_CAPTURED_HORIZONTAL_PLANES, capture(candidates).size)
     }
 
     @Test
@@ -120,3 +132,4 @@ class CapturedSpatialMetadataTest {
     private fun pose() = CameraPoseEvidence(7L, 1_000L, 1f, 2f, 3f, 0f, 0f, -1f)
     private fun square() = listOf(Vec3(-1f, 0f, -2f), Vec3(1f, 0f, -2f), Vec3(1f, 0f, 2f), Vec3(-1f, 0f, 2f))
 }
+

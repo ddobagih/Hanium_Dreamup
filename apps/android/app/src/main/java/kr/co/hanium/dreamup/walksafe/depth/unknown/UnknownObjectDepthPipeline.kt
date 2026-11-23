@@ -149,21 +149,36 @@ class UnknownObjectDepthPipeline(
         if (masks.any { it.imageWidth() != token.width || it.imageHeight() != token.height }) return reject("mask_image_dimensions_mismatch")
         lastToken = token
         // An admitted capture can establish depth time even when it has no object mask yet.
-        depthCaptureClock.observe(capture.snapshot, capture.frameTimestampMs, capturedMs)
+        val captureTimes = depthCaptureClock.observe(capture.snapshot, capture.frameTimestampMs, capturedMs)
+        // Reprojection retains Raw's original capture; it must not hide a current Full capture
+        // after Raw's guidance allowance expires (or when its original capture is unknown).
+        val preferFreshFull = capture.fullDepth != null && captureTimes.full != null &&
+            captureTimes.raw?.let { raw ->
+                capture.frameTimestampMs - raw.frameTimestampMs in 0L..DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS &&
+                    raw.capturedAtElapsedRealtimeMs?.let { receipt ->
+                        nowElapsedRealtimeMs - receipt in 0L..DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS
+                    } == true
+            } != true
         val capturedMapper = capture.calibration?.let { CapturedDepthMapper(it) }
         val prepared = masks.mapIndexed { index, mask -> prepare(index, mask, capturedMapper, capture.imageQuarterTurns) }
         val detections = prepared.map {
             MaskDepthEstimator.Detection(it.index.toString(), UNNAMED_OBSTACLE_CLASS, capture.identity, it.adapter)
         }
         val rawResults = sampler.associate(detections, capture.depth)
-        val fallbackIndices = rawResults.indices.filter { rawResults[it].status != MaskDepthEstimator.Status.KNOWN }
+        val fallbackIndices = rawResults.indices.filter {
+            preferFreshFull || rawResults[it].status != MaskDepthEstimator.Status.KNOWN
+        }
         val fullResults = if (capture.fullDepth != null && fallbackIndices.isNotEmpty())
             fullSampler.associate(fallbackIndices.map { detections[it] }, capture.fullDepth)
                 .mapIndexed { i, result -> fallbackIndices[i] to result }.toMap() else emptyMap()
         val results = rawResults.mapIndexed { i, raw ->
             val full = fullResults[i]
             // Smoothing must not overwrite contradictory raw evidence or a supported nearer layer.
-            if (full?.status == MaskDepthEstimator.Status.KNOWN && !raw.componentDepthConflict &&
+            if (preferFreshFull && full != null) {
+                // The current Full result may itself be partial/ambiguous. Never manufacture
+                // a whole distance from it, and never renew old Raw's warning lease.
+                full
+            } else if (full?.status == MaskDepthEstimator.Status.KNOWN && !raw.componentDepthConflict &&
                 raw.components.none { it.reason == "ambiguous_depth_layers" ||
                     it.axialDepthM?.let { z -> kotlin.math.abs(z - full.axialDepthM!!) > 0.40 } == true }
             ) full else if (full != null && !raw.componentDepthConflict && raw.nearerLayers.isEmpty() &&
@@ -504,7 +519,7 @@ class UnknownObjectDepthPipeline(
             trend = Trend.UNKNOWN, approachScore = 0f, approachSpeedMps = null, timeToCollisionMs = null,
             objectMotion = ObjectMotion.UNKNOWN, motionEstimate = ObjectMotionEstimate(), confidence = confidence,
             userFacing = messagePolicy.buildUserFacing(MetricDepthDecision(UNNAMED_OBSTACLE_CLASS,
-                sample.source, sample.stats.medianM, Trend.UNKNOWN, confidence.finalScore, region.regionId), capture.frameTimestampMs))
+                sample.source, base.riskDistanceM, Trend.UNKNOWN, confidence.finalScore, region.regionId), capture.frameTimestampMs))
     }
 
     /** One suddenly shrunken segmentation must not suppress a previously larger tracked obstacle. */
@@ -694,3 +709,4 @@ class UnknownObjectDepthPipeline(
         }
     }
 }
+

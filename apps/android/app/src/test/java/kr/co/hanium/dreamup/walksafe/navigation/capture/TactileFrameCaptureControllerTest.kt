@@ -7,11 +7,30 @@ import kr.co.hanium.dreamup.walksafe.feedback.delivery.*
 import kr.co.hanium.dreamup.walksafe.navigation.*
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.depth.*
 import org.junit.Assert.*
 import org.junit.Test
 
 /** Direct actual coordinator/policy/route composition; no Activity allocation or SDK resource. */
 class TactileFrameCaptureControllerTest {
+    @Test fun tactileConflictDoesNotEraseAnIndependentCrosswalkReferenceOrRenewItsDeadline() {
+        val f = Fixture()
+        val geometry = MaskPolygonExtractor().extract(DetectionCandidate("normal_tactile_block", .9f,
+            RectNorm(.2f, .2f, .4f, .4f)))
+        val tracker = ObjectTracker()
+        val track = tracker.update(listOf(geometry), 100L).single()
+        val output = ObjectDepthEstimator(tracker = tracker).estimateUnavailable(ObjectDepthInput(1L, 100L,
+            geometry, track, LetterboxCoordinateMapper(ModelInputTransform(100, 100, 100, 100, 1f, 0f, 0f), ImageSize(100, 100))))
+        val notice = CrosswalkReferenceNotice("crosswalk", 1L, 100L, 500L, "route", 1L, 0)
+        val conflict = f.frame.copy(guidance = f.frame.guidance.copy(
+            outputs = listOf(output, output.copy(trackId = "damaged", className = "damaged_tactile_block")),
+            crosswalkReferenceNotice = notice))
+        assertTrue(f.controller.consumeTactileFrameResult(f.source, conflict) { result, _ ->
+            assertSame(notice, result.guidance.crosswalkReferenceNotice)
+            assertNull(result.guidance.observation)
+            assertNull(result.guidance.decision.steering)
+        })
+    }
     @Test fun constructionDoesNotQueryRouteCoordinatorOrEffect() {
         val f = Fixture(); assertTrue(f.events.isEmpty()); assertEquals(0, f.emitted)
     }
@@ -164,3 +183,4 @@ class TactileFrameCaptureControllerTest {
         }
     }
 }
+

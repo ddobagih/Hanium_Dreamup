@@ -49,7 +49,12 @@ class MainActivityPostLoginDeviceCheckStaticTest {
     fun jitTransitionCreatesTheFreshRuntimeProbeBeforePublishingTheStageChange() {
         val completion = owned("completePostLoginDeviceCheckPermissionObservation")
         ordered(completion, "effects.recordPermissionObservation(binding)", "startRuntime(binding)", "effects.afterPermissionObservation(binding)")
-        assertTrue(completion.contains("cancel(\"jit_transition_rejected\")"))
+        assertTrue(completion.contains("if (!accepted || observationGeneration != runtimeCallbackGeneration)"))
+        assertTrue(completion.contains("rejectOnboardingTransition(observedSnapshot)"))
+        val rejected = core("rejectOnboardingTransition")
+        ordered(rejected, "current !== expectedSnapshot || !isSnapshotBindingLive(binding)",
+            "PostLoginDeviceCheckFailure.ONBOARDING_TRANSITION_REJECTED",
+            "if (!publish(failed)) return", "cancel(\"onboarding_transition_rejected\")")
         val record = effect("recordPermissionObservation")
         val after = effect("afterPermissionObservation")
         assertTrue(record.contains("FirstRunOnboardingStage.JIT_PERMISSION_OBSERVATION"))
@@ -257,7 +262,10 @@ class MainActivityPostLoginDeviceCheckStaticTest {
         assertTrue(ReportStaticSourceInspector.functionBlock(interaction, "override fun liveRegionPolite").contains("View.ACCESSIBILITY_LIVE_REGION_POLITE"))
         assertTrue(ReportStaticSourceInspector.functionBlock(interaction, "override fun liveRegionNone").contains("View.ACCESSIBILITY_LIVE_REGION_NONE"))
         assertEquals(1, "ACTION_ACCESSIBILITY_FOCUS".toRegex().findAll(interaction).count())
-        assertTrue(timeout.contains("effects.announceTerminal("))
+        assertTrue(timeout.contains("terminateTimedOutAttempt(binding)"))
+        val timedOut = core("terminateTimedOutAttempt")
+        ordered(timedOut, "if (!publish(next)) return", "cancel(\"check_timeout\")",
+            "if (current !== next) return", "effects.announceTerminal(")
         assertTrue(sessionFailure.contains("effects.announceTerminal("))
         assertFalse(revalidate.contains("PostLoginDeviceCheckPolicy.invalidatePassedGate("))
         assertFalse(revalidate.contains("effects.announceTerminal("))
@@ -269,8 +277,12 @@ class MainActivityPostLoginDeviceCheckStaticTest {
         val orchestration = owned("maybeContinuePostLoginDeviceCheck")
         val evaluate = owned("evaluatePostLoginDeviceCheck")
         val camera = owned("startPostLoginCameraPipelinePreflight")
-        assertTrue(start.contains("!isRunningBindingCurrent(binding)"))
+        assertTrue(start.contains("!isRunningAttemptLive(binding)"))
+        assertTrue(core("isRunningAttemptLive").contains("facts.actor().foreground"))
+        assertTrue(core("isRunningAttemptLive").contains("isSnapshotBindingLive(binding)"))
+        assertTrue(core("isRunningBindingCurrent").contains("storageReadyBinding == binding && isRunningAttemptLive(binding)"))
         assertTrue(orchestration.contains("!isRunningBindingCurrent(binding)"))
+        assertTrue(evaluate.contains("!isRunningBindingCurrent(binding)"))
         assertTrue(evaluate.contains("!isSnapshotBindingLive(binding)"))
         assertTrue(camera.contains("!isCurrent(binding)"))
         assertTrue(probeComposition.contains("isCurrent = ::isPostLoginDeviceCheckBindingCurrent"))
@@ -299,10 +311,13 @@ class MainActivityPostLoginDeviceCheckStaticTest {
         assertTrue(observation.contains("else probeSignals.wakePhrase"))
         assertFalse(observation.contains("hapticFeedback ="))
         assertFalse(observation.contains("startup.vibrationAvailable"))
-        assertTrue(evaluation.contains("PostLoginDeviceCheckState.FULL"))
-        assertTrue(evaluation.contains("PostLoginDeviceCheckState.LIMITED"))
-        assertTrue(evaluation.contains("completePass()"))
-        assertTrue(core("completePass").contains("effects.afterPassed(current)"))
+        val policy = File("src/main/java/kr/co/hanium/dreamup/walksafe/device/PostLoginDeviceCheckPolicy.kt").readText()
+        val decision = MainActivityRefactorSource.member(policy, "evaluate")
+        assertTrue(decision.contains("PostLoginDeviceCheckFailure.WAKE_PHRASE_UNAVAILABLE"))
+        assertTrue(decision.contains("PostLoginDeviceCheckState.FULL"))
+        assertTrue(decision.contains("PostLoginDeviceCheckState.LIMITED"))
+        assertTrue(evaluation.contains("next.passesFeatureGate && next != previous"))
+        assertTrue(evaluation.contains("completePass(next)"))
         val pass = ReportStaticSourceInspector.maskNonCode(effect("afterPassed"))
         ordered(pass,
             "val lifecycleGeneration = feedbackLifecycleGeneration",
@@ -316,8 +331,13 @@ class MainActivityPostLoginDeviceCheckStaticTest {
         )
         assertEquals(2, Regex(Regex.escape("if (!isCurrent()) return PostLoginDeviceCheckPassContinuation.TRANSITION_REJECTED")).findAll(pass).count())
         assertEquals(1, Regex("completePostLoginDeviceCheckPassEffects").findAll(pass).count())
-        ordered(core("completePass"), "savedResults.save(current", "effects.afterPassed(current)",
-            "PostLoginDeviceCheckPassContinuation.TRANSITION_REJECTED -> return")
+        val save = core("completePass")
+        ordered(save, "if (!runtimeReady(binding))", "completedSnapshot.copy(state = PostLoginDeviceCheckState.SAVING)",
+            "savedResults.saveAsync(completedSnapshot", "finishPublication(pending")
+        val commit = core("finishPublication")
+        ordered(commit, "result !is DeviceCheckAuthorityOutcome.Committed", "if (!runtimeReady(binding))",
+            "if (!publish(completedSnapshot)) return", "isPassedSnapshotCurrent(completedSnapshot)",
+            "effects.afterPassed(completedSnapshot)", "PostLoginDeviceCheckPassContinuation.TRANSITION_REJECTED -> rejectOnboardingTransition(completedSnapshot)")
         assertFalse(effect("afterRestoredResult").contains("restartFailedActuatorAfterDeviceCheck"))
         assertTrue(owned("completePostLoginDeviceCheckPassEffects").contains("firstRun.completeEmailDeviceCheck("))
         assertTrue(onboardingOwner("completeEmailDeviceCheck").contains("FirstRunOnboardingPolicy.recordEmailDeviceCheckPassed(before, before.epoch, before.revision)"))
@@ -342,7 +362,12 @@ class MainActivityPostLoginDeviceCheckStaticTest {
         assertFalse(blocking.contains("PostLoginCameraPipelineFailure.DETECTOR_FAILED"))
         assertFalse(blocking.contains("PostLoginCameraPipelineFailure.RELEASE_TIMED_OUT"))
         assertFalse(blocking.contains("PostLoginCameraPipelineFailure.TIMED_OUT"))
-        assertFalse(blocking.contains("PostLoginDeviceCheckFailure.CAMERA_PIPELINE_UNAVAILABLE"))
+        // Missing/deferred depth can restrict distance. An attempted camera/model pipeline
+        // that fails on otherwise available hardware must instead fail closed.
+        ordered(blocking, "cameraPipeline == PostLoginDeviceCheckSignal.UNAVAILABLE",
+            "startup.cameraAvailable != false", "hardware.cameraPermission",
+            "(!detectorUnavailable || probeSignals.compositeRuntimeFailed)",
+            "PostLoginDeviceCheckFailure.CAMERA_PIPELINE_UNAVAILABLE")
 
         val unsupported = observation.substringAfter("val unsupported = buildSet {")
             .substringBefore("return PostLoginDeviceCheckObservation(")
@@ -360,9 +385,20 @@ class MainActivityPostLoginDeviceCheckStaticTest {
         val start = owned("startPostLoginDeviceCheckRuntime")
         val timeout = core("armOverallTimeout")
         val cancel = owned("cancelPostLoginDeviceCheckRuntime")
-        ordered(start, "armOverallTimeout(binding)", "probes.prepareVoiceModelAndDetector()")
+        ordered(start, "armOverallTimeout(binding)", "savedResults.beginAttemptAsync(binding",
+            "finishJournalStart(decision")
+        val journal = core("finishJournalStart")
+        ordered(journal, "!isRunningAttemptLive(binding)", "expireBeforeAcceptance(binding)",
+            "outcome !is DeviceCheckAuthorityOutcome.Committed", "probes.prepareRuntimeLease(binding")
+        val lease = core("finishRuntimeLease")
+        ordered(lease, "!isRunningAttemptLive(binding)", "expireBeforeAcceptance(binding)",
+            "if (!ready)", "storageReadyBinding = binding", "startRuntimeWork(binding")
+        val work = core("startRuntimeWork")
+        ordered(work, "isRunningBindingCurrent(binding)", "if (!mayContinueRuntimeWork()) return",
+            "probes.prepareVoiceModelAndDetector()")
         assertTrue(timeout.contains("overallTimeout = scheduler.schedule("))
-        assertTrue(timeout.contains("cancel(\"check_timeout\")"))
+        assertTrue(timeout.contains("terminateTimedOutAttempt(binding)"))
+        assertTrue(core("terminateTimedOutAttempt").contains("cancel(\"check_timeout\")"))
         assertTrue(cancel.contains("clearOverallTimeout()"))
         assertTrue(cancel.contains("probes.cancelFunctionalProbes()"))
         assertTrue(cancel.contains("probes.cancelMetricPreflight("))

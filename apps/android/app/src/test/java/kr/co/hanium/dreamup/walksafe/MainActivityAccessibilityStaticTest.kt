@@ -603,8 +603,13 @@ class MainActivityAccessibilityStaticTest {
         assertTrue(scroll.contains("ScrollView(context).apply"))
         assertTrue(build.contains("controlsScroll = runtimeComposer.createControlsScroll(overlay"))
         assertTrue(build.contains("NativeContentAssembly.Layers<View>(surfaceView, cameraFallbackPreviewView, debugBboxOverlay,"))
-        assertTrue(build.contains("controlsScroll, walkSafetyScroll, cameraScreenControls)"))
+        assertTrue(build.contains("controlsScroll, walkSafetyScroll, cameraScreenControls, recognitionOverlay, recognitionControls)"))
         assertInOrder(assembly, "target.addFullscreen(content, layers.surface, false)", "target.addFullscreen(content, layers.controls, true)")
+        assertInOrder(assembly, "target.addFullscreen(content, layers.debugOverlay, false)",
+            "layers.recognitionOverlay?.let { target.addFullscreen(content, it, false) }",
+            "target.addFullscreen(content, layers.controls, true)",
+            "target.addCameraControls(content, layers.cameraControls)",
+            "layers.recognitionControls?.let { target.addCameraControls(content, it) }")
         assertTrue(compose.contains("(parent as FrameLayout).addView(child, params)"))
         assertTrue(compose.contains("ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT"))
     }

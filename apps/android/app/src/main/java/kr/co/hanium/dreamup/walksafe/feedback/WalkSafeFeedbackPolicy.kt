@@ -5,6 +5,8 @@ import kr.co.hanium.dreamup.walksafe.depth.CollisionAssessment
 import kr.co.hanium.dreamup.walksafe.depth.DepthAgeBudget
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.MessagePolicyConfig
+import kr.co.hanium.dreamup.walksafe.depth.RectNorm
+import kr.co.hanium.dreamup.walksafe.depth.RiskDistanceKind
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicReference
@@ -25,6 +27,18 @@ data class FeedbackPolicyConfig(
     val pendingQueueTtlMs: Long = 1_500L,
     val maxObservationAgeMs: Long = DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS,
 )
+
+/** Two separately tracked boxes can be compared only in one image and one distance basis. */
+data class FeedbackRiskRegion(val frameId: Long, val box: RectNorm, val distanceKind: RiskDistanceKind) {
+    internal fun isDisjointFrom(other: FeedbackRiskRegion): Boolean {
+        if (frameId <= 0L || frameId != other.frameId || distanceKind != other.distanceKind) return false
+        fun valid(b: RectNorm) = b.width > 0f && b.height > 0f && b.x >= 0f && b.y >= 0f &&
+            b.x + b.width <= 1f && b.y + b.height <= 1f
+        val b = other.box
+        return valid(box) && valid(b) && (box.x + box.width <= b.x || b.x + b.width <= box.x ||
+            box.y + box.height <= b.y || b.y + b.height <= box.y)
+    }
+}
 
 data class FeedbackCandidate(
     val trackId: String,
@@ -48,6 +62,7 @@ data class FeedbackCandidate(
     val observationMaxAgeMs: Long? = null,
     /** UNKNOWN retains near/approach warnings; it never authorizes a safety release. */
     val collisionAssessment: CollisionAssessment = CollisionAssessment.UNKNOWN,
+    val capturedRiskRegion: FeedbackRiskRegion? = null,
 ) {
     val approachTimeMs: Long? get() = timeToCollisionMs
 
@@ -190,6 +205,7 @@ class WalkSafeFeedbackPolicy(
     private data class RiskEvidence(
         val source: DepthSource,
         val timestampMs: Long,
+        val observedAtElapsedRealtimeMs: Long,
         val validUntilMs: Long,
         val approachTimeMs: Long?,
         val distanceM: Float,
@@ -281,9 +297,10 @@ class WalkSafeFeedbackPolicy(
         }.sortedByDescending { it.level.ordinal }
             .distinctBy(FeedbackCandidate::trackId)
         reconcilePendingDelivery(stableEligible)
+        val urgentBeforeClaim = reconsiderUnclaimedStop(stableEligible, nowMs)
         // FP-020: the same continuously visible CAUTION is not repeated. It still keeps the scene
         // from counting as safe, but it neither queues nor renews the navigation cooldown.
-        refreshQueuedFeedback(stableEligible.filterNot(::isRepeatedCaution), nowMs)
+        refreshQueuedFeedback(stableEligible.filterNot(::isRepeatedCaution), nowMs, urgentBeforeClaim)
         if (eligible.isEmpty()) {
             markSafe()
             return null
@@ -295,7 +312,7 @@ class WalkSafeFeedbackPolicy(
             it.key.evaluatedAtMs != nowMs }?.let { (_, snapshot) ->
             stableEligible.firstOrNull { candidate ->
                 candidate.trackId == snapshot.owner.trackId && candidate.level == snapshot.level &&
-                    isStable(candidate) && isRiskWorsening(candidate, snapshot.riskEvidence)
+                    isStable(candidate) && isRiskWorsening(candidate, snapshot.riskEvidence, nowMs)
             }
         }
         if (pending != null && replacementCandidate == null) return null
@@ -310,7 +327,7 @@ class WalkSafeFeedbackPolicy(
             val lastTrackAt = lastTrackEmitAt[candidate.trackId]
             val trackRateLimited = lastTrackAt != null && nowMs - lastTrackAt < config.perTrackIntervalMs
             val sameLevelWorsening = candidate === replacementCandidate ||
-                (trackRateLimited && isSameLevelRiskWorsening(candidate))
+                (trackRateLimited && isSameLevelRiskWorsening(candidate, nowMs))
             if (lastGlobalAt != null && nowMs - lastGlobalAt < config.globalIntervalMs &&
                 (sameLevelWorsening || !isUrgentEscalation(candidate.level, lastGlobalDeliveredLevel))
             ) return@firstOrNull false
@@ -396,28 +413,37 @@ class WalkSafeFeedbackPolicy(
             candidate.validUntilMs == Long.MAX_VALUE
         ) return null
         val distance = candidate.riskDistanceM?.takeIf { it.isFinite() && it > 0f } ?: return null
-        return RiskEvidence(candidate.source, candidate.timestampMs, observationDeadlineMs(candidate),
+        return RiskEvidence(candidate.source, candidate.timestampMs,
+            requireNotNull(candidate.observedAtElapsedRealtimeMs), observationDeadlineMs(candidate),
             candidate.approachTimeMs?.takeIf { it >= 0L }, distance)
     }
 
-    private fun isSameLevelRiskWorsening(candidate: FeedbackCandidate): Boolean {
+    private fun isSameLevelRiskWorsening(candidate: FeedbackCandidate, nowMs: Long): Boolean {
         if ((candidate.level != MessageLevel.WARNING && candidate.level != MessageLevel.STOP) ||
             completedTrackHistory[candidate.trackId]?.level != candidate.level || !isStable(candidate)
         ) return false
-        return isRiskWorsening(candidate, completedTrackHistory[candidate.trackId]?.riskEvidence)
+        return isRiskWorsening(candidate, completedTrackHistory[candidate.trackId]?.riskEvidence, nowMs)
     }
 
-    private fun isRiskWorsening(candidate: FeedbackCandidate, previous: RiskEvidence?): Boolean {
+    private fun isRiskWorsening(candidate: FeedbackCandidate, previous: RiskEvidence?, nowMs: Long): Boolean {
         if ((candidate.level != MessageLevel.WARNING && candidate.level != MessageLevel.STOP) ||
             previous == null
         ) return false
         val current = riskEvidence(candidate) ?: return false
-        // The previous lease was checked when that alert started. Only the current observation
-        // must still be live; camera timestamps are compared only within the same source.
-        if (current.source != previous.source || current.timestampMs <= previous.timestampMs ||
-            current.validUntilMs <= previous.validUntilMs
-        ) return false
+        val sameSource = current.source == previous.source
+        if (current.validUntilMs <= previous.validUntilMs ||
+            (sameSource && current.timestampMs <= previous.timestampMs)) return false
+
+        // A fresh Raw emergency can establish a new urgency band on its own. Across sources
+        // compare only mapped capture times and the urgency already announced.
         val previousApproachTime = previous.approachTimeMs
+        if ((!sameSource || previousApproachTime == null) &&
+            current.observedAtElapsedRealtimeMs > previous.observedAtElapsedRealtimeMs &&
+            (previousApproachTime == null || previousApproachTime > EMERGENCY_STOP_TTC_MS) &&
+            isEmergencyStop(candidate, nowMs)
+        ) return true
+        if (!sameSource) return false
+
         val currentApproachTime = current.approachTimeMs
         // A band crossing alone admits boundary jitter. Require at least a halving as well;
         // this is a replay guard, not a change to the existing warning/STOP thresholds.
@@ -505,7 +531,7 @@ class WalkSafeFeedbackPolicy(
     private fun isEmergencyStop(candidate: FeedbackCandidate, nowMs: Long): Boolean =
         hasEmergencyStopEvidence(candidate) && observationDeadlineMs(candidate) - nowMs > 400L
 
-    private fun refreshQueuedFeedback(candidates: List<FeedbackCandidate>, nowMs: Long) {
+    private fun refreshQueuedFeedback(candidates: List<FeedbackCandidate>, nowMs: Long, urgentBeforeClaim: FeedbackCandidate?) {
         val currentByTrack = candidates.associateBy(FeedbackCandidate::trackId)
         val pendingTrackId = pendingDeliverySnapshots.keys.firstOrNull()?.trackId
         queuedFeedback.removeAll { queued ->
@@ -524,6 +550,14 @@ class WalkSafeFeedbackPolicy(
         // Retain a briefly missing entry's FIFO position until its TTL, but evict it before any
         // current candidate when capacity is needed. It is never eligible for delivery while absent.
         val priority = compareBy<QueuedFeedback> { it.candidate.trackId !in currentByTrack }
+            .thenBy { urgentBeforeClaim != null && it.candidate.trackId != urgentBeforeClaim.trackId }
+            .thenBy { queued ->
+                val candidate = queued.candidate
+                val last = lastTrackEmitAt[candidate.trackId]
+                last != null && nowMs - last < config.perTrackIntervalMs &&
+                    !isUrgentEscalation(candidate.level, completedTrackHistory[candidate.trackId]?.level) &&
+                    !isSameLevelRiskWorsening(candidate, nowMs)
+            }
             .thenByDescending { it.candidate.level.ordinal }
             .thenBy { it.candidate.approachTimeMs?.takeIf { value -> value >= 0L } ?: Long.MAX_VALUE }
             .thenBy { it.candidate.riskDistanceM?.takeIf { value -> value.isFinite() && value > 0f } ?: Float.MAX_VALUE }
@@ -773,9 +807,16 @@ class WalkSafeFeedbackPolicy(
 
     private fun reconcilePendingDelivery(candidates: List<FeedbackCandidate>) {
         val pending = pendingDeliverySnapshots.entries.firstOrNull() ?: return
-        val sameTrackStillDeliverable = candidates.any { it.trackId == pending.key.trackId }
+        // An unstarted reservation belongs to its issued level. A lower current level must
+        // release it before queue selection, rather than waiting for the old capture to expire.
+        // Same-level frames retain their owner so continuous observations cannot starve START.
+        val sameTrackAndLevelStillDeliverable = candidates.any {
+            it.trackId == pending.key.trackId && it.level == pending.value.level
+        }
         val higherSeverityAvailable = candidates.any { it.level.ordinal > pending.value.level.ordinal }
-        if (!higherSeverityAvailable && (pending.value.state == DeliveryState.CLAIMED || sameTrackStillDeliverable)) return
+        if (!higherSeverityAvailable &&
+            (pending.value.state == DeliveryState.CLAIMED || sameTrackAndLevelStillDeliverable)
+        ) return
         pendingDeliverySnapshots.remove(pending.key)
         pending.value.owner.retire()
         discardRiskReplacement()
@@ -785,6 +826,40 @@ class WalkSafeFeedbackPolicy(
     private fun discardRiskReplacement() {
         pendingRiskReplacement?.snapshot?.owner?.retire()
         pendingRiskReplacement = null
+    }
+
+    /** A reserved action has not reached an actuator. A claimed one keeps its native ownership. */
+    private fun reconsiderUnclaimedStop(candidates: List<FeedbackCandidate>, nowMs: Long): FeedbackCandidate? {
+        val pending = pendingDeliverySnapshots.entries.singleOrNull() ?: return null
+        val reserved = pending.value
+        if (reserved.state != DeliveryState.RESERVED || reserved.level != MessageLevel.STOP) return null
+        val old = candidates.firstOrNull { it.trackId == pending.key.trackId } ?: return null
+        val prior = reserved.riskEvidence ?: return null
+        val current = riskEvidence(old) ?: return null
+        val currentRegion = old.capturedRiskRegion ?: return null
+        val approach = current.approachTimeMs ?: return null
+        if (prior.source != DepthSource.ARCORE_RAW_DEPTH || current.source != prior.source ||
+            current.timestampMs <= prior.timestampMs || current.observedAtElapsedRealtimeMs <= prior.observedAtElapsedRealtimeMs ||
+            currentRegion.frameId / 1_000_000L != current.timestampMs || approach <= EMERGENCY_STOP_TTC_MS
+        ) return null
+        // Reorder already justified STOPs only on a newer capture of both, with disjoint boxes,
+        // equal distance bases and a material improvement in *both* measured urgency signals.
+        // Approach time ranks the queue; it supplies no physical collision or passage evidence.
+        val next = candidates.filter { peer ->
+            val region = peer.capturedRiskRegion ?: return@filter false
+            val peerTime = peer.approachTimeMs ?: return@filter false
+            val peerDistance = peer.riskDistanceM ?: return@filter false
+            val last = lastTrackEmitAt[peer.trackId]
+            peer.trackId != old.trackId && peer.timestampMs == current.timestampMs &&
+                peer.observedAtElapsedRealtimeMs == current.observedAtElapsedRealtimeMs &&
+                (last == null || nowMs - last >= config.perTrackIntervalMs) &&
+                currentRegion.isDisjointFrom(region) && isStable(peer) && isEmergencyStop(peer, nowMs) &&
+                peerTime <= approach / 2L && current.distanceM - peerDistance >= riskThresholds.hysteresis.distanceMarginM
+        }.minWithOrNull(compareBy<FeedbackCandidate> { it.approachTimeMs }.thenBy { it.riskDistanceM }) ?: return null
+        pendingDeliverySnapshots.remove(pending.key)
+        reserved.owner.retire()
+        rollbackCooldowns(pending.key, reserved)
+        return next
     }
 
     private fun matchesIssuedDelivery(action: FeedbackAction, evaluatedAtMs: Long): Boolean {
@@ -1017,5 +1092,8 @@ fun TrackedObjectDepth.toFeedbackCandidate(stale: Boolean = false): FeedbackCand
         observedAtElapsedRealtimeMs = sourceObservedAtElapsedRealtimeMs,
         observationMaxAgeMs = sourceMaxAgeMs,
         collisionAssessment = collisionAssessment,
+        capturedRiskRegion = riskDistanceKind?.takeIf { source == DepthSource.ARCORE_RAW_DEPTH && userFacing.messageLevel == MessageLevel.STOP }
+            ?.let { FeedbackRiskRegion(frameId, bboxNorm, it) },
     )
 }
+

@@ -38,6 +38,42 @@ class AdaptiveVisualTrackingBudgetTest {
     }
 
     @Test
+    fun boundaryJitterRecoversOnlyWithSixConsecutiveSamplesOnBothSides() {
+        val nominal = 50_000_000L
+        fun budgets(vararg offsets: Long): List<Long> {
+            val policy = AdaptiveVisualTrackingBudget()
+            val frames = Frames()
+            policy.budgetForFrame(frames.current)
+            return offsets.map { policy.budgetForFrame(frames.next(nominal + it)) }
+        }
+
+        // The AV2 camera's first six true differences on the recovered truck capture.
+        val recovered = budgets(3, 2, 3, -5, -2, 6)
+        assertEquals(List(5) { 5_000_000L } + 10_000_000L, recovered)
+        assertEquals(10_000_000L, budgets(-1_000, 1_000, -1_000, 1_000, -1_000, 1_000).last())
+        assertEquals(5_000_000L, budgets(-1_001, 1, -1, 1, -1, 1).last())
+        assertEquals(5_000_000L, budgets(-1, 1_001, -1, 1, -1, 1).last())
+        assertEquals(5_000_000L, budgets(0, 1, 0, 1, 0, 1).last())
+        assertEquals(5_000_000L, budgets(-1, 1, 17_000_000, -1, 1, 1).last())
+        // The oldest sample has left the six-interval run after one gap and six fresh observations.
+        val recovery = budgets(-1, 1, -1, 1, -1, 1, 50_000_000, 1, -1, 1, 1, 1, -1)
+        assertEquals(5_000_000L, recovery[6])
+        assertEquals(10_000_000L, recovery.last())
+    }
+
+    @Test
+    fun supportedBoundarySamplesKeepOlderFastIntervalsInTheLowerQuartile() {
+        val policy = AdaptiveVisualTrackingBudget()
+        val frames = Frames()
+        policy.budgetForFrame(frames.current)
+        repeat(2) { policy.budgetForFrame(frames.next(25_000_000L)) }
+        policy.budgetForFrame(frames.next(49_999_999L))
+        repeat(4) { assertEquals(5_000_000L, policy.budgetForFrame(frames.next(50_000_001L))) }
+        // Eight eligible intervals. The second smallest is the older 25ms observation.
+        assertEquals(7_500_000L, policy.budgetForFrame(frames.next(50_000_001L)))
+    }
+
+    @Test
     fun jitterUsesTheLowerQuartileInsteadOfMeanOrMedian() {
         val policy = AdaptiveVisualTrackingBudget()
         val frames = Frames()

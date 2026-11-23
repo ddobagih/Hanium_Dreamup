@@ -64,26 +64,28 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         if (!runtime.visualOutputAllowsWork(lease, native.timestamp, tracking)) {
             recording.acquisitionFailures(source.resources.provider, source.capturedElapsedMs)
             val observed = synthesis.detectionSnapshot
+            val frameId = native.timestamp
+            val sourceAt = observed.capturedAtElapsedRealtimeMs
+            val recent = observed.completedAtMs != null && sourceAt != null &&
+                source.capturedElapsedMs - sourceAt in 0L..MAX_OVERLAY_AGE_MS
+            // A fresh result can still name the last sighting. Its box belongs to the
+            // captured image and cannot be projected onto a later image without tracking.
+            val sameImage = recent && observed.captureFrameId == frameId &&
+                (observed.frameEvidence?.frameId ?: frameId) == frameId
+            val imageWidth = observed.imageWidth.takeIf { sameImage }
+            val imageHeight = observed.imageHeight.takeIf { sameImage }
             presentation().showRecognition(FramePresentationScope(source.frameGeneration, epoch, lease,
-                source.resources.generation, source.capturedElapsedMs, native.timestamp, tracking)) {
-                val at = observed.capturedAtElapsedRealtimeMs
-                val fresh = at != null && source.capturedElapsedMs - at in 0L..MAX_OVERLAY_AGE_MS
-                geometry.recognitionFrame(native, if (fresh) observed.detections else emptyList(), emptyList(),
-                    observed.imageWidth, observed.imageHeight, at ?: source.capturedElapsedMs,
-                    source.capturedElapsedMs, observed.completedAtMs != null,
-                    "추적/깊이 확인 대기 · 거리 미확인")
+                source.resources.generation, source.capturedElapsedMs, frameId, tracking)) {
+                geometry.recognitionFrame(native, if (recent) observed.detections else emptyList(), emptyList(),
+                    imageWidth, imageHeight, sourceAt ?: source.capturedElapsedMs, source.capturedElapsedMs, recent,
+                    if (recent && !sameImage) "최근 인식 · 현재 위치와 거리 미확인" else "추적/깊이 확인 대기 · 거리 미확인")
             }
             presentation().showUnavailable(source.capturedElapsedMs, source.frameGeneration, epoch, lease) {
-                val observed = synthesis.detectionSnapshot
-                val sourceAt = observed.capturedAtElapsedRealtimeMs
-                val fresh = sourceAt != null && source.capturedElapsedMs - sourceAt in 0L..MAX_OVERLAY_AGE_MS
-                val boxes = geometry.buildDebugOverlayBoxes(native,
-                    if (fresh) observed.detections else emptyList(), null, gray?.sourceWidth, gray?.sourceHeight)
+                val boxes = geometry.buildDebugOverlayBoxes(native, observed.detections, null, imageWidth, imageHeight)
                 val message = "ARCore ${native.camera.trackingState}\n${noDetectionStatus(source.snapshot)}\n" +
                     observed.debugStatusText(source.wallClockMs, source.timestampMs, MAX_OVERLAY_AGE_MS, MAX_OVERLAY_DELTA_MS) +
                     "\ndepthAcquisitionFailures=${source.resources.provider.runtimeAcquisitionDiagnostics()}"
-                val displayFrameId = observed.frameEvidence?.frameId ?: native.timestamp
-                FrameUnavailableProjection(boxes, displayFrameId, sourceAt, fresh, message)
+                FrameUnavailableProjection(boxes, frameId, sourceAt, sameImage, message)
             }
             return null
         }
@@ -132,9 +134,12 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         } else null
         val observation = if (tracking != null && evidence != null)
             CurrentTrackedFrameEvidence.fromTrackingResult(detection, tracking, evidence, clock.elapsedRealtimeMs()) else null
-        val overlays = observation?.observation?.trackedObservations.orEmpty().mapNotNull { it.geometry }
+        val displayOnly = observation?.observation?.displayOnlyDetections.orEmpty()
+        val visible = observation?.observation?.overlayDetections.orEmpty()
+        val overlays = if (displayOnly.isEmpty()) visible else observation?.observation?.trackedObservations.orEmpty().mapNotNull { it.geometry }
+        val overlayCount = visible.size
         var diagnostics = q.selection.debugState.copy(selection = "current_visual_observation",
-            detectionCount = overlays.size, holdApplied = false)
+            detectionCount = overlayCount, holdApplied = false)
         synthesis.recordTrackingStatus(tracking, overlays.size)
         if (!runtime.visualOutputAllowsWork(lease, native.timestamp, q.tracking)) return null
         val tactileAt = clock.elapsedRealtimeMs()
@@ -183,14 +188,15 @@ internal class FramePipelineController<L : Any, Q, S, R>(
             source.originalFrameTimestampNs, currentFrameTracking)
         diagnostics = presentation().showOverlay(FrameOverlayPresentationInput(uiScope, observation != null, q.gray?.key?.frameId,
             detection.capturedAtElapsedRealtimeMs, q.gray?.key?.capturedAtElapsedRealtimeMs, best, diagnostics,
-            overlays.size), { native.timestamp }) { overlayOutput ->
+            overlayCount), { native.timestamp }) { overlayOutput ->
             geometry.buildDebugOverlayBoxes(native, overlays, overlayOutput, q.gray?.sourceWidth, q.gray?.sourceHeight,
-                q.gray?.key?.capturedAtElapsedRealtimeMs)
+                q.gray?.key?.capturedAtElapsedRealtimeMs, displayOnly)
         } ?: return null
-        presentation().showRecognition(uiScope) {
+        presentation().showRecognition(uiScope, hasBoundaryBoxes = displayOnly.isNotEmpty()) { includeBoundaryBoxes ->
             geometry.recognitionFrame(native, overlays, outputs, q.gray?.sourceWidth, q.gray?.sourceHeight,
                 detection.capturedAtElapsedRealtimeMs ?: source.capturedElapsedMs, source.capturedElapsedMs,
-                detection.completedAtMs != null, "기존 인식 결과 · 숫자는 위험 판단에 사용된 거리")
+                detection.completedAtMs != null, "기존 인식 결과 · 숫자는 위험 판단에 사용된 거리",
+                if (includeBoundaryBoxes) displayOnly else emptyList())
         }
         // Native input is synchronous only; delayed presentation receives this SDK-free packet.
         val frozenUiScope = uiScope.copy(originalFrameTimestampNs = source.originalFrameTimestampNs)

@@ -66,7 +66,8 @@ class CameraXFallbackCompositionStaticTest {
         assertTrue(cameraSource.contains("val preview = Preview.Builder()"))
         assertTrue(cameraSource.contains("provider.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)"))
         assertTrue(fallbackBinding.contains("preview.setSurfaceProvider(surfaceProvider())"))
-        assertTrue(fallbackBinding.contains("analysis.setAnalyzer(detectorExecutor)"))
+        assertTrue(fallbackBinding.contains("analysis.setAnalyzer(analyzerExecutor)"))
+        assertTrue(fallbackBinding.contains("detectorExecutor.execute"))
     }
 
     @Test
@@ -170,7 +171,7 @@ class CameraXFallbackCompositionStaticTest {
         assertTrue(worker.indexOf("val gate = authority.advisoryGate(elapsedRealtimeMs())") < worker.indexOf("val tier = authority.tactileTier(gate)"))
         assertTrue(workerBinding.contains("currentCameraFallbackAdvisoryGate(nowElapsedRealtimeMs)"))
         assertTrue(workerBinding.contains("resolveAndroidLocalTactileTier(gate)"))
-        assertTrue(worker.contains("recording.sample(observed.result, tier, gate, now)"))
+        assertTrue(worker.contains("recording.sample(observed.result, tier, gate, sourceAt)"))
         assertTrue(workerBinding.contains("recordCameraFallbackInferenceSample(result, tier, gate, observedAtElapsedRealtimeMs)"))
         listOf("elapsedRealtimeMs = nowMs", "inferenceMs = result.timing.totalMs ?: return",
             "detectionCount = result.detections.size", "capabilityTier = tier.name",
@@ -268,14 +269,15 @@ class CameraXFallbackCompositionStaticTest {
         assertTrue(fallbackStop.contains("detectorExecutor.execute"))
         assertTrue(fallbackStop.contains("ANALYZER_RELEASE_BARRIER_TIMEOUT_MS"))
         assertTrue(fallbackStop.contains("owned.awaitClosed { closed ->"))
-        assertTrue(fallbackStop.contains("finishRelease(attempt, closed && !attempt.barrierTimedOut && !attempt.preparationFailed)"))
+        assertTrue(fallbackStop.contains("finishRelease(attempt, closed && !attempt.preparationFailed)"))
         assertTrue(fallbackStop.contains("OwnedCameraReleaseAttempt(owned, stoppedEpoch, onReleased, onReleaseFailed)"))
         val finishRelease = MainActivityRefactorSource.member(cameraSource, "finishRelease")
         assertTrue(finishRelease.contains("releaseAttempt !== attempt || !attempt.terminal.compareAndSet(false, true)"))
-        assertTrue(finishRelease.indexOf("if (released) releaseAttempt = null else releaseBlocked = true") in
-            0 until finishRelease.indexOf("if (released) completed?.invoke()"))
+        assertTrue(finishRelease.contains("completedInTime = released && !attempt.barrierTimedOut"))
+        assertTrue(finishRelease.indexOf("if (completedInTime) releaseAttempt = null") in
+            0 until finishRelease.indexOf("if (completedInTime) completed?.invoke()"))
         assertTrue(cameraSource.contains("provider.unbind(analysis)"))
-        assertTrue(cameraSource.contains("provider.unbind(it)"))
+        assertTrue(cameraSource.contains("provider.unbind(analysis, preview)"))
         assertFalse(cameraSource.contains("unbindAll()"))
 
         val continuation = arCoreStart

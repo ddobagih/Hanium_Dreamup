@@ -10,6 +10,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WalkSafeFeedbackPolicyTest {
+    @Test fun coolingNearerTracksCannotExcludeTheFourthUnheardTrackFromTheBoundedQueue() {
+        val policy = WalkSafeFeedbackPolicy(FeedbackPolicyConfig(globalIntervalMs = 0L, perTrackIntervalMs = 5_000L))
+        val delivered = (0..3).map { step ->
+            val now = 1_000L + step * 100L
+            val candidates = (0..3).map { i -> candidate(trackId = "object-$i", observedAtMs = now)
+                .copy(riskDistanceM = .5f + i * .2f) }
+            val action = requireNotNull(policy.evaluateCandidates(candidates, true, now))
+            assertTrue(policy.confirmFeedbackDelivery(action.trackId, now, now))
+            action.trackId
+        }
+        assertEquals(listOf("object-0", "object-1", "object-2", "object-3"), delivered)
+    }
     @Test
     fun blocksAlertsBeforeDeviceGatePass() {
         val policy = WalkSafeFeedbackPolicy()
@@ -813,3 +825,4 @@ class WalkSafeFeedbackPolicyTest {
         )
     }
 }
+

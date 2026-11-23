@@ -32,8 +32,9 @@ class MainActivityVoiceFirstEntryStaticTest {
         assertTrue(grid.contains("ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f"))
         val availability = blockAt(homePanelSource, "private fun renderCardAvailability(")
         assertTrue(ReportStaticSourceInspector.appearsInOrder(availability,
-            "val cardEnabled = !runtimeActive || available", "card.isEnabled = cardEnabled",
-            "card.contentDescription = if (cardEnabled)"))
+            "val cardEnabled = !preparing && (!runtimeActive || available)", "card.isEnabled = cardEnabled",
+            "card.contentDescription = if (preparing)", "else if (cardEnabled)"))
+        assertTrue(availability.contains("홈으로 돌아오는 중입니다. 잠시 기다려 주세요."))
         assertTrue(availability.contains("\"\$title. \$subtitle\""))
         assertTrue(availability.contains("\"\$title. \$subtitle. 잠김. \$lockTitle. \$lockDetail\""))
         val availabilityInputs = blockAt(homePanelSource, "fun renderAvailability(")
@@ -72,6 +73,7 @@ class MainActivityVoiceFirstEntryStaticTest {
         assertTrue(refresh.contains("runtimeActive = isWalkSessionRuntimeActive()"))
         assertTrue(refresh.contains("voiceAvailable = nativeFeatureAvailable(NativeUiPage.VOICE_COMMAND)"))
         assertTrue(refresh.contains("searchAvailable = nativeFeatureAvailable(NativeUiPage.DESTINATION_SEARCH)"))
+        assertTrue(refresh.contains("cameraHandoffPending = cameraRuntimeHandoffPendingForHome()"))
         assertTrue(creation.contains("homeCardRefreshers.forEach { it() }"))
         assertTrue(method("refreshHomeCards").contains("homeCardRefreshers.forEach { it() }"))
         assertTrue(MainActivityRefactorSource.property(source, "nativeHomeUiPresenter").contains("NativeHomeUiPresenter()"))

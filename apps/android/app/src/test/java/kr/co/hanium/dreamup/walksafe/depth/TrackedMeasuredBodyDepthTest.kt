@@ -156,8 +156,18 @@ class TrackedMeasuredBodyDepthTest {
         }
     }
 
-    @Test fun holeOutsideAndRoundVersusFloorCellMismatchAreNotFilledOrRepaired() {
-        assertNull(Fixture(point=Point2(.22f,.5f)).run().single().clearance) // round=9, floor=8
+    @Test fun calibratedCellCanJoinTrackedBodyClearanceAcrossBothFormerRoundingBoundaries() {
+        val point = Point2(.22f, .78f)
+        for (full in listOf(false, true)) {
+            val clearance = requireNotNull(Fixture(full = full, point = point).run().single().clearance)
+            assertEquals(8, clearance.depthX)
+            assertEquals(31, clearance.depthY)
+            assertEquals(2.12f, (-clearance.cameraPoint.z).toFloat(), 0f)
+            assertNull(Fixture(full = full, point = point, pointDepthMm = 0).run().single().clearance)
+        }
+    }
+
+    @Test fun holeOutsideAndUnsupportedDepthAreNotFilledOrRepaired() {
         assertNull(Fixture(point=Point2(.95f,.5f)).run().single().clearance) // outside own polygon
         assertNull(Fixture(pointDepthMm=0).run().single().clearance)
         assertNull(Fixture(pointDepthMm=2600).run().single().clearance) // own point outside foreground population
@@ -250,7 +260,7 @@ class TrackedMeasuredBodyDepthTest {
             SemanticImage8Snapshot.copyOf(SemanticImage(6_000_000_000,first)),
             SemanticImage8Snapshot.copyOf(SemanticImage(6_100_000_000,110)))
         fun snapshot(t: VisualFrameKey,full: Boolean,point: Point2,pointDepth: Int,includeSemantic: Boolean,allDepthMm: Int?): DepthFrameSnapshot {
-            val x=kotlin.math.round(point.x*39).toInt(); val y=kotlin.math.round(point.y*39).toInt()
+            val x=(point.x*40).toInt(); val y=(point.y*40).toInt()
             val depth=DepthImage16(40,40,IntArray(1600){allDepthMm ?: if(it==y*40+x) pointDepth else 2100})
             return DepthFrameSnapshot(t.frameId,if(full) null else depth,
                 if(full) null else ConfidenceImage8(40,40,ByteArray(1600){245.toByte()}),if(full) depth else null,

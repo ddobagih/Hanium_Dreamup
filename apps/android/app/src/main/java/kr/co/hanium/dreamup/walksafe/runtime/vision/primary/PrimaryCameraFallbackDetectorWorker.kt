@@ -63,32 +63,36 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
         fallbackGeneration: Int) {
         var pacingTicket: InferencePacingTicket? = null
         var invocation: PrimaryDetectorInvocation? = null
+        var freshOutput = false
         val timestampNs = frameCapture.imageTimestampNs
         val quarterTurns = frameCapture.imageQuarterTurns
         try {
             if (!authority.obstacleFeatureEnabled()) return
             val now = elapsedRealtimeMs()
             if (!authority.captureIsCurrent(expectedEpoch, fallbackGeneration)) return
-            observation.load(frameCapture.imageTimestampNs, now)
+            val sourceAt = frameCapture.analyzerQueuedAtElapsedMs ?: now
+            if (sourceAt !in 0L..now) return
+            observation.load(frameCapture.imageTimestampNs, sourceAt)
             val ticket = detectorOwner.tryStartWork(now) ?: return
             pacingTicket = ticket
             val deliveryOwner = authority.captureDeliveryOwner()
             val detectorGeneration = detectorOwner.projection().frameGeneration
             if (!frameCapture.hasImage()) return
             val quality = frameCapture.inspectLuma { bytes, rowStride, pixelStride ->
-                observation.luma(expectedEpoch, now, frameCapture.width, frameCapture.height,
+                observation.luma(expectedEpoch, sourceAt, frameCapture.width, frameCapture.height,
                     bytes, rowStride, pixelStride)
             } ?: return
             if (!authority.cameraOutputsAllowed()) return
             val prepared = invocationWorker.prepare(PrimaryInvocationRequest(expectedEpoch, detectorGeneration,
-                ticket, now, now, now, timestampNs / NANOS_PER_MILLISECOND, quarterTurns, quality,
+                ticket, sourceAt, now, now, timestampNs / NANOS_PER_MILLISECOND, quarterTurns, quality,
                 observation.approvedProfile()))
             invocation = prepared
             invocationWorker.invoke(prepared, { frameCapture.copyOwnedInputAndClose()?.cameraFrame }, null,
                 onNativeOutput = { output ->
-                    supervisor.onDetectorOutput(DetectorWorkClaim(detectorGeneration, expectedEpoch, ticket),
-                        output.result, now, output.completedAtElapsedRealtimeMs)
-                        .action == DetectorRuntimeFailureAction.SAFE_STOP
+                    val decision = supervisor.onDetectorOutput(DetectorWorkClaim(detectorGeneration, expectedEpoch, ticket),
+                        output.result, sourceAt, output.completedAtElapsedRealtimeMs)
+                    freshOutput = decision.freshOutputAccepted
+                    decision.action == DetectorRuntimeFailureAction.SAFE_STOP
                 }, onRuntimeFailure = { timing.failure(it, detectorGeneration, expectedEpoch) })
             val observed = prepared.observe()
             if (observed.admission?.detectorInvocationAllowed != true) return
@@ -100,9 +104,10 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
             prepared.preferReportedInferenceDuration()
             if (observed.detectorSucceeded) {
                 val at = elapsedRealtimeMs()
-                if (!timing.observe(expectedEpoch, now, at,
+                if (!timing.observe(expectedEpoch, sourceAt, at,
                         observed.result.timing.totalMs ?: (at - observed.detectorStartedAtElapsedRealtimeMs))) return
             }
+            if (!freshOutput) return
             if (!authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)) return
             if (observed.detectorSucceeded) {
                 recording.analyzed(expectedEpoch, fallbackGeneration, deliveryOwner)
@@ -111,8 +116,8 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
             }
             val gate = authority.advisoryGate(elapsedRealtimeMs())
             val tier = authority.tactileTier(gate)
-            if (observed.detectorSucceeded) recording.sample(observed.result, tier, gate, now)
-            val action = advisoryPolicy.evaluate(observed.result.detections, gate, timestampNs, now)
+            if (observed.detectorSucceeded) recording.sample(observed.result, tier, gate, sourceAt)
+            val action = advisoryPolicy.evaluate(observed.result.detections, gate, timestampNs, sourceAt)
             if (!authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)) {
                 advisoryPolicy.reset()
                 return
@@ -125,7 +130,7 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
                 pacingTicket?.let { ticket ->
                     val observed = invocation?.observe()
                     completion.finish(ticket, observed?.detectorInvoked == true,
-                        observed?.inferenceDurationMs, observed?.detectorSucceeded == true)
+                        observed?.inferenceDurationMs, freshOutput)
                 }
             }
         }

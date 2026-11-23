@@ -60,7 +60,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
 
     private data class Sighting(
         var consecutiveFrames: Int,
-        val firstSeenAtMs: Long,
+        var firstSeenAtMs: Long,
         var lastSeenAtMs: Long,
         var lastFrameId: Long,
         var observation: Observation,
@@ -89,6 +89,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
     private var nextQueueSequence = 0L
     private var lastGlobalDeliveryAtMs: Long? = null
     private var lastAcceptedFrameId: Long? = null
+    private var nextObservationId = 0L
 
     init {
         require(config.minStableFrames > 0) { "minStableFrames must be positive" }
@@ -108,27 +109,57 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         frameId: Long,
         nowMs: Long,
     ): NonMetricObstacleAdvisoryAction? {
-        if (!gate.allowed) {
-            reset()
-            return null
+        val retentionMs = maxOf(config.perKeyIntervalMs, config.globalIntervalMs, config.maxContinuityGapMs)
+        lastDeliveredByKey.entries.removeAll { nowMs >= it.value && nowMs - it.value > retentionMs }
+        fun identityReusable(sighting: Sighting): Boolean {
+            if (nowMs < sighting.lastSeenAtMs) return false
+            if (nowMs - sighting.lastSeenAtMs <= config.maxContinuityGapMs) return true
+            val key = sighting.observation.key
+            return pendingDelivery?.action?.key == key ||
+                lastDeliveredByKey[key]?.let { nowMs - it in 0L..retentionMs } == true
         }
         pendingDelivery?.let { pending ->
             if (pending.state == DeliveryState.RESERVED && nowMs > pending.action.validUntilMs) {
                 pendingDelivery = null
             }
         }
+        if (!gate.allowed) {
+            // Retire START permission immediately, but a brief IMU/detector gap must not
+            // erase delivered-speech cooldowns or turn the same object into a new identity.
+            queuedAdvisories.clear()
+            pendingDelivery = null
+            sightings.entries.removeAll { !identityReusable(it.value) }
+            sightings.values.forEach { it.consecutiveFrames = 0; it.firstSeenAtMs = nowMs }
+            // Gate revocation is current authority, even when the image is repeated or old.
+            // Retiring output must not move the accepted-image watermark backwards.
+            lastAcceptedFrameId = maxOf(lastAcceptedFrameId ?: frameId, frameId)
+            return null
+        }
         if (lastAcceptedFrameId?.let { frameId <= it } == true) return null
         lastAcceptedFrameId = frameId
-        val observations = detections.mapNotNull(::toObservation)
-            .groupBy(Observation::key)
-            .mapNotNull { (_, candidates) -> candidates.maxByOrNull { it.candidate.visualPriority() } }
+        sightings.entries.removeAll { !identityReusable(it.value) }
+        val rawObservations = detections.mapNotNull(::toObservation)
+        val matches = rawObservations.map { current -> sightings.values.filter { old ->
+            identityReusable(old) &&
+                old.observation.categoryLabelKo == current.categoryLabelKo &&
+                old.observation.candidate.iouWith(current.candidate) >= config.minContinuityIou
+        } }
+        val observations = rawObservations.mapIndexed { index, current ->
+            val old = matches[index].singleOrNull()?.takeIf { candidate -> matches.count { candidate in it } == 1 }
+            current.copy(key = old?.observation?.key ?: "${current.key}#${++nextObservationId}")
+        }
         val observedKeys = observations.mapTo(hashSetOf(), Observation::key)
-        sightings.keys.retainAll(observedKeys)
+        // Keep only current confirmations and identities needed by an issued delivery or
+        // its completed cooldown. An absent observation never remains an eligible source.
+        sightings.entries.removeAll { (key, _) ->
+            key !in observedKeys && key != pendingDelivery?.action?.key && key !in lastDeliveredByKey
+        }
+        sightings.values.filter { it.observation.key !in observedKeys }.forEach { it.consecutiveFrames = 0 }
         observations.forEach { observation ->
             val existing = sightings[observation.key]
             if (existing != null && frameId <= existing.lastFrameId) return@forEach
             if (
-                existing == null ||
+                existing == null || existing.consecutiveFrames == 0 ||
                 nowMs - existing.lastSeenAtMs !in 0L..config.maxContinuityGapMs ||
                 existing.observation.candidate.iouWith(observation.candidate) < config.minContinuityIou
             ) {
@@ -143,6 +174,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
 
         val stable = sightings.values
             .asSequence()
+            .filter { it.observation.key in observedKeys }
             .filter { it.consecutiveFrames >= config.minStableFrames }
             .filter { nowMs - it.firstSeenAtMs >= config.minStableMs }
             .filter { nowMs - it.lastSeenAtMs in 0L..config.maxContinuityGapMs }
@@ -245,6 +277,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         nextQueueSequence = 0L
         lastGlobalDeliveryAtMs = null
         lastAcceptedFrameId = null
+        nextObservationId = 0L
     }
 
     private fun toObservation(candidate: DetectionCandidate): Observation? {
@@ -319,3 +352,4 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         )
     }
 }
+

@@ -79,7 +79,8 @@ class UnknownSpatialFixedDataEvaluationTest {
             val distanceBriefing = action?.let { a -> admitted?.outputs?.single()?.distanceBriefingFor(a, now + 10L) }
             if (action != null) {
                 assertTrue(action.message.startsWith("멈추세요."))
-                assertTrue("${item.getString("id")} measured briefing", distanceBriefing?.contains("카메라에서") == true)
+                val cameraSurfaceBriefing = Regex("""카메라 기준 약 \d+점\d미터, 감지된 표면까지입니다\.""")
+                assertTrue("${item.getString("id")} measured briefing", distanceBriefing?.matches(cameraSurfaceBriefing) == true)
             }
             rows.put(JSONObject().put("id", item.getString("id")).put("label", item.getString("label"))
                 .put("rawCandidateCount", 1).put("worldSampleCount", samples.size).put("maskArea", mask.area)

@@ -875,7 +875,7 @@ internal object MainActivityControllerTestFixture {
         controller(main, "speechOutputStorageCoordinator")
         MethodHandles.privateLookupIn(PostLoginDeviceCheckController::class.java, MethodHandles.lookup())
             .findVirtual(PostLoginDeviceCheckController::class.java, "publish",
-                MethodType.methodType(Void.TYPE, PostLoginDeviceCheckSnapshot::class.java))
+                MethodType.methodType(Boolean::class.javaPrimitiveType!!, PostLoginDeviceCheckSnapshot::class.java))
             .bindTo(device(main)).invokeWithArguments(snapshot)
     }
 
@@ -905,8 +905,18 @@ internal object MainActivityControllerTestFixture {
             "getMetricPreflightStarted", "getCapabilityProbeStarted", "getStoredBindingValidationPending" -> false
             else -> error("Unexpected native probe in a passive JVM fixture: $name")
         } }
-        val controller = PostLoginDeviceCheckController(facts,
-            port(PostLoginDeviceCheckSavedResults::class.java) { error("Unexpected saved-result access: $it") },
+        // The supplied passed snapshot is the controlled device observation in these JVM tests.
+        // A Java Proxy intercepts even interface defaults, so it incorrectly rejected the new
+        // runtimeReady/acceptsPublishedSnapshot defaults before any guidance could be exercised.
+        val saved = object : PostLoginDeviceCheckSavedResults {
+            override fun candidatePresent(): Boolean = error("Unexpected saved-result candidate access")
+            override fun restore(binding: PostLoginDeviceCheckResultBinding): PersistedPostLoginDeviceCheckResult? =
+                error("Native saved-result restore was not supplied by this fixture")
+            override fun save(snapshot: PostLoginDeviceCheckSnapshot, binding: PostLoginDeviceCheckResultBinding,
+                cameraDependentChecksDeferred: Boolean, metricDepthState: PostLoginMetricDepthState): Boolean =
+                error("Native saved-result save was not supplied by this fixture")
+        }
+        val controller = PostLoginDeviceCheckController(facts, saved,
             probes, port(PostLoginDeviceCheckPermissionPort::class.java) { error("Unexpected permission effect: $it") },
             effects, object : PostLoginDeviceCheckScheduler {
                 override fun schedule(delayMs: Long, action: () -> Unit): DeviceCheckScheduledTask =

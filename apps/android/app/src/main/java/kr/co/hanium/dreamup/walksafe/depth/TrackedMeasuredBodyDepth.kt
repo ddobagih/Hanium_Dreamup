@@ -5,7 +5,6 @@ import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPoint
 import kr.co.hanium.dreamup.walksafe.navigation.FrozenImageToDepthTransform
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /** Original body capture and transform. Main still admits the real runtime, frame and lease. */
 class TrackedMeasuredBodyBinding private constructor(
@@ -116,12 +115,12 @@ internal fun joinTrackedMeasuredBodyDepth(output: TrackedObjectDepth, snapshot: 
     val median = stats.medianM ?: return unknown()
     // Same foreground qualification as Estimator.materialPointInAnchor; never replace own Z by median.
     if (abs(ownZ-median) > max(.25f,(stats.madM ?: 0f)*3f)) return unknown()
-    val x = (mapped.x*(depth.width-1)).roundToInt()
-    val y = (mapped.y*(depth.height-1)).roundToInt()
+    val x = depthCellAt(mapped.x, depth.width)
+    val y = depthCellAt(mapped.y, depth.height)
     val pixelConfidence = confidence?.values?.get(y*depth.width+x)?.toInt()?.and(0xff)
     val clearance = matched.producer.pointClearance(matched.capture,currentKey,point.imagePointNorm,
         output.source,matched.error,nowElapsedNs)?.takeIf {
-        // Body uses floor(uv*size); the material sampler uses round(uv*(size-1)). No cell repair.
+        // Require both producers to have measured the same calibrated cell in the original capture.
         it.depthX == x && it.depthY == y && it.source == output.source && it.depthTimestampNs == timestamp &&
             (-it.cameraPoint.z).toFloat() == ownZ && it.depthPixelConfidence == pixelConfidence
     }

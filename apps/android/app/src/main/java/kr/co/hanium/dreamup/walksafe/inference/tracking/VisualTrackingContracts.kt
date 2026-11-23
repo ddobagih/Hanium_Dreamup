@@ -79,6 +79,17 @@ data class VisualTrackingObservation(
     val transformNorm: VisualAffineTransform? = null,
     val materialPoint: VisualMaterialPoint? = null,
 ) {
+    private var visibleBoundaryBox: DetectionCandidate? = null
+
+    /** Current RGB display only. A cropped boundary box cannot establish a metric or material-point observation. */
+    val displayGeometry: DetectionCandidate? get() = geometry ?: visibleBoundaryBox
+
+    internal fun bindVisibleBoundaryBox(box: DetectionCandidate) {
+        check(status == VisualTrackingStatus.LOST && failure == VisualTrackingFailure.OUT_OF_FRAME &&
+            geometry == null && materialPoint == null && visibleBoundaryBox == null)
+        visibleBoundaryBox = box
+    }
+
     // Body storage preserves constructor/default/copy ABI. A copy loses the source-bound witness.
     private var boundMaterialPointHandoff: VisualMaterialPointHandoff? = null
     internal val materialPointHandoff: VisualMaterialPointHandoff? get() = boundMaterialPointHandoff

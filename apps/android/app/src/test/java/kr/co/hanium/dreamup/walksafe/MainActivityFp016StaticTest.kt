@@ -24,12 +24,18 @@ class MainActivityFp016StaticTest {
 
         assertTrue(
             policy.contains(
-                "controlsScroll.visibility = if (cameraScreenVisible) View.GONE else View.VISIBLE",
+                "controlsScroll.visibility = if (cameraScreenVisible || recognitionDisplayOpen) View.GONE else View.VISIBLE",
             ),
         )
         val cameraScreen = compact(blockAt("private fun updateLiveCameraScreenVisibility()"))
-        assertTrue(cameraScreen.contains("controlsScroll.visibility = if (cameraScreenVisible) View.GONE else View.VISIBLE"))
+        assertTrue(cameraScreen.contains("controlsScroll.visibility = if (cameraScreenVisible || recognitionDisplayOpen) View.GONE else View.VISIBLE"))
         assertTrue(cameraScreen.contains("cameraScreenControls.visibility = if (cameraScreenVisible) View.VISIBLE else View.GONE"))
+        assertTrue(cameraScreen.contains("recognitionControls.visibility = if (recognitionDisplayOpen) View.VISIBLE else View.GONE"))
+        assertTrue(cameraScreen.contains("recognitionOverlay.visibility = recognitionControls.visibility"))
+        val closeRecognition = compact(blockAt("private fun closeRecognitionDisplay("))
+        assertTrue(closeRecognition.contains("recognitionControls.visibility = View.GONE"))
+        assertTrue(closeRecognition.contains("recognitionOverlay.visibility = View.GONE"))
+        assertTrue(closeRecognition.contains("controlsScroll.visibility = if (cameraScreenVisible) View.GONE else View.VISIBLE"))
         assertTrue(policy.contains("renderMainUi()"))
         assertTrue(blockAt("private fun renderMainUi()").contains("pages.updateLiveVisibility()"))
         assertTrue(MainActivityRefactorSource.composition(source, "nativeWorkflowController").contains("this@MainActivity.updateLiveCameraScreenVisibility()"))
@@ -38,6 +44,7 @@ class MainActivityFp016StaticTest {
                 "walkSafetyOverlay.visibility = View.GONE",
             ),
         )
+        assertTrue(policy.contains("walkSafetyScroll.visibility = View.GONE"))
         assertFalse(policy.contains("!BuildConfig.DEBUG"))
 
         assertTrue(source.contains("walkSafetyOverlay = runtimeComposer.createWalkSafetyOverlay("))

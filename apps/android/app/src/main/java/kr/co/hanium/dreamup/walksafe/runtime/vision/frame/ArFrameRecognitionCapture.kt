@@ -13,6 +13,7 @@ import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.UprightCameraImage
+import java.lang.ref.WeakReference
 
 internal class ArFrameRecognitionCapture(
     private val frameStateLock: Any,
@@ -22,6 +23,16 @@ internal class ArFrameRecognitionCapture(
     private val diagnostic: (String) -> Unit,
 ) {
     private var runtimeRecognitionRejectDiagnosticAtMs = 0L
+    private data class PixelSource(
+        val arGeneration: Long, val frameGeneration: Int, val epoch: WalkRuntimeEpoch,
+        val geometryVersion: Long, val frameTimestampNs: Long, val cameraTimestampNs: Long,
+    )
+    private class PreviousPixels(val source: PixelSource, frame: OwnedYuvFrame) {
+        val pixels = WeakReference(frame)
+    }
+    private var previousPixels: PreviousPixels? = null
+
+    fun clearPixelReference() = synchronized(frameStateLock) { previousPixels = null }
 
     /** The input owns copies only. Receipt failure never triggers another CPU acquisition. */
     internal fun <T> acquireFrameRecognitionCapture(
@@ -79,11 +90,19 @@ internal class ArFrameRecognitionCapture(
         val tracking = trackingAtAcquisition
         // The untracked RGB branch owns pixels, but must never read or invent a CPU clock.
         val cameraTimestampNs = if (tracking) image.timestamp.takeIf { it > 0L } else null
-        val ownedFrame = OwnedYuvFrame.copyOf(image)
+        val frameId = if (cameraTimestampNs != null) frame.timestamp else 0L
+        val source = if (cameraTimestampNs != null && frameId > 0L) {
+            PixelSource(arGeneration, frameGeneration, walkEpoch, geometryVersion, frameId, cameraTimestampNs)
+        } else null
+        val previous = synchronized(frameStateLock) { previousPixels?.takeIf { it.source == source } }
+        // ARCore may return the same capture on consecutive updates. Its already-owned color planes
+        // can be shared with readers. Gray tracking, quality, orientation and depth use this callback.
+        val reused = previous?.pixels?.get()?.takeIf { it.matchesImageLayout(image) }
+        val ownedFrame = reused ?: OwnedYuvFrame.copyOf(image)
         val plane = image.planes.firstOrNull()
-        val gray = if (cameraTimestampNs != null && plane != null && frame.timestamp > 0L) {
+        val gray = if (cameraTimestampNs != null && plane != null && frameId > 0L) {
             GrayTrackingFrame.copyFromLuma(
-                VisualFrameKey(arGeneration, frame.timestamp, cameraTimestampNs, capturedAtElapsedRealtimeMs, geometryVersion),
+                VisualFrameKey(arGeneration, frameId, cameraTimestampNs, capturedAtElapsedRealtimeMs, geometryVersion),
                 image.width, image.height, plane.buffer, plane.rowStride, plane.pixelStride,
             )
         } else null
@@ -121,7 +140,16 @@ internal class ArFrameRecognitionCapture(
                 pixelStride = plane.pixelStride,
             )?.let { UnknownLumaInput(service, it) } } catch (_: RuntimeException) { null }
         } else null
-        if (!authority.ownsFrame(frameGeneration, walkEpoch)) return null
+        synchronized(frameStateLock) {
+            if (!authority.ownsFrame(frameGeneration, walkEpoch)) return null
+            if (geometryVersion == authority.geometryVersion()) {
+                previousPixels = when {
+                    source == null -> null
+                    reused != null -> previous
+                    else -> PreviousPixels(source, ownedFrame)
+                }
+            }
+        }
         return FrameRecognitionInput(ownedFrame, cameraTimestampNs, gray, qualityObservation, quarterTurns,
             geometryVersion, unknownLuma = unknownLuma)
     }

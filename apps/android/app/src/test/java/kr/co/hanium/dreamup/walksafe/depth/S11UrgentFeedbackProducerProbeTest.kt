@@ -82,7 +82,9 @@ class S11UrgentFeedbackProducerProbeTest {
                 ConfidenceImage8(side, side, ByteArray(side * side) { 255.toByte() }), null,
                 rawDepthTimestampNs = target.cameraTimestampNs,
                 cameraImageTimestampNs = target.cameraTimestampNs,
-                rawConfidenceTimestampNs = target.cameraTimestampNs)
+                rawConfidenceTimestampNs = target.cameraTimestampNs,
+                cameraPoseEvidence = CameraPoseEvidence(42L, at, 0f, 0f, 0f, 0f, 0f, -1f,
+                CameraImageProjection(side, side, 70f, 70f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f)))
             pipeline.processTrackedObservation(snapshot, observation, mapper, target.frameId,
                 target.capturedAtElapsedRealtimeMs).single()
         }

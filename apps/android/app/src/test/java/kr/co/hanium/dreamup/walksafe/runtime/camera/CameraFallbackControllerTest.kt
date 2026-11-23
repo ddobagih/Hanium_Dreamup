@@ -173,18 +173,56 @@ class CameraFallbackControllerTest {
         assertFalse(f.controller.state.cleanupPending)
     }
 
-    @Test fun analyzerBarrierTimeoutCannotBecomeSuccessEvenIfTheCameraLaterCloses() {
+    @Test fun timedOutStopFailsOnceAndRequiresBothCameraCloseAndAnalyzerDrainBeforeReopen() {
         val f = Fixture()
         val resources = f.bind()
         val completed = mutableListOf<String>()
         f.controller.stop(f.epoch, onReleased = { completed += "released" },
             onReleaseFailed = { completed += "failed" })
         f.scheduler.fire()
-        f.detector.drain()
         assertEquals(1, resources.operations.count { it == "unbind" })
         resources.completeClose(true)
         assertEquals(listOf("failed"), completed)
         assertTrue(f.controller.state.releaseBlocked)
+        f.start()
+        assertEquals(1, f.source.requests.size)
+        f.detector.drain()
+        assertFalse(f.controller.state.releaseBlocked)
+        f.bind()
+        assertEquals(2, f.source.requests.size)
+        assertEquals(listOf("failed"), completed)
+    }
+
+    @Test fun drainingAfterTheTimeoutStillRequiresTheFirstCloseReceiptToBePositive() {
+        for (closed in listOf(false, true)) {
+            val f = Fixture()
+            val resources = f.bind()
+            val completed = mutableListOf<String>()
+            f.controller.stop(f.epoch, onReleased = { completed += "released" },
+                onReleaseFailed = { completed += "failed" })
+            f.scheduler.fire()
+            f.detector.drain()
+            f.start()
+            assertEquals(1, f.source.requests.size)
+            resources.completeClose(closed)
+            resources.completeClose(!closed)
+            assertEquals(listOf("failed"), completed)
+            f.start()
+            assertEquals(if (closed) 2 else 1, f.source.requests.size)
+        }
+    }
+
+    @Test fun otherOwnersReleaseBlockSurvivesLateProofFromTheTimedOutCamera() {
+        val f = Fixture()
+        val resources = f.bind()
+        f.controller.stop(f.epoch)
+        f.scheduler.fire()
+        resources.completeClose(true)
+        f.controller.markReleaseBlocked()
+        f.detector.drain()
+        f.start()
+        assertTrue(f.controller.state.releaseBlocked)
+        assertEquals(1, f.source.requests.size)
     }
 
     @Test fun lifecyclePreparationFailureDoesNotAcknowledgeClosedResources() {

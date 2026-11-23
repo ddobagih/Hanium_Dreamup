@@ -66,7 +66,7 @@ class MetricDistanceContinuityPolicy {
         val candidate = pending ?: return MetricDistanceContinuityDecision(false)
         // Fast frames contribute evidence without restarting the 100 ms confirmation window.
         if (current.timestampMs - candidate.timestampMs < 100L ||
-            !hasContinuousEvidence(listOf(previous, candidate, current), minimumIntervalMs = 1L) ||
+            !hasContinuousEvidence(listOf(candidate, current), minimumIntervalMs = 1L) ||
             (last != null && last != candidate &&
                 !hasContinuousEvidence(listOf(last, current), minimumIntervalMs = 1L))
         ) {
@@ -75,6 +75,11 @@ class MetricDistanceContinuityPolicy {
         if (abs(candidate.distanceM - current.distanceM) <= maxDepthJumpM) {
             // A confirmed new distance baseline must not create a TTC across the rejected jump.
             return MetricDistanceContinuityDecision(true, listOf(candidate, current), resetHistory = true)
+        }
+        // Continuing a velocity across the old baseline still needs all of its pose evidence.
+        // Reconfirming a new baseline above intentionally starts a new motion history instead.
+        if (!hasContinuousEvidence(listOf(previous, candidate, current), minimumIntervalMs = 1L)) {
+            return MetricDistanceContinuityDecision(false)
         }
         val firstSpeed = closingSpeed(previous, candidate)
         val nextSpeed = closingSpeed(candidate, current)
@@ -153,3 +158,4 @@ class MetricDistanceContinuityPolicy {
             listOf(positionX, positionY, positionZ, forwardX, forwardY, forwardZ).all { it.isFinite() } &&
             abs(forwardX * forwardX + forwardY * forwardY + forwardZ * forwardZ - 1f) <= 0.001f
 }
+

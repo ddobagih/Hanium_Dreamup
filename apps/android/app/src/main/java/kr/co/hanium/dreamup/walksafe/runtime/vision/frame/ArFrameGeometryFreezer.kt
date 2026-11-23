@@ -114,13 +114,12 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
         imageWidth: Int?,
         imageHeight: Int?,
         capturedAtElapsedRealtimeMs: Long? = null,
+        displayOnly: List<DetectionCandidate> = emptyList(),
     ): List<DebugBboxOverlayView.DebugOverlayBox> {
         if (imageWidth == null || imageHeight == null) {
             return emptyList()
         }
-        val mappedDetectionBoxes = detections
-            .sortedByDescending { it.detectionConfidence }
-            .take(MAX_OVERLAY_DETECTION_BOXES)
+        val mappedDetectionBoxes = availableDisplayRows(detections, displayOnly, MAX_OVERLAY_DETECTION_BOXES)
             .mapNotNull { detection ->
                 val rect = detection.bboxNorm.toViewRect(frame, imageWidth, imageHeight) ?: return@mapNotNull null
                 DebugBboxOverlayView.DebugOverlayBox(
@@ -148,7 +147,7 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
     /** Map already computed outputs on the owning GL callback; no extra inference or depth sampling. */
     fun recognitionFrame(frame: Frame, detections: List<DetectionCandidate>, outputs: List<TrackedObjectDepth>,
         imageWidth: Int?, imageHeight: Int?, capturedAtMs: Long, depthCapturedAtMs: Long,
-        completed: Boolean, note: String,
+        completed: Boolean, note: String, displayOnly: List<DetectionCandidate> = emptyList(),
     ): GuidanceRecognitionDisplay.Frame {
         val items = mutableListOf<GuidanceRecognitionDisplay.Item>()
         fun mapped(rect: RectNorm): RectNorm? {
@@ -165,17 +164,16 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
                 validUntilMs = minOf(capturedAtMs, depthCapturedAtMs) + GuidanceRecognitionDisplay.MAX_AGE_MS)
             items += item
         }
-        detections.asSequence().filter { detection ->
-            current.none { it.className == detection.className && it.bboxNorm == detection.bboxNorm }
-        }.sortedByDescending { it.detectionConfidence }.take(GuidanceRecognitionDisplay.MAX_BOXES - items.size)
+        availableDisplayRows(detections, displayOnly, GuidanceRecognitionDisplay.MAX_BOXES - items.size, current)
             .forEach { detection ->
                 items += GuidanceRecognitionDisplay.item(detection.className, detection.detectionConfidence,
                     mapped(detection.bboxNorm), capturedAtMs)
             }
-        return GuidanceRecognitionDisplay.Frame(capturedAtMs, if (completed) detections.size else null,
+        return GuidanceRecognitionDisplay.Frame(capturedAtMs, if (completed) detections.size + displayOnly.size else null,
             items.toList(), note)
     }
 
     private companion object { const val MAX_OVERLAY_DETECTION_BOXES = 5 }
 }
+
 

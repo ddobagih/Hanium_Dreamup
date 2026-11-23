@@ -34,8 +34,13 @@ internal class CompletedTactileCapturePublisher<L : Any, S : kr.co.hanium.dreamu
         val nowMs = decisionNs / 1_000_000L
         val outputs = AndroidRiskSelectionPolicy.resolveConflictingStateFeedback(frame.guidance.outputs,
             nowElapsedRealtimeMs = nowMs)
+        // The async tactile completion shares the risk gate with independently captured regions.
+        // Reuse their exact batch/lease for selection and dispatch; this completion renews neither.
+        val independent = risk.freshIndependentOutputs(nowMs).filter {
+            it.sourceEpoch == owner.epoch && it.isFreshAt(nowMs)
+        }
         val gate = risk.deviceGate(
-            bestOutput = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(outputs).firstOrNull {
+            bestOutput = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(outputs + independent.flatMap { it.outputs }).firstOrNull {
                 it.source.metric && it.confidence.finalScore >= minimumDepthConfidence
             },
             staleReason = null,
@@ -59,7 +64,7 @@ internal class CompletedTactileCapturePublisher<L : Any, S : kr.co.hanium.dreamu
             }) }
         tactile.dispatchFeedback(receipt, frame, stale = false, deviceGateAllowsAlerts = gate.alertsAllowed,
                 nowMs = nowMs, actuator = delivery,
-                independentOutputs = risk.freshIndependentOutputs(nowMs), warningContext = warningContext)
+                independentOutputs = independent, warningContext = warningContext)
         tactile.crosswalkReference(owner, lease(publication.processingLease.arLease.originalLease), sourceIsCurrent)
         tactile.dotReference(owner, lease(publication.processingLease.arLease.originalLease), sourceIsCurrent)
     }

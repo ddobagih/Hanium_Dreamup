@@ -12,8 +12,7 @@ import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.ExecutorService
 import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointTracker
 import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointCaptureLease
-import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeOptions
-import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamResult
+import kr.co.hanium.dreamup.walksafe.inference.unknown.UnknownFrameBridgeServiceFixture
 import kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointLumaCapture
@@ -382,14 +381,9 @@ class MainActivityUnknownLumaFeedingBehaviorTest {
 
     private fun cancellationFixture(failure: RuntimeException? = null): CancellationFixture {
         val main = MainActivity()
-        val app = object : android.content.ContextWrapper(null) {
-            override fun getApplicationContext(): android.content.Context = this
-        }
-        val service = FastSamRuntimeService(app, 9L,
-            FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU, 1, true, 60_000_000_000L, 800L, false),
-            object : FastSamRuntimeService.Listener<UnknownRuntimeAttachment> {
-                override fun onResult(result: FastSamResult<UnknownRuntimeAttachment>) = Unit
-            })
+        // These cases cancel an unopened capture owner. Use the existing pure fixture so the
+        // test never requests a production Android authority merely to construct that owner.
+        val service = UnknownFrameBridgeServiceFixture.unopened<UnknownRuntimeAttachment>()
         contextClocks[service] = mainField(main, "unknownCaptureClock").get(main) as
             kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownCaptureClock
         val context = newContext(service, 1L)
@@ -406,7 +400,7 @@ class MainActivityUnknownLumaFeedingBehaviorTest {
         kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownCaptureCoordinator::class.java.declaredClasses.single { it.simpleName == "UnknownProcessingContext" }
             .declaredConstructors.single().apply { isAccessible = true }
             .newInstance(id, service, 0, WalkRuntimeEpoch("owned-queue-cancel", 1L), 7L, "geometry-$id", 0, .7f,
-                requireNotNull(contextClocks[service]) { "Missing original Main clock for this capture service" })
+                requireNotNull(contextClocks[service]) { "Missing original Main clock for this capture service" }, null)
 
     private fun mainField(main: MainActivity, name: String) = MainActivityControllerTestFixture.field(name).apply { isAccessible = true }
     private fun contextField(context: Any, name: String): Any? =

@@ -42,9 +42,10 @@ class MainActivityDetectorFailureKindStaticTest {
                     .action == DetectorRuntimeFailureAction.SAFE_STOP
             }""",
             fallback to """{ output ->
-                supervisor.onDetectorOutput(DetectorWorkClaim(detectorGeneration, expectedEpoch, ticket),
-                    output.result, now, output.completedAtElapsedRealtimeMs)
-                    .action == DetectorRuntimeFailureAction.SAFE_STOP
+                val decision = supervisor.onDetectorOutput(DetectorWorkClaim(detectorGeneration, expectedEpoch, ticket),
+                    output.result, sourceAt, output.completedAtElapsedRealtimeMs)
+                freshOutput = decision.freshOutputAccepted
+                decision.action == DetectorRuntimeFailureAction.SAFE_STOP
             }""",
         )
         for ((worker, expectedCallback) in callbacks) {

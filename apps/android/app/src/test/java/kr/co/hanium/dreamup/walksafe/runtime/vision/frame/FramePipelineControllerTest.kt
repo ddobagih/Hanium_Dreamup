@@ -20,6 +20,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.*
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionFrameEvidence
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -94,6 +95,60 @@ class FramePipelineControllerTest {
         assertFalse(f.trace.contains("coordinator"))
         assertFalse(f.trace.contains("consume"))
         assertFalse(f.trace.contains("report"))
+    }
+
+    @Test fun unavailableTrackingKeepsRecentNamesButCannotProjectAnEarlierPersonsBoxOnTheLiveFrame() {
+        val f = Fixture()
+        f.publishUnavailablePerson(f.frame.timeNs - 400_000_000L, 99_600L)
+        f.draw()
+        f.drainUi()
+        assertTrue("The camera overlay must clear an earlier capture", f.trace.contains("clearOverlay"))
+        assertNull(f.mappedBoxes)
+        val recognition = requireNotNull(f.recognitionDisplay)
+        val person = recognition.items.single()
+        assertEquals(1, recognition.count)
+        assertTrue(recognition.note.contains("최근 인식"))
+        assertEquals("사람", person.name)
+        assertNull(person.distanceM)
+        assertNull("An earlier detection has no current image correspondence", person.rect)
+    }
+
+    @Test fun unavailableTrackingCanShowExactCaptureGeometryAndPreservesAnUnprocessedScene() {
+        val same = Fixture()
+        same.publishUnavailablePerson(same.frame.timeNs, 100_000L)
+        same.recognitionGeneration = null
+        same.draw()
+        same.drainUi()
+        assertEquals("person", requireNotNull(same.mappedBoxes).single().className)
+
+        val pending = Fixture().apply { visual = false; cameraVisible = true; recognitionGeneration = 1L }
+        pending.draw()
+        pending.drainUi()
+        val display = requireNotNull(pending.recognitionDisplay)
+        assertNull(display.count)
+        assertTrue(display.items.isEmpty())
+        assertTrue(pending.trace.contains("clearOverlay"))
+    }
+
+    @Test fun anExpiredCaptureIsPendingAndAnActuallyCompletedEmptyCaptureShowsZero() {
+        val expired = Fixture()
+        expired.publishUnavailablePerson(expired.frame.timeNs, 98_799L)
+        expired.draw()
+        expired.drainUi()
+        val stale = requireNotNull(expired.recognitionDisplay)
+        assertNull(stale.count)
+        assertTrue(stale.items.isEmpty())
+        assertTrue(expired.trace.contains("clearOverlay"))
+
+        val completed = Fixture()
+        completed.publishUnavailablePerson(completed.frame.timeNs, 100_000L)
+        assertTrue(completed.synthesis.publishSourceSnapshot(
+            completed.synthesis.detectionSnapshot.copy(detections = emptyList()), null, null))
+        completed.draw()
+        completed.drainUi()
+        val empty = requireNotNull(completed.recognitionDisplay)
+        assertEquals(0, empty.count)
+        assertTrue(empty.items.isEmpty())
     }
 
     @Test fun staleConsumedResultCannotReachOverlayTelemetryReportOrFeedback() {
@@ -176,6 +231,9 @@ class FramePipelineControllerTest {
         var dispatched: TactileSnapshotFrameResult? = null; var dispatchedReceipt: Any? = null; var qualitativeMode = false
         var report: FrameReportPublication? = null; var audit: FrameCaptureAudit? = null
         var cameraStatus = ""; var statusLabel = ""; var detail = ""; var statusOwner = Any()
+        var recognitionGeneration: Long? = null
+        var recognitionDisplay: GuidanceRecognitionDisplay.Frame? = null
+        var mappedBoxes: List<FrameMappedDebugBox>? = null
         val frame = FakeFrame()
         val session = object : Session() {
             override fun update(): Frame { trace += "update"; return frame }
@@ -299,6 +357,7 @@ class FramePipelineControllerTest {
             override fun visualDepthAllowsWork(lease: Any, frameTimestampNs: Long, tracking: Boolean) = runtime.visualOutputAllowsWork(lease, frameTimestampNs, tracking)
         }, object : FramePresentationContext {
             override val cameraVisible get() = this@Fixture.cameraVisible
+            override val recognitionDisplayGeneration get() = recognitionGeneration
             override val surfaceWidth = 2; override val surfaceHeight = 2
             override val statusOwner get() = this@Fixture.statusOwner
             override fun captureStatusContext() = FrameStatusUiContext("user", 1L, TrackingState.PAUSED, cameraVisible, 2, 2, 0L)
@@ -314,7 +373,13 @@ class FramePipelineControllerTest {
             override val statusDescription get() = "WalkSafe 상태. $statusLabel. $detail"
             override fun updateStatus(status: String, detail: String) { this@Fixture.statusLabel = status; this@Fixture.detail = detail; this@Fixture.statusOwner = Any() }
             override fun clearOverlay() { trace += "clearOverlay" }
-            override fun updateMapped(boxes: List<FrameMappedDebugBox>, sourceFrameId: Long, sourceCapturedAt: Long) { trace += "boxes" }
+            override fun updateMapped(boxes: List<FrameMappedDebugBox>, sourceFrameId: Long, sourceCapturedAt: Long) {
+                trace += "boxes"
+                mappedBoxes = boxes
+            }
+            override fun updateRecognition(frame: GuidanceRecognitionDisplay.Frame, context: FrameStatusUiContext) {
+                recognitionDisplay = frame
+            }
             override fun onUi(action: () -> Unit) { ui += action }
             override fun postOverlay(delayMs: Long, action: () -> Unit) { ui += action }
             override fun postCameraStatus(delayMs: Long, action: () -> Unit) { ui += action }
@@ -369,6 +434,21 @@ class FramePipelineControllerTest {
             override fun navigationActive() = false
             override fun tmapOnRoute() = false
         }, tactile, risk, recording, { presentation }, publication, { "none" }, clock)
+        fun publishUnavailablePerson(captureId: Long, capturedAt: Long) {
+            visual = false
+            cameraVisible = true
+            recognitionGeneration = 1L
+            val frame = DetectionSnapshot.empty().copy(
+                // Source box from a pedestrian crossing a park. In the recording the
+                // same person's box moves left by the next manual keyframe (+400 ms).
+                detections = listOf(DetectionCandidate("person", .92f, RectNorm(.714206f, .025169f, .285197f, .967022f))),
+                identity = AndroidDetectionSnapshotFrameIdentity(captureId, captureId / 1_000_000L),
+                imageWidth = 2, imageHeight = 2, completedAtMs = 7_000L,
+                capturedAtElapsedRealtimeMs = capturedAt,
+            )
+            assertTrue(synthesis.publishSourceSnapshot(frame, null, null))
+        }
+
         fun draw() = pipeline.draw()
         fun drainUi() { var count = 0; while (ui.isNotEmpty()) { check(count++ < 10); ui.removeFirst().invoke() } }
     }

@@ -18,7 +18,7 @@ class CompletedTactileCapturePublisherTest {
     @Test fun constructorDoesNotQueryReceiptReferenceRiskLeaseOrClock() { assertTrue(Fixture().events.isEmpty()) }
     @Test fun exactReceiptPublishesThroughRealReferenceAndFeedbackWithOriginalClockAndLease() {
         val f=Fixture();val receipt=f.consume();f.events.clear();f.owner.publish(f.publication,f.frame,receipt,100_000_000L){true}
-        assertEquals(listOf("reference","current","clear-ready","reference-diagnostic","gate","consume","remember","fresh:100","dispatch:100:false","emit","lease","current","cross:true","lease","current","dot:true"),f.events)
+        assertEquals(listOf("reference","current","clear-ready","reference-diagnostic","fresh:100","gate","consume","remember","dispatch:100:false","emit","lease","current","cross:true","lease","current","dot:true"),f.events)
         assertNotNull(f.dispatch);assertEquals(100L,f.dispatch!!.policyEvaluatedAtMs)
         assertSame(f.frame,f.rememberedFrame);assertSame(receipt,f.rememberedReceipt)
         assertSame(f.lease,f.crossLease);assertSame(f.lease,f.dotLease)
@@ -60,6 +60,58 @@ class CompletedTactileCapturePublisherTest {
         assertEquals(3,calls)
         assertEquals(1,f.events.count{it=="emit"})
     }
+
+    @Test fun independentMeasuredWarningKeepsSharedGateOpenAfterAnEmptyTactileCompletion() {
+        val f=Fixture();f.deviceReady=true
+        val batch=independentBatch(f.source.owner.epoch);f.independent=listOf(batch)
+        val receipt=f.consume();f.events.clear()
+        f.owner.publish(f.publication,f.frame,receipt,100_000_000L){true}
+        assertSame(batch.outputs.single(),f.gateBest)
+        assertTrue(requireNotNull(f.lastGate).alertsAllowed)
+        assertEquals(listOf(batch),f.dispatchedIndependent)
+        assertEquals(1,f.events.count{it=="fresh:100"})
+        assertTrue(f.events.contains("dispatch:100:true"))
+        assertEquals(0L,batch.outputs.single().sourceObservedAtElapsedRealtimeMs)
+        assertEquals(800L,batch.outputs.single().sourceValidUntilElapsedRealtimeMs)
+        assertEquals(800L,batch.validUntilElapsedRealtimeMs)
+    }
+    @Test fun expiredFutureCompletionAndForeignWalkCannotOpenTheSharedGate() {
+        for(kind in listOf("expired","future","epoch")){
+            val f=Fixture();f.deviceReady=true
+            f.independent=listOf(independentBatch(
+                if(kind=="epoch") WalkRuntimeEpoch("foreign",0) else f.source.owner.epoch,
+                completedAt=if(kind=="future") 101L else 0L))
+            val receipt=f.consume()
+            val decisionMs=if(kind=="expired") 801L else 100L
+            f.owner.publish(f.publication,f.frame,receipt,decisionMs*1_000_000L){true}
+            assertNull(kind,f.gateBest)
+            assertFalse(kind,requireNotNull(f.lastGate).alertsAllowed)
+            assertTrue(kind,f.dispatchedIndependent.isEmpty())
+            assertTrue(f.events.contains("dispatch:$decisionMs:false"))
+        }
+    }
+    @Test fun validIndependentRegionCannotBypassDeviceReadiness() {
+        val f=Fixture();f.independent=listOf(independentBatch(f.source.owner.epoch))
+        val receipt=f.consume()
+        f.owner.publish(f.publication,f.frame,receipt,100_000_000L){true}
+        assertNotNull(f.gateBest)
+        assertFalse(requireNotNull(f.lastGate).alertsAllowed)
+        assertTrue(f.events.contains("dispatch:100:false"))
+    }
+    private fun independentBatch(epoch:WalkRuntimeEpoch,capturedAt:Long=0L,completedAt:Long=0L):UnknownObjectFeedbackBatch {
+        val box=RectNorm(.35f,.2f,.3f,.6f)
+        val output=TrackedObjectDepth(
+            frameId=1_000_000_000L,timestampMs=1_000L,trackId="unknown:1:region",className="unnamed-obstacle",
+            detectionConfidence=.95f,bboxNorm=box,polygonNorm=listOf(Point2(.35f,.2f),Point2(.65f,.2f),Point2(.65f,.8f),Point2(.35f,.8f)),
+            maskAreaNorm=.18f,centerNorm=Point2(.5f,.5f),bottomContactNorm=null,source=DepthSource.ARCORE_RAW_DEPTH,
+            zDistanceM=.8f,rayDistanceM=.8f,groundDistanceM=null,riskDistanceM=.8f,validSampleCount=100,validSampleRatio=1f,
+            depthMedianM=.8f,depthP20M=.8f,depthIqrM=0f,trend=Trend.STABLE,approachScore=0f,approachSpeedMps=null,timeToCollisionMs=null,
+            confidence=DepthConfidenceBreakdown(1f,1f,1f,1f,1f,1f,1f,1f),
+            userFacing=UserFacingDepth(null,MessageLevel.STOP,"멈추세요. 주변을 확인하세요."),
+            trackAgeFrames=4,trackStableMs=700L,depthObservedAtMs=1_000L,
+            sourceObservedAtElapsedRealtimeMs=capturedAt,sourceValidUntilElapsedRealtimeMs=capturedAt+800L,sourceMaxAgeMs=800L)
+        return UnknownObjectFeedbackBatch(output.frameId,output.timestampMs,capturedAt*1_000_000L,completedAt,epoch,listOf(output))
+    }
     private data class Source(override val owner:TactileDotReferenceDeliveryOwner,override val frameId:Long,
         override val capturedAtElapsedRealtimeMs:Long,override val cpuImageTimestampNs:Long?,override val geometryVersion:Long,
         override val routeId:String?,override val routeProgress:TactileActiveRouteProgress?):TactileCaptureSourceFacts
@@ -69,6 +121,9 @@ class CompletedTactileCapturePublisherTest {
         var retireInRemember=false;var dispatch:TactileFrameFeedbackDispatch?=null;var rememberedFrame:TactileSnapshotFrameResult?=null
         var rememberedReceipt:Receipt?=null;var riskCurrent:(()->Boolean)?=null;var warning:WarningRegionContext?=null
         var crossLease:Any?=null;var dotLease:Any?=null
+        var deviceReady=false;var independent=emptyList<UnknownObjectFeedbackBatch>()
+        var gateBest:TrackedObjectDepth?=null;var lastGate:DeviceGateState?=null
+        var dispatchedIndependent=emptyList<UnknownObjectFeedbackBatch>()
         val navigator=RouteNavigator(nowElapsedRealtimeMs={error("route clock")})
         val frame=TactileSnapshotFrameResult(null,emptyList(),false,TactileRouteGuidanceResult(emptyList(),null,TactileRouteDecision(LocalRouteMode.TMAP,null,"empty",null)))
         val source=Source(TactileDotReferenceDeliveryOwner(WalkRuntimeEpoch("completed",0),1,2,3),1,100,77,1,navigator.currentRouteId(),navigator.currentTactileRouteProgress())
@@ -91,7 +146,7 @@ class CompletedTactileCapturePublisherTest {
             when(method.name){
                 "resultIsCurrent"->{events+="current";capture.tactileResultIsCurrent(a[0] as Receipt)}
                 "consumeCurrent"->{events+="consume";capture.consumeCurrentTactileResult(a[0] as Receipt,a[1] as ()->Unit);Unit}
-                "dispatchFeedback"->{events+="dispatch:${a[4]}:${a[3]}";capture.dispatchConsumedTactileFrameFeedback(a[0] as Receipt,a[1] as TactileSnapshotFrameResult,a[2] as Boolean,a[3] as Boolean,a[4] as Long,a[5] as TactileFrameFeedbackActuator,a[6] as List<UnknownObjectFeedbackBatch>,a[7] as WarningRegionContext?);Unit}
+                "dispatchFeedback"->{events+="dispatch:${a[4]}:${a[3]}";dispatchedIndependent=a[6] as List<UnknownObjectFeedbackBatch>;capture.dispatchConsumedTactileFrameFeedback(a[0] as Receipt,a[1] as TactileSnapshotFrameResult,a[2] as Boolean,a[3] as Boolean,a[4] as Long,a[5] as TactileFrameFeedbackActuator,a[6] as List<UnknownObjectFeedbackBatch>,a[7] as WarningRegionContext?);Unit}
                 "crosswalkReference"->{crossLease=a[1];events+="cross:${(a[2] as ()->Boolean)()}";Unit}
                 "dotReference"->{dotLease=a[1];events+="dot:${(a[2] as ()->Boolean)()}";Unit}
                 else->error("unexpected tactile method ${method.name}")
@@ -100,9 +155,12 @@ class CompletedTactileCapturePublisherTest {
         @Suppress("UNCHECKED_CAST") val risk=Proxy.newProxyInstance(javaClass.classLoader,arrayOf(FrameRiskOutputPeer::class.java)){_,method,args->
             val a=args?:emptyArray()
             when(method.name){
-                "deviceGate"->{events+="gate";assertNull(a[0]);assertNull(a[1]);assertEquals(source.owner.arGeneration,a[2]);DeviceGateState()}
+                "deviceGate"->{events+="gate";gateBest=a[0] as TrackedObjectDepth?;assertNull(a[1]);assertEquals(source.owner.arGeneration,a[2])
+                    DeviceGateState(cameraPermissionGranted=deviceReady,arCoreSupported=deviceReady,depthSupported=deviceReady,
+                        tfliteConfigLoaded=deviceReady,detectorAvailable=deviceReady,arSessionRunning=deviceReady,
+                        freshDepthObject=gateBest!=null).also{lastGate=it}}
                 "rememberFrame"->{assertTrue(Thread.holdsLock(lock));events+="remember";rememberedFrame=a[0] as TactileSnapshotFrameResult;rememberedReceipt=a[5] as Receipt;riskCurrent=a[3] as ()->Boolean;warning=a[6] as WarningRegionContext?;if(retireInRemember)capture.retireConsumedResult();Unit}
-                "freshIndependentOutputs"->{events+="fresh:${a[0]}";emptyList<UnknownObjectFeedbackBatch>()}
+                "freshIndependentOutputs"->{events+="fresh:${a[0]}";independent}
                 "emitFeedback"->{assertFalse(Thread.holdsLock(lock));events+="emit";dispatch=a[0] as TactileFrameFeedbackDispatch;Unit}
                 "currentAlertsAllowed"->false
                 else->error("unexpected risk method ${method.name}")

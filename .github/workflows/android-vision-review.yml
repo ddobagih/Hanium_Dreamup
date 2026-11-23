@@ -1,0 +1,279 @@
+name: Android vision review
+
+on:
+  pull_request:
+    branches: [codex/walkmate-voice-only-20261112]
+    paths:
+      - .github/workflows/android-vision-review.yml
+      - apps/android/**
+      - scripts/prepare_vosk_ko_small_model.py
+      - scripts/prepare_whisper_wake_model.py
+      - scripts/whisper_wake_requirements.txt
+      - scripts/run_walkmate_emulator_review.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-vision-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      emulator_apks_ready: ${{ steps.emulator_apks.outcome }}
+    env:
+      WALKSAFE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+      # Compile-only origin, matching the repository's release regression runner.
+      WALKSAFE_GATEWAY_ORIGIN: https://walksafe.invalid
+    steps:
+      - name: Checkout the exact reviewed source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Python for pinned model conversion
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/whisper_wake_requirements.txt
+
+      - name: Install Android SDK platform
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
+
+      - name: Prepare the pinned voice assets
+        id: models
+        run: |
+          python -m venv "$RUNNER_TEMP/walkmate-models"
+          "$RUNNER_TEMP/walkmate-models/bin/python" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
+          "$RUNNER_TEMP/walkmate-models/bin/python" -m pip install -r scripts/whisper_wake_requirements.txt
+          "$RUNNER_TEMP/walkmate-models/bin/python" scripts/prepare_whisper_wake_model.py
+          "$RUNNER_TEMP/walkmate-models/bin/python" scripts/prepare_vosk_ko_small_model.py
+
+      - name: Build user APKs and run the full strict JVM suite
+        id: strict
+        timeout-minutes: 30
+        working-directory: apps/android
+        run: >-
+          ./gradlew
+          :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+          :app:verifyReleaseBuildConfigIsolation :app:assembleRelease
+          --continue --no-daemon --max-workers=1 --stacktrace --info --console=plain
+          -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
+
+      - name: Upload APKs for the emulator
+        id: emulator_apks
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: walkmate-emulator-apks-${{ github.event.pull_request.head.sha }}
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            apps/android/app/build/outputs/apk/debug/*.apk
+            apps/android/app/build/outputs/apk/androidTest/debug/*.apk
+
+      - name: Run the isolated SDK adapter suite
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
+        timeout-minutes: 8
+        working-directory: apps/android
+        run: >-
+          ./gradlew :app:testDebugSdkAdapterUnitTest --no-daemon --max-workers=1 --stacktrace --info --console=plain
+          -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m"
+
+      - name: Summarize the actual JUnit reports
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for task in ('testDebugUnitTest', 'testDebugSdkAdapterUnitTest'):
+              files = sorted(Path('apps/android/app/build/test-results', task).glob('TEST-*.xml'))
+              totals = dict.fromkeys(('tests', 'failures', 'errors', 'skipped'), 0)
+              for file in files:
+                  suite = ET.parse(file).getroot()
+                  for key in totals:
+                      totals[key] += int(suite.get(key, 0))
+                  if suite.get('name') in (
+                      'kr.co.hanium.dreamup.walksafe.AndroidApproachCollisionRiskConsumerTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.ApproachCollisionConsumerContractTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.DepthAgeBudgetTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.DepthGapPredictionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.DepthClockProvenanceRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.DepthGapUserSpeedClockRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.runtime.vision.capture.CompletedTactileCapturePublisherTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.PointClosestApproachPipelineRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.S11UrgentFeedbackProducerProbeTest',
+                      'kr.co.hanium.dreamup.walksafe.MainActivityCrosswalkReferenceDeliveryTest',
+                      'kr.co.hanium.dreamup.walksafe.feedback.AndroidNonMetricObstacleAdvisoryPolicyTest',
+                      'kr.co.hanium.dreamup.walksafe.feedback.NonMetricAdvisorySpeechCompletionRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.feedback.delivery.CameraNonMetricAdvisoryDeliveryControllerTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownRegionTemporalRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownIndependentRegionRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.unknown.MaskDepthForegroundRetentionTest',
+                      'kr.co.hanium.dreamup.walksafe.depth.unknown.MaskDepthSurfaceContinuityProbeTest',
+                      'kr.co.hanium.dreamup.walksafe.navigation.TactileCenterlineTangentConsumerRegressionTest',
+                      'kr.co.hanium.dreamup.walksafe.rawcollection.RawCollectionRuntimeCoordinatorTest',
+                  ):
+                      print("FOCUSED_SUITE", suite.get('name'), " ".join(f"{key}={suite.get(key, 0)}" for key in totals))
+                  for case in suite.findall('testcase'):
+                      for failure in case.findall('failure') + case.findall('error'):
+                          print(f"FAIL {case.get('classname')}.{case.get('name')}: {failure.get('message', '')}")
+              print(f"{task}: suites={len(files)} " + ' '.join(f'{key}={value}' for key, value in totals.items()))
+          PY
+
+      - name: Upload build and test evidence
+        id: evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-vision-review-${{ github.event.pull_request.head.sha }}
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: warn
+          path: |
+            apps/android/app/build/reports/
+            apps/android/app/build/test-results/
+            apps/android/app/build/outputs/apk/debug/
+
+      - name: Recheck the isolated upload cancellation case
+        id: isolated_cancel
+        if: ${{ !cancelled() && steps.models.outcome == 'success' && steps.evidence.outcome == 'success' }}
+        timeout-minutes: 5
+        working-directory: apps/android
+        run: |
+          result=0
+          ./gradlew :app:testDebugUnitTest --tests kr.co.hanium.dreamup.walksafe.rawcollection.RawCollectionRuntimeCoordinatorTest.unstartedCancellationReleasesSlotWithoutReadingPlaintext --no-daemon --max-workers=1 --stacktrace --console=plain -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=512m" || result=$?
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          cases = []
+          totals = dict.fromkeys(('tests', 'failures', 'errors', 'skipped'), 0)
+          for path in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.get(key, 0))
+              cases.extend(root.findall('testcase'))
+          print("ISOLATED_UPLOAD_CANCEL", " ".join(f"{key}={value}" for key, value in totals.items()))
+          assert len(cases) == 1 and cases[0].get('name') == 'unstartedCancellationReleasesSlotWithoutReadingPlaintext', "Expected the actual isolated test, not old full-suite reports"
+          assert totals['tests'] == 1 and totals['skipped'] == 0
+          PY
+          exit "$result"
+
+      - name: Upload the isolated cancellation report
+        if: ${{ !cancelled() && steps.isolated_cancel.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-vision-isolated-cancel-${{ github.event.pull_request.head.sha }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: apps/android/app/build/test-results/testDebugUnitTest/
+
+  emulator:
+    needs: android
+    if: ${{ !cancelled() && needs.android.outputs.emulator_apks_ready == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+    env:
+      WALKSAFE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout the same reviewed source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/run_walkmate_emulator_review.py
+          sparse-checkout-cone-mode: false
+
+      - name: Download the compiled APK pair
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: walkmate-emulator-apks-${{ github.event.pull_request.head.sha }}
+          path: emulator-apks
+
+      - name: Enable hardware virtualization
+        run: |
+          test -c /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Free unused Android native toolchains
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          root = pathlib.Path(os.environ['ANDROID_HOME'])
+          sdk = root / 'cmdline-tools/latest/bin/sdkmanager'
+          ndk = root / 'ndk'
+          packages = ['ndk;' + p.name for p in ndk.iterdir() if p.is_dir() and (p / 'source.properties').is_file()] if ndk.is_dir() else []
+          print('Unused emulator-job NDK packages:', packages)
+          if packages:
+              subprocess.run([str(sdk), '--uninstall', *packages], check=True)
+          PY
+
+      - name: Run actual Android emulator checks
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-build: 15004761 # Official Emulator 36.4.10; see 2026-11-17 evidence
+          cores: 4
+          ram-size: 4096M
+          heap-size: 512M
+          disk-size: 6G
+          emulator-boot-timeout: 300
+          pre-emulator-launch-script: |
+            python3 -c 'import os,pathlib; p=pathlib.Path(os.environ["ANDROID_AVD_HOME"])/"test.avd/config.ini"; v={"hw.lcd.width":"720","hw.lcd.height":"1280","hw.lcd.density":"320"}; ls=[l for l in p.read_text().splitlines() if l.partition("=")[0].strip() not in v]; p.write_text("\n".join(ls+[k+"="+x for k,x in v.items()])+"\n")'
+            df -h "$ANDROID_AVD_HOME"
+            "$ANDROID_HOME/emulator/emulator" -accel-check
+            python3 -c 'import os,shutil; free=shutil.disk_usage(os.environ["ANDROID_AVD_HOME"]).free; print("AVD_FREE_BYTES",free); assert free > 8*1024**3, "Factory userdata requires at least 8GiB free host space"'
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene -camera-front emulated
+          script: |
+            mkdir -p emulator-evidence
+            curl --fail --location --retry 2 --max-time 120 --output "$RUNNER_TEMP/espeak-1.52.0-signed.apk" https://github.com/espeak-ng/espeak-ng/releases/download/1.52.0/espeak-1.52.0-signed.apk
+            sha256sum "$RUNNER_TEMP/espeak-1.52.0-signed.apk" > emulator-evidence/espeak-apk.sha256
+            python3 -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"espeak-1.52.0-signed.apk"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="741b46abf84d843f9b0cce80136f60ffee9b9fe591601b9701aa2a9ff99c9ddf"'
+            curl --fail --location --retry 2 --max-time 120 --output "$RUNNER_TEMP/arcore-1.57.0-emulator.apk" https://github.com/google-ar/arcore-android-sdk/releases/download/1.57.0/Google_Play_Services_for_AR_1.57.0_x86_for_emulator.apk
+            python3 -c 'import hashlib,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"arcore-1.57.0-emulator.apk"; assert hashlib.sha256(p.read_bytes()).hexdigest()=="92741f6f873c232a07173b50adeee6b1c2f5a048bc071c80cf741b0cde0f73c4"'
+            adb install -r "$RUNNER_TEMP/arcore-1.57.0-emulator.apk"
+            adb install -r "$RUNNER_TEMP/espeak-1.52.0-signed.apk"
+            adb shell settings put secure tts_default_synth com.reecedunn.espeak
+            adb shell am start -W -n com.reecedunn.espeak/.DownloadVoiceData
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell dumpsys package com.reecedunn.espeak > emulator-evidence/espeak-package.txt
+            python3 scripts/run_walkmate_emulator_review.py --apks emulator-apks --output emulator-evidence
+
+      - name: Upload actual emulator evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: walkmate-emulator-evidence-api${{ matrix.api }}-${{ github.event.pull_request.head.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          path: emulator-evidence/

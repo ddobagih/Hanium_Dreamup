@@ -17,6 +17,15 @@ import org.junit.runner.RunWith
 @RunWith(DeclaredYuvTestImage.IsolatedSdkRunner::class)
 class YuvDeclaredColorRegressionTest {
     @Test
+    fun sameCaptureRequiresTheSameEffectiveColorConversionForReusingOwnedPixels() = atSdk(33) {
+        val source = image(DataSpace.DATASPACE_BT709, 16, 128, 128)
+        val owned = OwnedYuvFrame.copyOf(source)
+        assertEquals(true, owned.matchesImageLayout(source))
+        source.dataSpace = DataSpace.STANDARD_BT709 or DataSpace.RANGE_FULL
+        assertEquals(false, owned.matchesImageLayout(source))
+    }
+
+    @Test
     fun declaredLimitedBlackIsBlackThroughPublicImageAndOwnedCopy() = atSdk(33) {
         val source = image(DataSpace.DATASPACE_BT709, 16, 128, 128)
         assertEquals(BLACK, YuvImagePreprocessor().decode(source).pixels[0])

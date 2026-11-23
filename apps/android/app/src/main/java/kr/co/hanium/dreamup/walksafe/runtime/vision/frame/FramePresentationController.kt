@@ -24,26 +24,35 @@ internal class FramePresentationController<L : Any>(
     private var lastOverlayUpdateMs = 0L
     private var lastUiUpdateMs = 0L
     private var latestVisualOverlayFrameId = 0L
-    @Volatile private var lastRecognitionUiMs = Long.MIN_VALUE
+    private var lastRecognitionRefreshMs = Long.MIN_VALUE
     private var recognitionGeneration: Long? = null
+    private var boundaryFrameNs: Long? = null
+    @Volatile private var recognitionRevision = 0L
 
     /** A bounded, optional display consumer. Closing/reopening invalidates queued old UI work. */
-    fun showRecognition(scope: FramePresentationScope<L>,
-        prepare: () -> kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame) {
+    fun showRecognition(scope: FramePresentationScope<L>, hasBoundaryBoxes: Boolean = false,
+        prepare: (includeBoundaryBoxes: Boolean) -> kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame) {
         val generation = context.recognitionDisplayGeneration ?: return
         if (!source.ownsFrame(scope.frameGeneration, scope.walkEpoch) || !source.ownsLease(scope.lease)) return
-        if (recognitionGeneration == generation && scope.elapsedMs >= lastRecognitionUiMs &&
-            scope.elapsedMs - lastRecognitionUiMs < kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.REFRESH_MS) return
+        val refresh = recognitionGeneration != generation || scope.elapsedMs < lastRecognitionRefreshMs ||
+            scope.elapsedMs - lastRecognitionRefreshMs >= kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.REFRESH_MS
+        // Only a scheduled refresh may add a boundary row. Retire it on the next distinct image
+        // without resetting that schedule, even if more boundary boxes arrive at camera rate.
+        if (!refresh && (boundaryFrameNs == null || boundaryFrameNs == scope.originalFrameTimestampNs)) return
+        if (refresh) lastRecognitionRefreshMs = scope.elapsedMs
         recognitionGeneration = generation
-        lastRecognitionUiMs = scope.elapsedMs
+        val includeBoundaryBoxes = refresh && hasBoundaryBoxes
+        boundaryFrameNs = if (includeBoundaryBoxes) scope.originalFrameTimestampNs else null
+        val revision = ++recognitionRevision
         val width = context.surfaceWidth
         val height = context.surfaceHeight
         val uiContext = context.captureStatusContext()
         // A presentation failure must not abort the caller's route/risk publication.
-        val frame = try { prepare() } catch (_: RuntimeException) { return }
+        val frame = try { prepare(includeBoundaryBoxes) } catch (_: RuntimeException) { return }
         view.onUi {
             if (context.recognitionDisplayGeneration == generation &&
-                lastRecognitionUiMs == scope.elapsedMs && source.ownsFrame(scope.frameGeneration, scope.walkEpoch) &&
+                recognitionRevision == revision &&
+                source.ownsFrame(scope.frameGeneration, scope.walkEpoch) &&
                 source.ownsLease(scope.lease) && context.surfaceWidth == width && context.surfaceHeight == height &&
                 context.isStatusContextCurrent(uiContext) && synchronized(frameStateLock) { context.geometryVersion() == uiContext.geometryVersion })
                 view.updateRecognition(frame, uiContext)

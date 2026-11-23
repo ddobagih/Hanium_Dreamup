@@ -21,6 +21,12 @@ DatasetFrame = dict[str, Any]
 
 DEFAULT_DATASET_KIND = "198"
 
+# Explicit sources that produce metres in Android DepthSource, plus legacy raw/full CSV names.
+METRIC_DEPTH_SOURCES = {
+    "arcore_raw_depth", "arcore_full_depth", "webxr_depth", "monocular_metric_depth",
+    "raw", "full",
+}
+
 CSV_OUTPUT_COLUMNS = [
     "dataset_id",
     "frame_id",
@@ -37,6 +43,9 @@ CSV_OUTPUT_COLUMNS = [
     "pred_sample_count",
     "pred_sample_ratio",
     "pred_source_valid",
+    "abs_relative_error_pct",
+    "within_5pct",
+    "gt_distance_kind", "pred_distance_kind", "gt_range_reference", "pred_range_reference", "geometry_status",
 ]
 
 
@@ -82,7 +91,7 @@ def parse_args() -> argparse.Namespace:
         "--predictions-csv",
         type=Path,
         default=None,
-        help="Android 추론 결과 CSV. 없으면 GT manifest만 생성",
+        help="Android 추론 CSV. ±5%% 집계에는 미터 단위 depth_source와 유효한 양수 거리가 필요합니다.",
     )
     parser.add_argument("--iou-threshold", type=float, default=0.5)
     parser.add_argument("--min-detection-confidence", type=float, default=0.0)
@@ -91,7 +100,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--bbox-pixel",
         action="store_true",
-        help="예측 bbox가 이미 pixel 좌표라면 설정",
+        help="모든 bbox가 픽셀 좌표일 때 자동 정규화 좌표 변환을 끕니다.",
     )
     parser.add_argument("--frame-width", type=int, default=1920)
     parser.add_argument("--frame-height", type=int, default=1080)
@@ -107,7 +116,8 @@ def to_float(value: Any, default: float | None = None) -> float | None:
     if value is None:
         return default
     try:
-        return float(value)
+        number = float(value)
+        return number if math.isfinite(number) else default
     except (TypeError, ValueError):
         return default
 
@@ -216,10 +226,10 @@ def bbox_iou(left: list[float] | None, right: list[float] | None) -> float:
     return inter / union
 
 
-def extract_distance(location: Any, fallback_distance: Any) -> float | None:
+def extract_distance(location: Any, fallback_distance: Any, kind: str = "") -> float | None:
     fallback_distance_value = to_float(fallback_distance)
     if fallback_distance_value is not None:
-        return fallback_distance_value
+        return fallback_distance_value if fallback_distance_value > 0 else None
 
     loc = location
     if isinstance(loc, dict):
@@ -227,11 +237,21 @@ def extract_distance(location: Any, fallback_distance: Any) -> float | None:
 
     loc = listify(loc)
     if len(loc) >= 3:
-        x = to_float(loc[0], 0.0)
-        y = to_float(loc[1], 0.0)
-        z = to_float(loc[2], 0.0)
-        return math.dist([x, y, z], [0.0, 0.0, 0.0])
+        if kind == "CAMERA_Z":
+            z = to_float(loc[2])
+            return z if positive_distance(z) else None
+        if kind not in ("", "CAMERA_RAY_RANGE"):
+            return None
+        point = [to_float(axis) for axis in loc[:3]]
+        if None in point:
+            return None
+        distance = math.hypot(*point)
+        return distance if positive_distance(distance) else None
     return None
+
+
+def positive_distance(value: float | None) -> bool:
+    return value is not None and math.isfinite(value) and value > 0
 
 
 @dataclass
@@ -247,6 +267,8 @@ class GroundTruthObject:
     y: float | None
     z: float | None
     dataset_id: str
+    distance_kind: str = ""
+    range_reference: str = ""
 
 
 @dataclass
@@ -261,6 +283,8 @@ class PredObject:
     sample_count: int | None
     sample_ratio: float | None
     valid: bool
+    distance_kind: str = ""
+    range_reference: str = ""
 
 
 def find_frame_id_from_node(node: Any, fallback: Any = None) -> str:
@@ -304,6 +328,9 @@ def parse_gt_objects(obj: dict[str, Any], frame_id: str, source_file: str, datas
     if ci_get(obj, "annotations", "ANNOTATIONS"):
         collection.extend(listify(ci_get(obj, "annotations", "ANNOTATIONS")))
 
+    if not collection and ci_get(obj, "class", "class_name") is not None:
+        collection.append(obj)
+
     # 객체 리스트 내부에 3D_LIST가 들어가 있는 경우 (198 내부 객체)
     if ci_get(obj, "annotations", "ANNOTATIONS") and ci_get(ci_get(obj, "annotations", "ANNOTATIONS"), "3d_list", "3D_LIST"):
         collection.extend(listify(ci_get(ci_get(obj, "annotations", "ANNOTATIONS"), "3d_list", "3D_LIST")))
@@ -317,8 +344,10 @@ def parse_gt_objects(obj: dict[str, Any], frame_id: str, source_file: str, datas
             continue
 
         canonical = canonicalize_class(cls, class_map)
-        bbox = to_bbox(ci_get(candidate, "box", "BOX", "bbox", "BBOX", "BBOXES"))
-        distance = extract_distance(ci_get(candidate, "location", "LOCATION", "Location"), ci_get(candidate, "distance", "DISTANCE"))
+        bbox = to_bbox(ci_get(candidate, "box", "bbox", "bboxes", "polygon"))
+        kind = str(ci_get(candidate, "distance_kind", "risk_distance_kind") or "").strip().upper()
+        reference = str(ci_get(candidate, "range_reference") or "").strip()
+        distance = extract_distance(ci_get(candidate, "location", "LOCATION", "Location"), ci_get(candidate, "distance", "DISTANCE"), kind)
         loc = ci_get(candidate, "location", "LOCATION", "Location")
         if isinstance(loc, dict):
             loc = [loc.get("x"), loc.get("y"), loc.get("z")]
@@ -341,6 +370,8 @@ def parse_gt_objects(obj: dict[str, Any], frame_id: str, source_file: str, datas
                 y=y,
                 z=z,
                 dataset_id=dataset_id,
+                distance_kind=kind,
+                range_reference=reference,
             )
         )
 
@@ -446,7 +477,7 @@ def parse_bbox_string(raw: str | None) -> list[float] | None:
     try:
         parsed = json.loads(text)
         if isinstance(parsed, list):
-            return [float(v) for v in parsed if isfinite_float(v)]
+            return to_bbox(parsed)
     except (json.JSONDecodeError, TypeError, ValueError):
         pass
 
@@ -460,15 +491,7 @@ def parse_bbox_string(raw: str | None) -> list[float] | None:
         if f is None:
             return None
         nums.append(f)
-    return nums
-
-
-def isfinite_float(value: Any) -> bool:
-    try:
-        x = float(value)
-    except (TypeError, ValueError):
-        return False
-    return math.isfinite(x)
+    return to_bbox(nums)
 
 
 def parse_bool(value: Any, default: bool = False) -> bool:
@@ -512,7 +535,7 @@ def load_predictions(path: Path, class_map: dict[str, str], min_conf: float) -> 
 
         sample_count = to_int(pick(row, ("sample_count", "sample_count_valid", "samples")))
         sample_ratio = to_float(pick(row, ("sample_ratio", "ratio", "valid_ratio")), None)
-        source_valid = parse_bool(pick(row, ("source_valid", "valid", "is_valid"), default=True), default=True)
+        source_valid = parse_bool(pick(row, ("source_valid", "valid", "is_valid")) or "true")
         source = pick(row, ("depth_source", "source", "estimator_source"))
 
         bbox = parse_bbox_string(pick(row, ("bbox", "bbox_xyxy", "xyxy")))
@@ -537,6 +560,8 @@ def load_predictions(path: Path, class_map: dict[str, str], min_conf: float) -> 
                 sample_count=sample_count,
                 sample_ratio=sample_ratio,
                 valid=source_valid,
+                distance_kind=(pick(row, ("distance_kind", "risk_distance_kind")) or "").strip().upper(),
+                range_reference=(pick(row, ("range_reference",)) or "").strip(),
             )
         )
 
@@ -620,6 +645,31 @@ def maybe_scale_bbox(
     return bbox
 
 
+def distance_geometry_status(gt: GroundTruthObject, pred: PredObject) -> str:
+    if not any((gt.distance_kind, pred.distance_kind, gt.range_reference, pred.range_reference)):
+        return "legacy_unspecified"
+    if not gt.distance_kind or not pred.distance_kind or not gt.range_reference or not pred.range_reference:
+        return "missing_geometry"
+    if gt.distance_kind != pred.distance_kind or gt.range_reference != pred.range_reference:
+        return "different_geometry"
+    return "same_geometry"
+
+
+def distance_goal_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    eligible = sum(positive_distance(row["gt_distance_m"]) for row in rows)
+    outputs = sum(row.get("within_5pct") is not None for row in rows)
+    within = sum(row.get("within_5pct") is True for row in rows)
+    return {
+        "eligible_gt": eligible,
+        "geometry_withheld": sum(row.get("geometry_status") in ("missing_geometry", "different_geometry") for row in rows),
+        "metric_outputs": outputs,
+        "within_5pct": within,
+        "metric_output_rate": outputs / eligible if eligible else None,
+        "within_5pct_per_output": within / outputs if outputs else None,
+        "within_5pct_per_gt": within / eligible if eligible else None,
+    }
+
+
 def run_evaluation(
     gt: list[GroundTruthObject],
     pred: list[PredObject],
@@ -674,50 +724,44 @@ def run_evaluation(
             )
 
             for gt_item, pred_item, iou in matches:
-                if gt_item.distance_m is not None and pred_item.distance_m is not None:
+                error = None
+                abs_relative_pct = None
+                within_goal = None
+                geometry = distance_geometry_status(gt_item, pred_item)
+                if (positive_distance(gt_item.distance_m) and positive_distance(pred_item.distance_m)
+                        and pred_item.valid and geometry in ("legacy_unspecified", "same_geometry")):
                     error = pred_item.distance_m - gt_item.distance_m
                     overall_errors.append(error)
                     by_class_errors[cls].append(error)
-                    detail_rows.append(
-                        {
-                            "dataset_id": dataset_id,
-                            "frame_id": frame_id,
-                            "class": cls,
-                            "gt_distance_m": gt_item.distance_m,
-                            "pred_distance_m": pred_item.distance_m,
-                            "abs_error_m": abs(error),
-                            "signed_error_m": error,
-                            "matched_iou": iou,
-                            "gt_source_file": gt_item.source_file,
-                            "gt_instance_id": gt_item.instance_id,
-                            "pred_source": pred_item.source,
-                            "pred_confidence": pred_item.score,
-                            "pred_sample_count": pred_item.sample_count,
-                            "pred_sample_ratio": pred_item.sample_ratio,
-                            "pred_source_valid": pred_item.valid,
-                        }
-                    )
-                else:
-                    detail_rows.append(
-                        {
-                            "dataset_id": dataset_id,
-                            "frame_id": frame_id,
-                            "class": cls,
-                            "gt_distance_m": gt_item.distance_m,
-                            "pred_distance_m": pred_item.distance_m,
-                            "abs_error_m": None,
-                            "signed_error_m": None,
-                            "matched_iou": iou,
-                            "gt_source_file": gt_item.source_file,
-                            "gt_instance_id": gt_item.instance_id,
-                            "pred_source": pred_item.source,
-                            "pred_confidence": pred_item.score,
-                            "pred_sample_count": pred_item.sample_count,
-                            "pred_sample_ratio": pred_item.sample_ratio,
-                            "pred_source_valid": pred_item.valid,
-                        }
-                    )
+                    if normalize_class_name(pred_item.source) in METRIC_DEPTH_SOURCES:
+                        abs_relative_pct = abs(error) / gt_item.distance_m * 100
+                        # Include both exact decimal limits despite binary float rounding.
+                        within_goal = abs_relative_pct <= 5.0 or math.isclose(abs_relative_pct, 5.0, rel_tol=1e-12)
 
+                detail_rows.append({
+                    "dataset_id": dataset_id,
+                    "frame_id": frame_id,
+                    "class": cls,
+                    "gt_distance_m": gt_item.distance_m,
+                    "gt_distance_kind": gt_item.distance_kind,
+                    "pred_distance_kind": pred_item.distance_kind,
+                    "gt_range_reference": gt_item.range_reference,
+                    "pred_range_reference": pred_item.range_reference,
+                    "geometry_status": geometry,
+                    "pred_distance_m": pred_item.distance_m,
+                    "abs_error_m": abs(error) if error is not None else None,
+                    "signed_error_m": error,
+                    "abs_relative_error_pct": abs_relative_pct,
+                    "within_5pct": within_goal,
+                    "matched_iou": iou,
+                    "gt_source_file": gt_item.source_file,
+                    "gt_instance_id": gt_item.instance_id,
+                    "pred_source": pred_item.source,
+                    "pred_confidence": pred_item.score,
+                    "pred_sample_count": pred_item.sample_count,
+                    "pred_sample_ratio": pred_item.sample_ratio,
+                    "pred_source_valid": pred_item.valid,
+                })
             for gt_item in unmatched_gt:
                 detail_rows.append(
                     {
@@ -764,8 +808,16 @@ def run_evaluation(
             unmatched_gt_total += len(unmatched_gt)
             unmatched_pred_total += len(unmatched_pred)
 
+    rows_by_class = defaultdict(list)
+    for row in detail_rows:
+        rows_by_class[row["class"]].append(row)
+
     summary = {
         "dataset_id": dataset_id,
+        "distance_goal": {
+            "overall": distance_goal_summary(detail_rows),
+            "by_class": {cls: distance_goal_summary(rows) for cls, rows in sorted(rows_by_class.items())},
+        },
         "overall": summarize(overall_errors),
         "by_class": {
             cls: summarize(errors) for cls, errors in sorted(by_class_errors.items())
@@ -836,7 +888,7 @@ def main() -> None:
         predictions,
         dataset_id,
         args.iou_threshold,
-        args.bbox_pixel,
+        not args.bbox_pixel,
         args.frame_width,
         args.frame_height,
     )

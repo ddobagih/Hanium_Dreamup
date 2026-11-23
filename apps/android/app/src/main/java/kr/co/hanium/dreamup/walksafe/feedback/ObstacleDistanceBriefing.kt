@@ -21,6 +21,8 @@ internal fun TrackedObjectDepth.distanceBriefingFor(action: FeedbackAction, nowM
         !confidence.finalScore.isFinite() || confidence.finalScore < (defaultMetricSourceMinConfidence()[source] ?: 1f)
     ) return null
     val range = measuredSurfaceRangeM?.takeIf { it.isFinite() && it > 0f } ?: return null
-    // One decimal is speech formatting, not a claim of 10 cm sensor accuracy.
-    return "카메라에서 감지된 표면까지 약 ${String.format(Locale.ROOT, "%.1f", range)}미터입니다."
+    // Put the approximate value and unit before a repeat warning can interrupt the detail.
+    // An explicit Korean decimal marker is audible on offline voices that skip punctuation.
+    val spokenRange = String.format(Locale.ROOT, "%.1f", range).replace('.', '점')
+    return "카메라 기준 약 ${spokenRange}미터, 감지된 표면까지입니다."
 }

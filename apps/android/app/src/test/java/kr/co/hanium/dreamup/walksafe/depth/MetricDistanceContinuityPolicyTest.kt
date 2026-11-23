@@ -192,7 +192,7 @@ class MetricDistanceContinuityPolicyTest {
     }
 
     @Test
-    fun missingEvidenceOnThePendingOrPreviousSampleCannotBeRepairedByOnlyTheNewestPose() {
+    fun newBaselineUsesItsOwnPosePairWithoutInheritingTheOldMissingPose() {
         for (missingIndex in 0..1) {
             val run = History()
             listOf(4f, 0.6f, 0.5f).forEachIndexed { index, distance ->
@@ -200,10 +200,24 @@ class MetricDistanceContinuityPolicyTest {
                     if (index == missingIndex) it.copy(cameraPoseEvidence = null) else it
                 }
                 val decision = run.observe(observation)
-                if (index == 2) assertFalse(decision.accepted)
+                if (index == 2) {
+                    assertEquals(missingIndex == 0, decision.accepted)
+                    if (missingIndex == 0) assertTrue(decision.resetHistory)
+                }
             }
-            assertEquals(listOf(4f), run.distances())
+            assertEquals(if (missingIndex == 0) listOf(.6f, .5f) else listOf(4f), run.distances())
         }
+    }
+
+    @Test fun settledPoseAfterRotationCanConfirmANewBaseline() {
+        val run = History()
+        run.observe(sample(0L, 4f).let { it.copy(cameraPoseEvidence =
+            it.cameraPoseEvidence!!.copy(forwardX = .6f, forwardZ = -.8f)) })
+        assertFalse(run.observe(sample(500L, .6f)).accepted)
+        val result = run.observe(sample(1_000L, .55f))
+        assertTrue(result.accepted)
+        assertTrue(result.resetHistory)
+        assertEquals(listOf(.6f, .55f), run.distances())
     }
 
     @Test
@@ -274,3 +288,4 @@ class MetricDistanceContinuityPolicyTest {
         ),
     )
 }
+

@@ -6,8 +6,19 @@ import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
 import org.junit.Assert.*
 import org.junit.Test
+import kr.co.hanium.dreamup.walksafe.CameraUnknownObservation
 
 class UnknownObjectDepthPipelineTest {
+    @Test fun hiddenDuplicateCannotTransitivelyRemoveASeparateVisibleRegion() {
+        val depth = process(pipeline(), token(0)).observations.single().depth
+        fun observation(id: String, left: Int, distance: Float) = UnknownDepthObservation(0,
+            BinaryImageMask.fromPackedRoi(width, height, left, 5, 20, 20, ByteArray(50) { -1 }),
+            depth, id, null, proximityDistanceM = distance)
+        val candidates = listOf(observation("a", 2, 1f), observation("b", 4, 1.1f), observation("c", 6, 1.2f))
+        val selected = CameraUnknownObservation.selectForDisplay(candidates, emptyList(), emptyList())
+        assertEquals(listOf("a", "c"), selected.map { it.feedbackId })
+        assertEquals(1, CameraUnknownObservation.selectForDisplay(candidates, emptyList(), emptyList(), limit = 1).size)
+    }
     private val width = 40
     private val height = 32
     private var clock = 100_050L
@@ -154,6 +165,64 @@ class UnknownObjectDepthPipelineTest {
         // A supported raw mask always wins even when smoothed depth disagrees.
         val both = snapshot(t).copy(fullDepthTimestampNs = t.cpuImageTimestampNs)
         assertEquals(DepthSource.ARCORE_RAW_DEPTH, process(pipeline(), t, capture(t, both)).objects.single().source)
+    }
+
+    @Test fun reusedKnownRawCannotHideCurrentFullAfterItsOriginalLeaseExpires() {
+        val p = pipeline()
+        val originalRaw = token(0).cpuImageTimestampNs
+        process(p, token(0))
+        val outputs = (1..6).map { i ->
+            val t = token(i)
+            val s = snapshot(t, rawTimestamp = originalRaw).copy(
+                fullDepth = DepthImage16(width, height, IntArray(width * height) { 800 }),
+                fullDepthTimestampNs = t.cpuImageTimestampNs,
+            )
+            process(p, t, capture(t, s))
+        }
+        assertEquals("ARCORE_RAW_DEPTH", outputs.first().observations.single().depth.source)
+        val recovered = outputs.last()
+        assertEquals("ARCORE_FULL_DEPTH", recovered.observations.single().depth.source)
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, recovered.objects.single().source)
+        assertEquals(.8f, recovered.objects.single().riskDistanceM!!, .001f)
+        assertNull(recovered.objects.single().timeToCollisionMs)
+    }
+
+    @Test fun alternatingIndependentRawAndFullKeepsRegionConfirmationWithoutMotion() {
+        val t = token(0)
+        val binary = BinaryImageMask.fromPackedRoi(width, height, 5, 5, 20, 20, ByteArray(50) { -1 })
+        val geometry = MaskPolygonExtractor().extract(DetectionCandidate(UNNAMED_OBSTACLE_CLASS, .99f,
+            RectNorm(.125f, .15625f, .5f, .625f)))
+        val stats = DepthStats(400, 1f, 1f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
+        val regions = UnknownProximityRegions()
+        val observations = (0..4).map { i ->
+            val sample = UnknownProximityRegions.Sample(0, binary, geometry,
+                if (i % 2 == 0) DepthSource.ARCORE_RAW_DEPTH else DepthSource.ARCORE_FULL_DEPTH,
+                stats, 1.1f, t.cpuImageTimestampNs + i * 250_000_000L, true)
+            regions.update(listOf(sample), 10_000L + i * 250L).single()
+        }
+        assertEquals(1, observations.map { it.regionId }.distinct().size)
+        assertEquals(5, observations.last().count)
+        assertEquals(1_000L, observations.last().stableMs)
+    }
+
+    @Test fun regionSpeechUsesTheSameConservativeRiskDistanceAsTheMetricOutput() {
+        val t = token(0)
+        val c = capture(t)
+        val binary = BinaryImageMask.fromPackedRoi(width, height, 5, 5, 20, 20, ByteArray(50) { -1 })
+        val geometry = MaskPolygonExtractor().extract(DetectionCandidate(UNNAMED_OBSTACLE_CLASS, .99f,
+            RectNorm(.125f, .15625f, .5f, .625f)))
+        val stats = DepthStats(400, 1f, 2.78f, 2.4f, 2.4f, 2.8f, .2f, .1f, 1f, 0f)
+        val sample = UnknownProximityRegions.Sample(0, binary, geometry, DepthSource.ARCORE_RAW_DEPTH,
+            stats, 2.9f, t.cpuImageTimestampNs, true)
+        val region = UnknownProximityRegions.Observation(sample, "near-region", 4, 9_250L, 10_000L)
+        val method = UnknownObjectDepthPipeline::class.java.getDeclaredMethod("proximityOutput",
+            FrozenUnknownDepthCapture::class.java, UnknownProximityRegions.Observation::class.java, Long::class.javaPrimitiveType)
+        method.isAccessible = true
+        val out = method.invoke(pipeline(), c, region, clock) as TrackedObjectDepth
+        assertEquals(2.4f, out.riskDistanceM!!, .001f)
+        assertNotNull(out.userFacing.message)
+        assertTrue(out.userFacing.messageLevel >= MessageLevel.WARNING)
+        assertNull(out.timeToCollisionMs)
     }
 
     @Test fun fullProximityBetweenFreshRawMasksDoesNotEraseRawMotionSupport() {
@@ -337,3 +406,4 @@ class UnknownObjectDepthPipelineTest {
         assertNull(next.approachSpeedMps)
     }
 }
+

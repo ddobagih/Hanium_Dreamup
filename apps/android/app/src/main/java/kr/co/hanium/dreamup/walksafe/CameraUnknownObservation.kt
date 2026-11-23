@@ -44,16 +44,20 @@ internal object CameraUnknownObservation {
             admittedById[it.feedbackId]?.userFacing?.messageLevel?.takeIf { level -> level in ALERT_LEVELS }?.ordinal ?: 0
         }.thenBy { admittedById[it.feedbackId]?.timeToCollisionMs?.takeIf { ttc -> ttc >= 0L } ?: Long.MAX_VALUE }
             .thenBy { it.distanceM == null }.thenBy { it.distanceM ?: Double.MAX_VALUE })
-        return ordered.filterIndexed { index, candidate ->
-            val observation = candidate.observation ?: return@filterIndexed true
-            ordered.take(index).none { earlier ->
+        val accepted = mutableListOf<DisplayCandidate>()
+        for (candidate in ordered) {
+            val observation = candidate.observation
+            val duplicate = observation != null && accepted.any { earlier ->
                 earlier.observation?.let { prior ->
                     mask(observation).iou(mask(prior)) >= 0.70f && candidate.distanceM?.let { distance ->
                         earlier.distanceM?.let { kotlin.math.abs(distance - it) <= 0.30 }
                     } == true
                 } == true
             }
-        }.take(limit)
+            // A hidden intermediate region cannot suppress another visible surface transitively.
+            if (!duplicate) accepted += candidate
+        }
+        return accepted.take(limit)
     }
 
     fun unrepresentedWarnings(observations: List<UnknownDepthObservation>, outputs: List<TrackedObjectDepth>): List<TrackedObjectDepth> {
@@ -67,3 +71,4 @@ internal object CameraUnknownObservation {
 
     private val ALERT_LEVELS = setOf(MessageLevel.CAUTION, MessageLevel.WARNING, MessageLevel.STOP)
 }
+

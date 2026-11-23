@@ -23,11 +23,14 @@ class UprightCameraInputBoundaryStaticTest {
             "if (turns == null) null else DetectionFrameEvidence(", "imageQuarterTurns = turns)")
         assertEquals(1, occurrences(evidence, "DetectionFrameEvidence("))
         assertTrue(evidence.endsWith("} else null"))
-        val observation = compact(section(synthesis, "val observation =", "val overlays ="))
+        val observation = compact(section(synthesis, "val observation =", "val displayOnly ="))
         assertInOrder(observation, "tracking != null && evidence != null",
             "CurrentTrackedFrameEvidence.fromTrackingResult(", "tracking, evidence,")
         assertEquals(1, occurrences(observation, "CurrentTrackedFrameEvidence.fromTrackingResult("))
         assertTrue(observation.endsWith("else null"))
+        val overlays = compact(section(synthesis, "val displayOnly =", "var diagnostics ="))
+        assertInOrder(overlays, "observation?.observation?.displayOnlyDetections.orEmpty()",
+            "observation?.observation?.overlayDetections.orEmpty()", "observation?.observation?.trackedObservations.orEmpty()")
     }
 
     @Test
@@ -105,8 +108,9 @@ class UprightCameraInputBoundaryStaticTest {
         assertInOrder(
             source,
             "background.draw(frame, texture)",
-            "if (!busy.compareAndSet(false, true)) return",
-            "val pacingTicket = primaryInferencePacing.tryStart(SystemClock.elapsedRealtime()) ?: run { busy.set(false) return }",
+            "if (!busy.compareAndSet(false, true)) { recordCameraLoad(frame.timestamp); return }",
+            "val capturedMs = SystemClock.elapsedRealtime()",
+            "val pacingTicket = primaryInferencePacing.tryStart(capturedMs) ?: run { recordCameraLoad(frame.timestamp) busy.set(false) return }",
             "var transferred = false",
             "var image: android.media.Image? = null",
             "try {",
@@ -117,14 +121,14 @@ class UprightCameraInputBoundaryStaticTest {
             "val geometryId =",
             "worker.execute {",
             "var detectorInvoked = false",
-            "FrozenUnknownDepthCapture.freeze(",
-            "imageQuarterTurns = turns)",
             "detectorInvoked = true",
             "model.detectOriented(ownedImage, frameId / 1_000_000L, turns)",
             "inferenceDurationMs = result.timing.modelInferenceMs",
+            "FrozenUnknownDepthCapture.freeze(",
+            "imageQuarterTurns = turns)",
             "try { ownedImage.close() } finally {",
-            "if (detectorInvoked && foreground && epoch == generation && model === detector)",
-            "primaryInferencePacing.complete(pacingTicket, SystemClock.elapsedRealtime(), inferenceDurationMs)",
+            "if (detectorInvoked && foreground && epoch == generation && model === detector && jointChoice === choice)",
+            "primaryInferencePacing.complete(pacingTicket, completedAtMs, inferenceDurationMs,",
             "else primaryInferencePacing.cancel(pacingTicket)",
             "finally { busy.set(false)",
             "transferred = true",

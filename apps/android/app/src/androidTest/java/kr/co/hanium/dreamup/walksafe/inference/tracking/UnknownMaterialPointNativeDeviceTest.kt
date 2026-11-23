@@ -57,12 +57,14 @@ class UnknownMaterialPointNativeDeviceTest {
                 token(at + 100L).capturedElapsedNs / 1_000_000L, FUNCTIONAL_BUDGET_NS, lease)
             assertTrue("Consume releases its exact source lease", lease.isClosed)
             assertEquals(FUNCTIONAL_BUDGET_NS, result.executionBudgetNs)
-            assertFalse("Functional fixture deadline at $at", result.executionBudgetOverrun)
-            assertTrue(result.retainedFrames <= config.maxHistoryFrames)
-            assertEquals(result.retainedFrames * SIDE * SIDE, result.retainedImageBytes)
             Log.i(TAG, "sourceMs=$at laterOfferMs=${at + 100L} failure=${result.failure} " +
                 "points=${result.materialPointsByMaskIndex.size} " +
-                "nativeEdges=${result.trackingMetrics.sumOf { it.processedEdges }} leaseClosed=${lease.isClosed}")
+                "nativeEdges=${result.trackingMetrics.sumOf { it.processedEdges }} leaseClosed=${lease.isClosed} " +
+                "durationNs=${result.durationNs} budgetNs=${result.executionBudgetNs}")
+            assertFalse("Functional fixture deadline at $at, durationNs=${result.durationNs}, " +
+                "budgetNs=${result.executionBudgetNs}", result.executionBudgetOverrun)
+            assertTrue(result.retainedFrames <= config.maxHistoryFrames)
+            assertEquals(result.retainedFrames * SIDE * SIDE, result.retainedImageBytes)
             return result
         }
 

@@ -30,7 +30,15 @@ data class ObjectDepthInput(
     /** Age attribution is separate from the stricter depth IDs admitted to motion history. */
     val depthCaptureTimes: DepthCaptureTimes? = null,
     val materialPoint: VisualMaterialPoint? = null,
+    /** Current visual capture's elapsed receipt, independent of AR Frame and depth clocks. */
+    val capturedAtElapsedRealtimeMs: Long? = null,
+    /** Other observed people from the same visual capture whose detector boxes overlap this one. */
+    val competingPeople: List<ObjectGeometry> = emptyList(),
 )
+
+internal const val PERSON_P20_MARGIN_M = .20f
+internal const val MIN_RAW_VALID_SAMPLES = 30
+internal const val MIN_FULL_VALID_SAMPLES = 50
 
 /** Only current, valid rotation-corrected image geometry can support a screen-side phrase. */
 internal fun ObjectGeometry.cameraScreenLateralPosition(): CameraScreenLateralPosition {
@@ -93,16 +101,17 @@ class ObjectDepthEstimator(
             null
         }
         // Full smoothing cannot establish that ambiguous nearer Raw support was just noise.
-        if (rawStats?.foregroundAmbiguous == true) return buildPseudoTrendResult(input, reasonHardGate = 0f)
+        val preferFreshFull = !input.hasRiskAge(DepthSource.ARCORE_RAW_DEPTH, riskGuidanceNowElapsedRealtimeMs) &&
+            input.hasRiskAge(DepthSource.ARCORE_FULL_DEPTH, riskGuidanceNowElapsedRealtimeMs)
+        if (rawStats?.foregroundAmbiguous == true && !preferFreshFull) {
+            return buildPseudoTrendResult(input, reasonHardGate = 0f)
+        }
         val rawUsable = rawStats != null && rawStats.validSampleCount >= MIN_RAW_VALID_SAMPLES && rawStats.medianM != null &&
             hasUsableCandidateConfidence(DepthSource.ARCORE_RAW_DEPTH, rawStats, input)
         val rawSupported = rawStats?.takeIf { rawUsable && it.hasSpatialSupport() }
         // S12-29: an old Raw capture may still be displayed, but cannot hide a Full capture
         // whose original observation is within the existing guidance age budget.
-        val evaluateFreshFull = rawSupported != null &&
-            !input.hasRiskAge(DepthSource.ARCORE_RAW_DEPTH, riskGuidanceNowElapsedRealtimeMs) &&
-            input.hasRiskAge(DepthSource.ARCORE_FULL_DEPTH, riskGuidanceNowElapsedRealtimeMs)
-        if (rawSupported != null && !evaluateFreshFull) {
+        if (rawSupported != null && !preferFreshFull) {
             return buildMetricResult(DepthSource.ARCORE_RAW_DEPTH, rawSupported, input, interpretPose = true)
         }
         // S11-6-F1: a usable Raw source without spatial support is kept aside as proximity-only
@@ -127,6 +136,16 @@ class ObjectDepthEstimator(
         val fullUsable = fullStats != null && fullStats.validSampleCount >= MIN_FULL_VALID_SAMPLES && fullStats.medianM != null &&
             hasUsableCandidateConfidence(DepthSource.ARCORE_FULL_DEPTH, fullStats, input)
         if (fullUsable && checkNotNull(fullStats).hasSpatialSupport()) {
+            // Full smoothing cannot release a current, independently supported near Raw band.
+            // This keeps Raw's existing proximity-only cap; it does not promote sparse support
+            // to a full object distance, STOP, motion, or TTC.
+            if (rawLimited != null && !preferFreshFull) {
+                val rawRisk = chooseRiskDistance(input.geometry.className, rawLimited, input.groundDistanceM)
+                val fullRisk = chooseRiskDistance(input.geometry.className, fullStats, input.groundDistanceM)
+                if (rawRisk != null && fullRisk != null && rawRisk < fullRisk) {
+                    return spatiallyLimitedResult(DepthSource.ARCORE_RAW_DEPTH, rawLimited, input)
+                }
+            }
             return buildMetricResult(DepthSource.ARCORE_FULL_DEPTH, fullStats, input, interpretPose = true)
         }
         // Failed Full admission does not remove Raw's separate, longer display allowance.
@@ -206,7 +225,10 @@ class ObjectDepthEstimator(
         val userRisk = conservativeRiskDistance(input.geometry.className, stats, input.groundDistanceM,
             input.geometry.centerNorm, cameraPose?.takeIf { interpretPose })
         val spatialPoint = materialPointInAnchor(source, stats, input, cameraPose)
-        val proximityOnly = spatiallyLimited || (input.rawDepthMotionOnly && source != DepthSource.ARCORE_RAW_DEPTH)
+        val surface = cameraPose?.let { measuredSurface(stats, input.mapper, it) }
+        val competing = contestedPersonDepth(input, source, stats, surface?.points)
+        val contestedZ = competing == PersonDepthConflict.SURFACE_AND_DISPLAY_Z
+        val proximityOnly = spatiallyLimited || contestedZ || (input.rawDepthMotionOnly && source != DepthSource.ARCORE_RAW_DEPTH)
         val metricObservationAccepted = tracker.recordDistance(
             track = input.track,
             distanceM = riskDistance,
@@ -272,8 +294,9 @@ class ObjectDepthEstimator(
             ),
             nowMs = input.timestampMs,
         )
-        // S11-6-F1: limited evidence neither seeds nor extends a short-gap distance prediction.
-        if (metricObservationAccepted && !spatiallyLimited) {
+        // Named Z and its pose projections share the same depth returns. A separate ground
+        // observation can still supply this frame's display, while conflicting Z cannot seed a gap.
+        if (metricObservationAccepted && !spatiallyLimited && !contestedZ) {
             input.track.depthGap.observe(input, source, stats, riskDistance, confidence.finalScore, cameraPose,
                 spatialPoint?.second, kinematics.motionEstimate,
                 materialPoint = input.materialPoint?.takeIf { it.id === spatialPoint?.first })
@@ -290,7 +313,8 @@ class ObjectDepthEstimator(
             userFacing = userFacing,
             contactDepth = contactDepth,
         ).copy(
-            measuredSurfaceRangeM = cameraPose?.let { measuredSurfaceRange(stats, input.mapper, it) },
+            measuredSurfaceRangeM = surface?.rangeM?.takeIf { competing == null },
+            namedDisplayDepthContested = contestedZ && userRisk?.kind != RiskDistanceKind.GROUND_DISTANCE,
             riskDistanceKind = userRisk?.kind,
             horizontalDistanceM = userRisk?.horizontalM,
             spatialCoverageLimited = spatiallyLimited,
@@ -502,7 +526,7 @@ class ObjectDepthEstimator(
         val p20 = stats.p20M ?: median
         return when {
             isTactileBlockClass(className) -> p20
-            className.equals("person", ignoreCase = true) -> minOf(median, p20 + 0.20f)
+            className.equals("person", ignoreCase = true) -> minOf(median, p20 + PERSON_P20_MARGIN_M)
             else -> p20
         }
     }
@@ -645,8 +669,6 @@ class ObjectDepthEstimator(
     }
 
     private companion object {
-        const val MIN_RAW_VALID_SAMPLES = 30
-        const val MIN_FULL_VALID_SAMPLES = 50
         const val RAW_CONFIDENCE_MIN = 0.35f
         const val TARGET_SAMPLES = 160
         const val MIN_GOOD_MASK_AREA_NORM = 0.003f
@@ -667,3 +689,4 @@ class ObjectDepthEstimator(
         const val PSEUDO_TREND_MIN_SPAN_MS = 400L
     }
 }
+

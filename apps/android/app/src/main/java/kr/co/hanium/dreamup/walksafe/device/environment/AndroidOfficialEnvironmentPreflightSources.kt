@@ -321,12 +321,15 @@ private class AndroidOfficialEnvironmentCameraPlatform(
 
 @androidx.annotation.OptIn(markerClass = [androidx.camera.core.ExperimentalGetImage::class])
 private class OfficialEnvironmentImageProxyAccess(private val image: ImageProxy) : OfficialEnvironmentCameraImage {
-    override val width get() = image.width
-    override val height get() = image.height
+    override val width get() = image.cropRect.width()
+    override val height get() = image.cropRect.height()
     override fun hasImage() = image.image != null
     override fun <T> withLuma(block: (ByteBuffer?, Int?, Int?) -> T): T {
         val plane = image.planes.firstOrNull()
-        return block(plane?.buffer, plane?.rowStride, plane?.pixelStride)
+        val crop = image.cropRect
+        val pixels = plane?.let { CameraLumaMeasurementPolicy.croppedPlane(it.buffer,
+            image.width, image.height, it.rowStride, it.pixelStride, crop.left, crop.top, crop.right, crop.bottom) }
+        return block(pixels, plane?.rowStride, plane?.pixelStride)
     }
     override fun close() = image.close()
 }
@@ -369,3 +372,4 @@ private class AndroidOfficialEnvironmentGpsPlatform(
         }
     }
 }
+

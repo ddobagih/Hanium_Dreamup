@@ -31,8 +31,11 @@ internal class UnknownProximityRegions {
             val sample = group.first()
             val gapMs = timestampMs - old.lastMs
             val independent = sample.newDepthInformation && sample.depthTimestampNs > old.sample.depthTimestampNs
-            val reused = !sample.newDepthInformation && sample.depthTimestampNs == old.sample.depthTimestampNs
-            gapMs in 1L..800L && sample.source == old.sample.source && (independent || reused) &&
+            val reused = !sample.newDepthInformation && sample.source == old.sample.source &&
+                sample.depthTimestampNs == old.sample.depthTimestampNs
+            // This identity is a near-region queue lease, never a velocity/object identity.
+            // Independent Raw/Full captures can confirm the same stable measured region.
+            gapMs in 1L..800L && (independent || reused) &&
                 sample.mask.iou(old.sample.mask) >= .60f &&
                 // This is a bounded region-continuity envelope, never a measured object velocity.
                 // Allow ordinary approach across slower samples, but reset on a large one-frame jump.
@@ -85,3 +88,4 @@ internal class UnknownProximityRegions {
         return groups
     }
 }
+

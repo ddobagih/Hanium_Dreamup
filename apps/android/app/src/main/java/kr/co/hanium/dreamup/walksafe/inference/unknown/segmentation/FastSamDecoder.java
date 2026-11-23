@@ -10,6 +10,8 @@ import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamModelContract;
 public final class FastSamDecoder {
     public static final int INPUT_SIZE = 768, ANCHORS = 12096, CHANNELS = 37;
     public static final int PROTO_SIZE = 192, MASK_CHANNELS = 32, MAX_DETECTIONS = 100;
+    /** Empty masks may refill the result, with bounded extra CPU work on mobile hardware. */
+    private static final int MAX_MASK_ATTEMPTS = MAX_DETECTIONS * 2;
     public static final float CONFIDENCE = .25f, NMS_IOU = .7f;
 
     private static final class Candidate {
@@ -47,17 +49,6 @@ public final class FastSamDecoder {
         }
         candidates.sort(Comparator.<Candidate>comparingDouble(c -> -c.score).thenComparingInt(c -> c.anchor));
         List<Candidate> selected = new ArrayList<>(MAX_DETECTIONS);
-        for (Candidate candidate : candidates) {
-            boolean suppressed = false;
-            for (Candidate accepted : selected) {
-                if (iou(candidate, accepted) > NMS_IOU) { suppressed = true; break; }
-            }
-            if (!suppressed) {
-                selected.add(candidate);
-                if (selected.size() == MAX_DETECTIONS) break;
-            }
-        }
-        long filterDone = System.nanoTime();
         double gain = Math.min((double) INPUT_SIZE / originalWidth, (double) INPUT_SIZE / originalHeight);
         int padX = roundEven((INPUT_SIZE - roundEven(originalWidth * gain)) / 2.0 - .1);
         int padY = roundEven((INPUT_SIZE - roundEven(originalHeight * gain)) / 2.0 - .1);
@@ -72,9 +63,16 @@ public final class FastSamDecoder {
         float[] coefficients = new float[MASK_CHANNELS];
         AxisMap xMap = new AxisMap(originalWidth, cropWidth, protoLeft);
         AxisMap yMap = new AxisMap(originalHeight, cropHeight, protoTop);
-        List<InstanceMask> masks = new ArrayList<>(selected.size());
+        List<InstanceMask> masks = new ArrayList<>(MAX_DETECTIONS);
         long projectionNanos = 0, interpolationNanos = 0, protoPixels = 0, outputPixels = 0;
-        for (Candidate candidate : selected) {
+        int maskAttempts = 0, consideredMasks = 0;
+        for (Candidate candidate : candidates) {
+            if (selected.size() == MAX_DETECTIONS) break;
+            boolean suppressed = false;
+            for (Candidate accepted : selected) {
+                if (iou(candidate, accepted) > NMS_IOU) { suppressed = true; break; }
+            }
+            if (suppressed) continue;
             float left = clip((candidate.left - padX) / (float) gain, originalWidth);
             float top = clip((candidate.top - padY) / (float) gain, originalHeight);
             float right = clip((candidate.right - padX) / (float) gain, originalWidth);
@@ -82,9 +80,18 @@ public final class FastSamDecoder {
             // Fixed GPU-style crop: integer pixel x>=left && x<right, y>=top && y<bottom.
             int roiLeft = (int) Math.ceil(left), roiTop = (int) Math.ceil(top);
             int roiRight = (int) Math.ceil(right), roiBottom = (int) Math.ceil(bottom);
-            if (roiRight <= roiLeft || roiBottom <= roiTop) continue;
+            if (roiRight <= roiLeft || roiBottom <= roiTop) { consideredMasks++; continue; }
+            boolean anyCoefficient = false;
+            for (int ch = 0; ch < MASK_CHANNELS; ch++) {
+                coefficients[ch] = detections[(ch + 5) * ANCHORS + candidate.anchor];
+                anyCoefficient |= coefficients[ch] != 0f;
+            }
+            // Exactly zero coefficients always produce an empty mask; no projection is needed.
+            if (!anyCoefficient) { consideredMasks++; continue; }
+            if (maskAttempts >= MAX_MASK_ATTEMPTS) break;
+            consideredMasks++;
+            maskAttempts++;
             long projectionStart = System.nanoTime();
-            for (int ch = 0; ch < MASK_CHANNELS; ch++) coefficients[ch] = detections[(ch + 5) * ANCHORS + candidate.anchor];
             int gridLeft = xMap.low[roiLeft], gridRight = xMap.high[roiRight - 1];
             int gridTop = yMap.low[roiTop], gridBottom = yMap.high[roiBottom - 1];
             for (int y = gridTop; y <= gridBottom; y++) {
@@ -120,6 +127,8 @@ public final class FastSamDecoder {
             }
             outputPixels += (long) stride * (roiBottom - roiTop);
             if (area > 0) {
+                // Only a nonempty supported mask may suppress another box or occupy a result.
+                selected.add(candidate);
                 // FastSAMPredictor adjusts returned boxes after mask assembly; masks stay unchanged.
                 float boxLeft = left < 20f ? 0f : left, boxTop = top < 20f ? 0f : top;
                 float boxRight = right > originalWidth - 20f ? originalWidth : right;
@@ -133,8 +142,10 @@ public final class FastSamDecoder {
             }
             interpolationNanos += System.nanoTime() - interpolateStart;
         }
-        return new DecodeResult(masks, candidates.size(), selected.size(), filterDone - begin,
-            projectionNanos, interpolationNanos, System.nanoTime() - begin, protoPixels, outputPixels);
+        long totalNanos = System.nanoTime() - begin;
+        return new DecodeResult(masks, candidates.size(), consideredMasks,
+            totalNanos - projectionNanos - interpolationNanos,
+            projectionNanos, interpolationNanos, totalNanos, protoPixels, outputPixels);
     }
 
     private static int roundEven(double value) { return (int) Math.rint(value); }
@@ -161,3 +172,4 @@ public final class FastSamDecoder {
         }
     }
 }
+

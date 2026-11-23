@@ -39,8 +39,14 @@ class MainActivityDestinationSearchUnfinishedStateStaticTest {
         assertTrue(success.contains("destinationSearchZeroResultQuery = if (destinationSearchResults.isEmpty()) query else null"))
         assertTrue(success.indexOf("destinationSearchZeroResultQuery =") < success.indexOf("actions.render()"))
         // Cancel, failure and a late location answer never mark a zero result.
-        assertFalse(search.substringAfter("catch (error: Exception)").substringBefore("finally")
-            .contains("destinationSearchZeroResultQuery"))
+        val failure = ReportStaticSourceInspector.functionBlock(search, "fun handleSearchFailure")
+        assertFalse(failure.contains("destinationSearchZeroResultQuery"))
+        val cancellation = ReportStaticSourceInspector.blockAfter(search, "catch (_: CancellationException)")
+        assertFalse(cancellation.contains("destinationSearchZeroResultQuery"))
+        // Reject any third write introduced into a cancelled, failed or unadmitted search branch.
+        assertTrue(Regex("(?m)^\\s*destinationSearchZeroResultQuery\\s*=").findAll(
+            ReportStaticSourceInspector.maskNonCode(search),
+        ).count() == 2)
         val cancel = MainActivityRefactorSource.function(source, "private fun clearDestinationSearchState(transportWasActive: Boolean) {")
         assertFalse(cancel.contains("destinationSearchZeroResultQuery"))
         val location = MainActivityRefactorSource.function(source, "private fun requestDestinationSearchLocation(")

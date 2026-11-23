@@ -58,19 +58,24 @@ class CalibratedFallbackClockBoundaryRegressionTest {
         var startedAt = 0L
         val initialStops = h.stops
         val began = h.now
+
+        fun completeIfDue() {
+            val action = playingAction ?: return
+            if (h.now - startedAt < 3_000L) return
+            h.native("done", action)
+            assertEquals(h.diagnostic(), playingCue, h.completedCue)
+            completedDirection = true
+            playingAction = null
+            playingCue = null
+        }
+
         repeat(400) { tick ->
             h.boundaryTick(sampledClocks)
             h.publishQualifiedCameraAndRenewLeaseIfDue()
             // A stationary position is still measured afresh through the real positioning path.
             if (tick % 3 == 2) h.publishStationaryGps()
             h.assertRuntimeHealthy()
-            if (playingAction != null && h.now - startedAt >= 3_000L) {
-                h.native("done", playingAction)
-                assertEquals(h.diagnostic(), playingCue, h.completedCue)
-                completedDirection = true
-                playingAction = null
-                playingCue = null
-            }
+            completeIfDue()
             val newActions = h.spoken.filter { h.id(it) !in seen }
             for (action in newActions) {
                 seen += h.id(action)
@@ -92,9 +97,27 @@ class CalibratedFallbackClockBoundaryRegressionTest {
         assertEquals("The real trend must cross both sides of the 15-degree rounding boundary",
             setOf(12, 1), sampledClocks)
         assertTrue(completedDirection)
-        assertNull("The stationary boundary run must not leave an unfinished native ACTION", playingAction)
         assertEquals(133, h.freshGpsCount)
         assertTrue("The 60-second lease must be renewed through the actual authority", h.renewals >= 3)
+
+        // A valid START in the last three seconds still receives its normal native DONE.
+        val tailCue = playingCue
+        if (tailCue != null) {
+            val acceptedCount = h.spoken.size
+            while (h.now - startedAt < 3_000L) {
+                h.boundaryTick(sampledClocks)
+                h.publishQualifiedCameraAndRenewLeaseIfDue()
+                h.publishStationaryGps()
+                h.assertRuntimeHealthy()
+                assertEquals(tailCue, h.pendingCue)
+                assertEquals(initialStops, h.stops)
+                assertEquals(acceptedCount, h.spoken.size)
+            }
+            completeIfDue()
+            assertNull(h.pendingCue)
+            assertFalse(requireNotNull(h.output.currentActuatorOrNull()).isAppSpeechActive())
+        }
+        assertNull("Every started direction must finish with its native DONE", playingAction)
     }
 
     @Test fun boundaryWobbleKeepsThePlayingPacketAndDoesNotWarnAfterItsDone() = withHarness { h ->

@@ -643,7 +643,7 @@ class MainActivityPhoneMountingStaticTest {
             "private fun analyzeCameraFallbackFrame(",
             "internal fun publishDetectionSnapshot(",
             "private fun isCameraFallbackAdvisoryOwnerCurrent(",
-            "private fun currentFeedbackDeviceGateAllowsAlerts()",
+            "private fun currentFeedbackDeviceGateAllowsAlerts(",
         ).forEach { signature ->
             val output = when (signature) {
                 "private fun currentRuntimeMetricOutputAllowsWork(" -> {

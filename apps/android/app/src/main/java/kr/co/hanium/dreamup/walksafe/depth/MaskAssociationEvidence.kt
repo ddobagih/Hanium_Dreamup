@@ -143,12 +143,19 @@ data class MaskTrackAssignment(
 internal object MaskCorrespondencePolicy {
     private const val MIN_MASK_IOU = .15f
     private const val MIN_SCORE_MARGIN = .10f
+    // A new observation starts at the current capture and inherits no identity or motion.
+    private const val NEW_OBSERVATION_MIN_MASK_IOU = .70f
+    private const val NEW_OBSERVATION_MIN_MARGIN = .15f
+    private const val NEW_OBSERVATION_MAX_GAP_MS = 250L
+
     data class Match(val trackIndex: Int, val geometryIndex: Int)
     data class Result(val matches: List<Match>, val ambiguous: Set<Int>)
-    private data class Edge(val track: Int, val geometry: Int, val score: Float)
+    private data class Edge(val track: Int, val geometry: Int, val score: Float, val iou: Float,
+                            val adjacent: Boolean, val canStartNew: Boolean)
 
     fun associate(previous: List<Pair<Int, MaskAssociationEvidence>>,
                   current: List<Pair<Int, MaskAssociationEvidence>>,
+                  previousUnassignedAtMs: Long? = null,
                   candidateAllowed: (Int, Int) -> Boolean = { _, _ -> true }): Result {
         val edges = previous.flatMap { (track, old) -> current.mapNotNull { (geometry, now) ->
             if (!candidateAllowed(track, geometry)) return@mapNotNull null
@@ -156,18 +163,30 @@ internal object MaskCorrespondencePolicy {
             if (gap !in 1L..1_500L || now.cameraTimestampNs <= old.cameraTimestampNs) return@mapNotNull null
             val iou = old.mask.iou(now.mask)
             if (iou < MIN_MASK_IOU) return@mapNotNull null
-            Edge(track, geometry, iou + optionalSpatialBonus(old, now, gap / 1000f))
+            Edge(track, geometry, iou + optionalSpatialBonus(old, now, gap / 1000f), iou,
+                old.frameTimestampMs == previousUnassignedAtMs && gap <= NEW_OBSERVATION_MAX_GAP_MS &&
+                    now.cameraTimestampNs - old.cameraTimestampNs <= NEW_OBSERVATION_MAX_GAP_MS * 1_000_000L,
+                track < 0 && old.spatial == null && now.spatial == null && iou >= NEW_OBSERVATION_MIN_MASK_IOU)
         } }
-        val byTrack = edges.groupBy { it.track }
-        val byGeometry = edges.groupBy { it.geometry }
-        fun confidentBest(candidates: List<Edge>): Edge? {
-            val sorted = candidates.sortedWith(compareByDescending<Edge> { it.score }.thenBy { it.track }.thenBy { it.geometry })
-            if (sorted.size > 1 && sorted[0].score - sorted[1].score < MIN_SCORE_MARGIN) return null
-            return sorted.firstOrNull()
+        val tracked = edges.filter { it.track >= 0 }
+        val matches = mutualBest(tracked, MIN_SCORE_MARGIN) { it.score }.map { Match(it.track, it.geometry) }
+        val ambiguous = tracked.map { it.geometry }.toSet() - matches.map { it.geometryIndex }.toSet()
+        if (ambiguous.isEmpty() || previousUnassignedAtMs == null) return Result(matches, ambiguous)
+        // Stale tracks may contest a changing silhouette long after the actual object is clear.
+        // Compare all immediately preceding masks, including competing tracked and unassigned ones.
+        val fresh = mutualBest(edges.filter { it.adjacent }, NEW_OBSERVATION_MIN_MARGIN) { it.iou }
+            .filter { it.canStartNew }.map { it.geometry }.toSet()
+        return Result(matches, ambiguous - fresh)
+    }
+
+    private fun mutualBest(edges: List<Edge>, margin: Float, score: (Edge) -> Float): List<Edge> {
+        fun best(candidates: List<Edge>): Edge? {
+            val sorted = candidates.sortedByDescending(score)
+            return sorted.first().takeIf { sorted.size == 1 || score(it) - score(sorted[1]) >= margin }
         }
-        val matches = edges.filter { edge -> confidentBest(byTrack.getValue(edge.track)) == edge &&
-            confidentBest(byGeometry.getValue(edge.geometry)) == edge }.map { Match(it.track, it.geometry) }
-        return Result(matches, byGeometry.keys - matches.map { it.geometryIndex }.toSet())
+        val byTrack = edges.groupBy { it.track }.mapValues { best(it.value) }
+        val byGeometry = edges.groupBy { it.geometry }.mapValues { best(it.value) }
+        return edges.filter { it == byTrack[it.track] && it == byGeometry[it.geometry] }
     }
 
     private fun optionalSpatialBonus(old: MaskAssociationEvidence, now: MaskAssociationEvidence, seconds: Float): Float {

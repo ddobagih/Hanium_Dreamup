@@ -29,9 +29,9 @@ internal class FrozenImageToTextureCoordinateMapper(
     }
 
     override fun imagePolygonToDepthPolygon(polygon: List<Point2>): List<Point2> {
-        return polygon.map { point ->
-            imageToDepth(point) ?: return emptyList()
-        }
+        if (frameId != transform.frameId || depthSize.width <= 0 || depthSize.height <= 0) return emptyList()
+        val matrix = transform.imagePixelsToDepthUvMatrix(1, 1) ?: return emptyList()
+        return mapAndClipDepthPolygon(polygon, matrix)
     }
 
     override fun depthPixelToCameraPoint(x: Int, y: Int, zM: Float, intrinsics: CameraIntrinsics): Vec3? {
@@ -42,3 +42,4 @@ internal class FrozenImageToTextureCoordinateMapper(
         return Point2(point.x.coerceIn(0f, 1f), point.y.coerceIn(0f, 1f))
     }
 }
+

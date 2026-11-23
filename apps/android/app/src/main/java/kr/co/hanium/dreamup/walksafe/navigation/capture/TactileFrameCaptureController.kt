@@ -103,7 +103,9 @@ internal class TactileFrameCaptureController<S : TactileCaptureSourceFacts, R : 
             val safeFrame = frame.copy(guidance = guidance.copy(
                 observation = if (conflicting) null else guidance.observation,
                 dotReferenceNotice = if (conflicting) null else guidance.dotReferenceNotice,
-                crosswalkReferenceNotice = if (conflicting) null else guidance.crosswalkReferenceNotice,
+                // A tactile-state conflict has no authority over an independent crosswalk
+                // reference. Its own captured route/frame/age gates remain in force.
+                crosswalkReferenceNotice = guidance.crosswalkReferenceNotice,
                 decision = if (conflicting) guidance.decision.copy(
                     mode = kr.co.hanium.dreamup.walksafe.navigation.LocalRouteMode.TMAP,
                     steering = null, reason = "conflicting_tactile_state", instruction = null,
@@ -236,3 +238,4 @@ internal class TactileFrameCaptureController<S : TactileCaptureSourceFacts, R : 
         )
     }
 }
+

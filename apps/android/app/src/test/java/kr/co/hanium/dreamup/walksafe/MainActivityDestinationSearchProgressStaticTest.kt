@@ -36,7 +36,11 @@ class MainActivityDestinationSearchProgressStaticTest {
     @Test fun failureAndLocationWaitStillUseTheirOwnMessage() {
         assertTrue(search.contains("destinationSearchLocationMessage = null"))
         assertTrue(MainActivityRefactorSource.destination.contains("destinationSearchLocationMessage = \"현재 위치를 확인하고 있습니다."))
-        val failureBranch = search.substringAfter("catch (error: Exception)").substringBefore("finally")
-        assertTrue(failureBranch.contains("destinationSearchLocationMessage ="))
+        val failureBranch = ReportStaticSourceInspector.functionBlock(search, "fun handleSearchFailure")
+        assertTrue(ReportStaticSourceInspector.appearsInOrder(failureBranch,
+            "destinationSearchInFlight = false",
+            "val searchFailureMessage = failure.kind.destinationSearchUserMessage",
+            "destinationSearchLocationMessage = searchFailureMessage",
+            "actions.render()"))
     }
 }

@@ -150,6 +150,41 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertEquals(2_500L, f.actions.single().validUntilMs)
     }
 
+    @Test fun analyzerQueueWaitConsumesTheOriginalAdvisoryLifetimeWithoutComparingSensorClocks() {
+        val f = Fixture()
+        f.image.analyzerQueuedAtElapsedMs = 850L
+        f.runWithNativeImuUpdate(1_590L)
+        assertEquals(listOf(1_596L), f.gateTimes)
+        assertEquals(listOf(850L), f.sampleObservedAtTimes)
+        f.mainTasks.removeFirst().invoke()
+        assertEquals(850L, f.actions.single().observedAtMs)
+        assertEquals(2_350L, f.actions.single().validUntilMs)
+    }
+
+    @Test fun queueWaitAndNativeWorkTogetherCanExpireAnOtherwiseFreshDetectorReturn() {
+        val f = Fixture()
+        f.run()
+        f.sampleObservedAtTimes.clear()
+        f.mainTasks.clear()
+        f.image.analyzerQueuedAtElapsedMs = 200L
+        f.runWithNativeImuUpdate(1_590L)
+        assertEquals(2, f.detector.calls)
+        assertTrue(f.failures.single() is DetectorValidOutputExpired)
+        assertTrue(f.mainTasks.isEmpty())
+        assertTrue(f.sampleObservedAtTimes.isEmpty())
+        assertEquals(listOf(true, false), f.completions)
+    }
+
+    @Test fun firstOldOutputArmsTheSupervisorWithoutIssuingAnAdvisoryFromThatImage() {
+        val f = Fixture()
+        f.image.analyzerQueuedAtElapsedMs = 200L
+        f.runWithNativeImuUpdate(1_590L)
+        assertTrue(f.failures.isEmpty())
+        assertTrue(f.mainTasks.isEmpty())
+        assertTrue(f.metadata.isEmpty())
+        assertEquals(listOf(false), f.completions)
+    }
+
     @Test fun theLiveGateRejectsActuallyStaleAndFutureImuAfterNativeWork() {
         for (imuAtMs in listOf(95L, 1_597L)) {
             val f = Fixture(); f.runWithNativeImuUpdate(imuAtMs)
@@ -279,6 +314,7 @@ class PrimaryCameraFallbackWorkerBodyTest {
         var closes = 0
         var closeFailure: RuntimeException? = null
         override var timestampNs = 91_000_111L
+        override var analyzerQueuedAtElapsedMs: Long? = null
         override val quarterTurns = 3
         override val width = 2
         override val height = 2

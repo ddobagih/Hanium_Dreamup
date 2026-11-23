@@ -306,6 +306,34 @@ class FramePresentationControllerTest {
             assertTrue(f.recognitionFrames.isEmpty())
         }
     }
+    @Test fun nextCaptureReplacesQueuedBoundaryRowsBeforeTheOrdinaryRefreshInterval() {
+        val f = Fixture()
+        f.recognitionGeneration = 1
+        f.controller.showRecognition(f.scope(), hasBoundaryBoxes = true) { recognitionFrame().copy(note="boundary") }
+        f.controller.showRecognition(f.scope(60_001).copy(originalFrameTimestampNs=10_001_000_000L)) { recognitionFrame().copy(note="next") }
+        f.drainUi()
+        assertEquals(listOf("next"), f.recognitionFrames.map { it.note })
+    }
+    @Test fun continuousBoundaryBoxesRespectTheOrdinaryRefreshSchedule() {
+        val f = Fixture()
+        f.recognitionGeneration = 1
+        val prepared = mutableListOf<Pair<Int, Boolean>>()
+        repeat(25) { index ->
+            val scope = f.scope(60_000L + index * 50L).copy(originalFrameTimestampNs = 10_000_000_000L + index * 50_000_000L)
+            repeat(2) { // Re-rendering the same camera image must not consume its one retirement.
+                f.controller.showRecognition(scope, hasBoundaryBoxes = true) { include ->
+                    prepared += index to include
+                    recognitionFrame().copy(note = if (include) "boundary" else "ordinary")
+                }
+            }
+            f.drainUi()
+        }
+        assertEquals(listOf(0, 5, 10, 15, 20), prepared.filter { it.second }.map { it.first })
+        assertEquals(listOf(1, 6, 11, 16, 21), prepared.filterNot { it.second }.map { it.first })
+        assertEquals(prepared.size, f.recognitionFrames.size)
+        assertEquals("ordinary", f.recognitionFrames.last().note)
+    }
+
     private fun recognitionFrame() = kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame(60_000,0,emptyList(),"")
 
     private class TimestampFrame:Frame() {

@@ -15,6 +15,19 @@ object CameraLumaMeasurementPolicy {
     private const val SAMPLE_GRID_SIZE = 32
     private const val NEAR_BLACK_LUMA = 20
 
+    /** Borrowed synchronous view whose origin is the same crop used by camera recognition. */
+    fun croppedPlane(buffer: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
+                     left: Int, top: Int, right: Int, bottom: Int): ByteBuffer? {
+        if (width <= 0 || height <= 0 || rowStride <= 0 || pixelStride <= 0 ||
+            left < 0 || top < 0 || right > width || bottom > height || right <= left || bottom <= top ||
+            (width - 1L) * pixelStride + 1L > rowStride) return null
+        val origin = buffer.position().toLong()
+        val start = origin + top.toLong() * rowStride + left.toLong() * pixelStride
+        val last = origin + (bottom - 1L) * rowStride + (right - 1L) * pixelStride
+        if (start !in origin until buffer.limit().toLong() || last !in start until buffer.limit().toLong()) return null
+        return buffer.duplicate().apply { position(start.toInt()) }
+    }
+
     /**
      * Samples a YUV_420_888 Y plane without assuming tightly packed rows or pixels.
      * Near-black scene pixels do not identify whether a physical object covers the lens.
@@ -67,3 +80,4 @@ object CameraLumaMeasurementPolicy {
         )
     }
 }
+

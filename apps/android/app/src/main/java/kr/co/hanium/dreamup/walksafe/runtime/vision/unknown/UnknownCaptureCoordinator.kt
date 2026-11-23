@@ -11,6 +11,7 @@ import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointCapt
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
 import kr.co.hanium.dreamup.walksafe.device.CameraDetectorAdmissionPolicy
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
+import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.inference.TactileSemanticCapture
 import kr.co.hanium.dreamup.walksafe.inference.AndroidDetectionResult
@@ -120,10 +121,13 @@ internal class UnknownCaptureCoordinator(
         val attempt: UnknownCaptureAttempt,
         val processingLease: UnknownCaptureProcessingLease,
         val captureLease: UnknownMaterialPointCaptureLease,
+        val feedbackGeneration: Int,
+        val geometryVersion: Long,
+        val modelGeneration: Long,
         val tactileJoin: UnknownTactileJoin? = null,
     ) : UnknownRuntimeAttachment
 
-    private class UnknownFrameCopyClaim(val context: UnknownProcessingContext)
+    private class UnknownFrameCopyClaim(val context: UnknownProcessingContext, val feedbackGeneration: Int)
 
     private data class UnknownFrameSubmission(
         val input: UnknownCaptureFrameInput,
@@ -211,7 +215,8 @@ internal class UnknownCaptureCoordinator(
                 qualityObservation, activeCameraFrameQualityProfile) {
                 submitUnknownObjectFrame(context, input, submission.evidence,
                     context.detectorGeneration, context.walkEpoch, context.arSessionGeneration,
-                    frame.input.capture.token.capturedElapsedNs / 1_000_000L, input.geometryVersion)
+                    frame.input.capture.token.capturedElapsedNs / 1_000_000L, input.geometryVersion,
+                    submission.claim.feedbackGeneration)
             }
         } finally { releaseUnknownFrameCopyClaim(frame.submission?.claim) }
     }
@@ -240,6 +245,7 @@ internal class UnknownCaptureCoordinator(
         arGeneration: Long,
         capturedElapsedMs: Long,
         geometryVersion: Long,
+        feedbackGeneration: Int,
     ) {
         val service = context.service
         if (unknownRuntimeService !== service) return
@@ -321,7 +327,8 @@ internal class UnknownCaptureCoordinator(
             if (!isUnknownCaptureContextCurrent(context, evidence.processingLease)) return
             val admission = submitReservedUnknownFrame(reserved) {
                 service.submitArgb(rgb.width, rgb.height, rgb.pixels, token,
-                    UnknownFrameAttachment(context, capture, attempt, evidence.processingLease, reserved, tactileJoin))
+                    UnknownFrameAttachment(context, capture, attempt, evidence.processingLease, reserved,
+                        feedbackGeneration, geometryVersion, evidence.modelGeneration, tactileJoin))
             }
             submitted = admission == FastSamRuntimeService.Admission.ACCEPTED ||
                 admission == FastSamRuntimeService.Admission.REPLACED_PENDING
@@ -444,6 +451,10 @@ internal class UnknownCaptureCoordinator(
                 unknownRuntimeStatus = "추가 영역 ${result.masks.size}개 · 유효 거리 ${measured}개 · " +
                     "${completed - result.token.capturedElapsedNs / 1_000_000L}ms · ${result.runtime.actualBackend}"
             }
+            if (batch != null && batch.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION }) {
+                scheduleCompletedRisk(batch, context, attachment.processingLease, attachment.feedbackGeneration,
+                    attachment.geometryVersion, attachment.modelGeneration)
+            }
         } finally {
             val completed = attachment.attempt.complete(
                 clock.elapsedRealtimeMs(),
@@ -513,6 +524,25 @@ internal class UnknownCaptureCoordinator(
             isCurrentFrameGeneration(context.detectorGeneration, context.walkEpoch) &&
             arSessionGeneration == context.arSessionGeneration &&
             currentRuntimeMetricOutputAllowsWork(context.arSessionGeneration)
+
+    private fun scheduleCompletedRisk(batch: UnknownObjectFeedbackBatch, context: UnknownProcessingContext,
+        lease: UnknownCaptureProcessingLease, generation: Int, geometry: Long, model: Long) {
+        // Keep only the source lease and measured outputs across dispatch, never the captured planes.
+        fun current(): Boolean {
+            val scope = scopeReader.runtime()
+            return scope.feedbackLifecycleGeneration == generation && scope.epoch == batch.sourceEpoch &&
+                scope.geometryVersion == geometry && scope.modelGeneration == model &&
+                batch.isFreshAt(clock.elapsedRealtimeMs()) && isUnknownCaptureContextCurrent(context, lease) &&
+                isUnknownContextCurrent(context) && latestUnknownFeedback?.let { observation ->
+                    observation.context === context && observation.batches.any { current ->
+                        current.sharesCaptureWith(batch) && current.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION }
+                    }
+                } == true
+        }
+        mainDispatcher {
+            if (current()) observer.evaluateCompletedRisk(batch, generation, context.arSessionGeneration, ::current)
+        }
+    }
 
     private fun cancelUnknownTactileJoin(join: UnknownTactileJoin) = synchronized(frameStateLock) {
         join.capture.cancel()
@@ -588,7 +618,7 @@ internal class UnknownCaptureCoordinator(
                 selectUnknownAvailableFrameForQueue(unknownFrameCaptureIsDue(capturedElapsedMs)) {
                     if (!unknownFrameCopyInFlight.compareAndSet(false, true)) false
                     else {
-                        claim = UnknownFrameCopyClaim(context).also { unknownFrameCopyOwner = it }
+                        claim = UnknownFrameCopyClaim(context, feedbackLifecycleGeneration).also { unknownFrameCopyOwner = it }
                         true
                     }
                 } ?: return

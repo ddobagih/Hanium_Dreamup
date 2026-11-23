@@ -14,12 +14,16 @@ class MainActivityDestinationSearchFailureWordingStaticTest {
     private val search = MainActivityRefactorSource.function(source, "private fun performDestinationSearch(reset: Boolean)")
 
     @Test fun searchFailureBranchUsesTheSearchMessageSet() {
-        val failureBranch = search.substringAfter("catch (error: Exception)").substringBefore("finally")
+        val failureBranch = ReportStaticSourceInspector.functionBlock(search, "fun handleSearchFailure")
+        assertTrue(failureBranch.contains("if (!isCurrentSearchRequest()) return"))
+        assertTrue(failureBranch.contains("if (failureGuard?.invoke() != true)"))
         assertTrue(failureBranch.contains("classifyNavigationBackendFailure(error)"))
         assertTrue(failureBranch.contains("failure.kind.destinationSearchUserMessage"))
         assertFalse(failureBranch.contains("failure.kind.userMessage"))
         assertTrue(failureBranch.contains("destinationSearchLocationMessage = searchFailureMessage"))
         assertTrue(failureBranch.contains("actions.speak(searchFailureMessage)"))
+        // Both synchronous call construction and asynchronous execution failures use the same wording owner.
+        assertTrue(Regex("handleSearchFailure\\(error\\)").findAll(search).count() >= 2)
     }
 
     @Test fun everySearchFailureMessageAvoidsRouteWordingAndNamesANextStep() {

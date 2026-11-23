@@ -21,12 +21,12 @@ class ObstacleDistanceBriefingTest {
         val policy = WalkSafeFeedbackPolicy()
         val action = requireNotNull(policy.evaluate(output.toFeedbackCandidate(), true, 101_050L))
         assertTrue(action.message.startsWith("멈추세요."))
-        assertEquals("카메라에서 감지된 표면까지 약 1.0미터입니다.", output.distanceBriefingFor(action, 101_050L))
+        assertEquals("카메라 기준 약 1점0미터, 감지된 표면까지입니다.", output.distanceBriefingFor(action, 101_050L))
         val updated = output.copy(measuredSurfaceRangeM = 1.25f)
         assertEquals(output.toFeedbackCandidate()!!.deliveryKey, updated.toFeedbackCandidate()!!.deliveryKey)
         assertEquals(output.riskDistanceM, updated.riskDistanceM)
         assertEquals(output.timeToCollisionMs, updated.timeToCollisionMs)
-        assertTrue(updated.distanceBriefingFor(action, 101_050L)!!.contains("1.3미터"))
+        assertTrue(updated.distanceBriefingFor(action, 101_050L)!!.contains("1점3미터"))
         assertNull(policy.evaluate(updated.toFeedbackCandidate(), true, 101_051L))
     }
 
@@ -49,5 +49,28 @@ class ObstacleDistanceBriefingTest {
     @Test fun sharedSurfaceRuleIgnoresIsolatedNearOutlierButDoesNotUseMedian() {
         assertEquals(1.8f, nearestCoherentMeasuredRange(listOf(.4f, 1.8f, 1.82f, 1.85f, 3f, 3f, 3f))!!, .00001f)
         assertNull(nearestCoherentMeasuredRange(listOf(1f, 2f, 3f, Float.NaN)))
+    }
+
+    @Test fun separatedReturnsAtTheSameRangeCannotBecomeASpokenSurface() {
+        assertEquals(2f, namedSurfaceRange(setOf(4 to 4, 11 to 11, 17 to 17))!!, .001f)
+    }
+
+    @Test fun contiguousNearReturnsKeepTheNearerSpokenSurface() {
+        assertEquals(1.8f, namedSurfaceRange(setOf(9 to 10, 10 to 10, 11 to 10))!!, .001f)
+    }
+
+    private fun namedSurfaceRange(nearPixels: Set<Pair<Int, Int>>): Float? {
+        val side = 20
+        val depth = DepthImage16(side, side, IntArray(side * side) {
+            if (it % side to it / side in nearPixels) 1800 else 2000
+        })
+        val stats = DepthSampler().sampleObjectDepth(depth, null,
+            bboxPolygon(RectNorm(0f, 0f, 1f, 1f), 0f), DepthSampleOptions(minConfidence = null))
+        val mapper = LetterboxCoordinateMapper(
+            ModelInputTransform(side, side, side, side, 1f, 0f, 0f), ImageSize(side, side),
+        )
+        val pose = CameraPoseEvidence(1, 1, 0f, 0f, 0f, 0f, 0f, -1f,
+            CameraImageProjection(side, side, 10_000f, 10_000f, 10f, 10f, 1f, 0f, 0f, 0f, 1f, 0f))
+        return measuredSurfaceRange(stats, mapper, pose)
     }
 }

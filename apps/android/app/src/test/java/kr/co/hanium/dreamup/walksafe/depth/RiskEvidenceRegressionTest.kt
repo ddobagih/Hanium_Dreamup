@@ -40,7 +40,7 @@ class RiskEvidenceRegressionTest {
 
     @Test fun majorityBackgroundCannotEraseSupportedNearPopulation() {
         val stats = sample { x, _ -> if (x < 4) 800 else 4_000 }
-        assertEquals(160, stats.validSampleCount)
+        assertEquals(17 * 11, stats.validSampleCount)
         assertNull(stats.medianM)
         assertNull(stats.p20M)
     }

@@ -83,12 +83,26 @@ class MainActivityVoiceDataRecoveryStaticTest {
         assertTrue(recovered.contains("PostLoginDeviceCheckState.FULL"))
         assertTrue(recovered.contains("PostLoginDeviceCheckState.LIMITED"))
         assertTrue(recovered.contains("disabledFeatures = remaining"))
-        assertInOrder(recovered, "savedResults.save(next, binding", "publish(next)")
+        assertTrue(recovered.contains("return updatePassedResult(next, binding, cameraDependentChecksDeferred"))
+        val update = member(device, "updatePassedResult")
+        assertInOrder(update, "!isSnapshotBindingLive(binding) || !runtimeReady(binding)",
+            "savedResults.updateAsync(expected, next, resultBinding, deferred, depth)",
+            "finishResultUpdate(pending, outcome, error)")
+        val committed = member(device, "finishResultUpdate")
+        assertInOrder(committed, "if (outcome !is DeviceCheckAuthorityOutcome.Committed)",
+            "pending.onCompleted(false)", "return", "if (!runtimeReady(binding))",
+            "if (!publish(pending.next)) return", "isPassedSnapshotCurrent(pending.next)", "pending.onCompleted(true)")
         assertTrue(member(device, "publish").contains("current = next"))
         val completion = member(recoverySource, "completeVoiceDataInstallRecheckIfPossible")
-        assertInOrder(completion, "if (!effects.recoverPassedGate())", "return", "effects.offlineTtsOverride = true")
+        assertInOrder(completion, "val generation = ++recoveryGeneration",
+            "val binding = facts.snapshot.bindingOrNull", "effects.recoverPassedGate { committed",
+            "generation == current.recoveryGeneration && current.facts.snapshot.bindingOrNull == binding",
+            "current.finishRecovery(committed)")
+        assertFalse(completion.contains("effects.offlineTtsOverride = true"))
+        val finish = member(recoverySource, "finishRecovery")
+        assertInOrder(finish, "if (!committed)", "return", "effects.offlineTtsOverride = true")
         val factory = MainActivityRefactorSource.factory(source, "createVoiceDataSettingsRecovery")
-        assertTrue(factory.contains("postLoginDeviceCheckController.recoverKoreanSpeechPassedGate()"))
+        assertTrue(factory.contains("postLoginDeviceCheckController.recoverKoreanSpeechPassedGate(onCompleted)"))
         assertTrue(factory.contains("offlineKoreanTextToSpeechCapabilityOverride = value"))
     }
 
@@ -131,13 +145,21 @@ class MainActivityVoiceDataRecoveryStaticTest {
 
     @Test
     fun ttsFailureShowsOneInstallActionAndSuccessfulProbeExplainsRecheck() {
-        val render = member(owner("ui/DeviceCheckPresenter.kt"), "renderStartupCapability")
-        val settings = render.substringAfter("panel.postLoginDeviceCheckSettingsButton.apply {")
-            .substringBefore("panel.voiceDataInstallButton.visibility")
+        val presenter = owner("ui/DeviceCheckPresenter.kt")
+        val render = member(presenter, "renderStartupCapability")
+        val presentation = ReportStaticSourceInspector.functionBlock(presenter, "fun startupPresentation")
+        val settings = presentation.substringAfter("val showSettings =")
+            .substringBefore("val settingsAction =")
         assertFalse(settings.contains("PostLoginDeviceCheckFailure.KOREAN_TTS_UNAVAILABLE"))
+        assertTrue(settings.contains("PostLoginDeviceCheckFailure.REQUIRED_PERMISSION"))
+        assertTrue(presentation.contains("voiceDataInstallVisible = capability.installableUnavailableLabels.isNotEmpty()"))
+        assertTrue(render.contains("visibility = if (presentation.settingsAction.visible)"))
+        assertTrue(render.contains("panel.voiceDataInstallButton.visibility = if (presentation.voiceDataInstallVisible)"))
         val complete = member(recoverySource, "completeVoiceDataInstallRecheckIfPossible")
-        assertTrue(complete.contains("한국어 음성 재점검 완료"))
-        assertTrue(complete.contains("기기 점검 결과를 확인한 뒤 보행을 시작하거나 재개하세요"))
+        assertTrue(complete.contains("effects.recoverPassedGate { committed"))
+        val finish = member(recoverySource, "finishRecovery")
+        assertTrue(finish.contains("한국어 음성 재점검 완료"))
+        assertTrue(finish.contains("기기 점검 결과를 확인한 뒤 보행을 시작하거나 재개하세요"))
     }
 
     private fun section(text: String, startMarker: String, endMarker: String): String {

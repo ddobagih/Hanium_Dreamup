@@ -193,11 +193,15 @@ internal class ShortDepthGapState {
             }
         }
         // User speed can enlarge uncertainty when pose is absent; it cannot supply an AR direction.
+        // Its GNSS elapsed clock is compared only with this visual capture's elapsed receipt.
         if (pose == null) {
             input.motionContext.userMotion.speed?.takeIf {
                 it.speedMps.isFinite() && it.speedMps in 0.0..3.5 &&
                     it.accuracyMps?.let { accuracy -> accuracy.isFinite() && accuracy in 0.0..0.8 } == true &&
-                    input.timestampMs - it.elapsedRealtimeMs in 0L..2_000L
+                    input.capturedAtElapsedRealtimeMs?.let { capturedAt ->
+                        capturedAt >= 0L && it.elapsedRealtimeMs >= 0L &&
+                            capturedAt >= it.elapsedRealtimeMs && capturedAt - it.elapsedRealtimeMs <= 2_000L
+                    } == true
             }?.let { velocityUncertainty = max(velocityUncertainty, (it.speedMps + requireNotNull(it.accuracyMps)).toFloat()) }
         }
         // A model allowance for unobserved acceleration; never described as calibrated accuracy.

@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.depth.unknown;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -414,6 +415,7 @@ public final class MaskDepthEstimator {
         }
     }
     private record Sample(Component component,int[] inliers) {}
+    private record NearerSelection(List<SupportedLayer> layers,boolean ambiguous) {}
     private Sample sample(int id,int[] pixels,Raster raster,DepthFrame d,Grid g){
         // At most one valid sample per component pixel: capacity is exact and
         // no dynamically growing collection or per-sample size field is needed.
@@ -440,14 +442,20 @@ public final class MaskDepthEstimator {
         // Whole-component certainty and independently measured nearer regions are separate.
         // Ambiguous mixtures still retain coherent near support; none becomes a whole distance.
         double referenceDepth=dominant?quantileSorted(sorted,robustStart,robustEnd,.5):quantileSorted(sorted,lastStart,validCount,.5);
-        List<SupportedLayer> nearer=new ArrayList<>();start=0;
+        List<SupportedLayer> nearer=new ArrayList<>();boolean ambiguousNear=false;start=0;
         for(int k=1;k<=validCount;k++) {
             if(k==validCount||sorted[k]-sorted[k-1]>Math.max(p.clusterGapM,p.clusterGapRelative*(sorted[k]+sorted[k-1])/2)) {
-                nearer.addAll(nearerLayers(id,sorted,start,k,valid,validCount,n,d,g,referenceDepth));
+                NearerSelection selected=nearerLayers(id,sorted,start,k,valid,validCount,n,d,g,referenceDepth);
+                nearer.addAll(selected.layers);ambiguousNear|=selected.ambiguous;
                 start=k;
             }
         }
-        if(!dominant)return withNearerLayers(unknown(id,pixels,n,validCount,0,"ambiguous_depth_layers"),nearer);
+        // A single quantized plane is one surface even when mask shape biases its depth histogram.
+        // This certificate never bypasses the ordinary count, spread or dominant-layer gates.
+        if((!nearer.isEmpty()||ambiguousNear)&&singleQuantizedPlane(valid,validCount,d,g)){
+            nearer.clear();ambiguousNear=false;
+        }
+        if(!dominant||ambiguousNear)return withNearerLayers(unknown(id,pixels,n,validCount,0,"ambiguous_depth_layers"),nearer);
         int count=robustEnd-robustStart;
         if(count<p.minSamples||(double)count/n<p.minValidFraction)return withNearerLayers(unknown(id,pixels,n,validCount,count,"insufficient_robust_support"),nearer);
         if(quantileSorted(sorted,robustStart,robustEnd,.75)-quantileSorted(sorted,robustStart,robustEnd,.25)>p.maxIqrM)return withNearerLayers(unknown(id,pixels,n,validCount,count,"excessive_depth_spread"),nearer);
@@ -463,28 +471,37 @@ public final class MaskDepthEstimator {
         sampled.component.nearerLayers=List.copyOf(nearer);
         return sampled;
     }
-    private List<SupportedLayer> nearerLayers(int id,double[] sorted,int start,int end,int[] valid,int validCount,
+    private NearerSelection nearerLayers(int id,double[] sorted,int start,int end,int[] valid,int validCount,
                                       int interior,DepthFrame d,Grid g,double dominantDepth) {
-        if(end-start<p.minSamples)return List.of();
+        // A few intermediate depths can single-link a real foreground to the background cluster.
+        // Isolate the part already separated from the dominant surface BEFORE taking its median.
+        // Keep all existing support, confidence and spread checks; a lone near spike is still noise.
+        while(end>start&&dominantDepth-sorted[end-1]<=p.componentAgreementM)end--;
+        if(end-start<p.minSamples)return new NearerSelection(List.of(),false);
         double median=quantileSorted(sorted,start,end,.5);
-        if(dominantDepth-median<=p.componentAgreementM)return List.of();
+        if(dominantDepth-median<=p.componentAgreementM)return new NearerSelection(List.of(),false);
         double mad=medianDeviationSorted(sorted,start,end,median),band=Math.max(p.outlierBandM,3*1.4826*mad);
         while(start<end&&Math.abs(sorted[start]-median)>band)start++;
         while(end>start&&Math.abs(sorted[end-1]-median)>band)end--;
         int count=end-start;
-        if(count<p.minSamples)return List.of();
+        if(count<p.minSamples)return new NearerSelection(List.of(),false);
         double iqr=quantileSorted(sorted,start,end,.75)-quantileSorted(sorted,start,end,.25);
-        if(iqr>p.maxIqrM)return List.of();
+        if(iqr>p.maxIqrM)return new NearerSelection(List.of(),false);
         // Isolated low-depth noise must not become a near obstacle merely because it is the minimum.
         HashSet<Integer> remaining=new HashSet<>();double low=sorted[start],high=sorted[end-1];
         for(int k=0;k<validCount;k++){int pixel=valid[k];if(d.z(pixel)>=low&&d.z(pixel)<=high)remaining.add(pixel);}
-        int[] queue=new int[count];int width=g.c.depthWidth;List<SupportedLayer> regions=new ArrayList<>();
+        int[] queue=new int[count];int width=g.c.depthWidth,height=g.c.depthHeight;List<SupportedLayer> regions=new ArrayList<>();boolean ambiguous=false;
         while(!remaining.isEmpty()) {
             int head=0,tail=0;int seed=remaining.iterator().next();remaining.remove(seed);queue[tail++]=seed;
             while(head<tail) {
-                int pixel=queue[head++],x=pixel%width;
-                for(int adjacent:new int[]{pixel-width,pixel+width,x>0?pixel-1:-1,x+1<width?pixel+1:-1})
-                    if(remaining.remove(adjacent))queue[tail++]=adjacent;
+                int pixel=queue[head++],x=pixel%width,y=pixel/width;
+                // Diagonal neighbors belong to the same sampled surface just like axial ones.
+                // Bounds are checked in both axes, so the last column cannot wrap to the next row.
+                for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+                    if(dx==0&&dy==0)continue;
+                    int nx=x+dx,ny=y+dy;
+                    if(nx>=0&&nx<width&&ny>=0&&ny<height&&remaining.remove(ny*width+nx))queue[tail++]=ny*width+nx;
+                }
             }
             if(tail<p.minSamples)continue;
             int[] pixels=Arrays.copyOf(queue,tail);
@@ -500,12 +517,93 @@ public final class MaskDepthEstimator {
             boolean strongLocal=tail>=Math.max(p.minSamples,minimumLocalSamples)&&
                 (d.reference||"ARCORE_FULL_DEPTH".equals(d.source)||(confidence!=null&&confidence>=192));
             if((double)tail/interior<p.minValidFraction&&!strongLocal)continue;
+            // Corner-only branching cannot establish a measured surface. Keep that qualified
+            // foreground as ambiguity so it cannot approve the farther whole-mask distance.
+            int connectedMinimum=(double)tail/interior>=p.minValidFraction?p.minSamples:Math.max(p.minSamples,minimumLocalSamples);
+            if(!coherentNearTopology(pixels,width,height,connectedMinimum)){ambiguous=true;continue;}
             regions.add(new SupportedLayer(id,pixels,quantileSorted(values,.5),regionIqr,
                 medianDeviationSorted(values,0,values.length,quantileSorted(values,.5)),
                 (double)pixels.length/interior,medianRange(d,g,pixels),confidence));
         }
-        return regions;
+        return new NearerSelection(regions,ambiguous);
     }
+    /** Keep substantial axial support and thin junctions; reject corner-only branching grids. */
+    private boolean coherentNearTopology(int[] pixels,int width,int height,int minimumSamples) {
+        BitSet membership=new BitSet(width*height);
+        for(int pixel:pixels)membership.set(pixel);
+        BitSet unseen=(BitSet)membership.clone();
+        int[] queue=new int[minimumSamples];
+        for(int seed=unseen.nextSetBit(0);seed>=0;seed=unseen.nextSetBit(seed+1)){
+            int head=0,tail=1;queue[0]=seed;unseen.clear(seed);
+            if(tail>=minimumSamples)return true;
+            while(head<tail){
+                int pixel=queue[head++],x=pixel%width,y=pixel/width;
+                for(int direction=0;direction<4;direction++){
+                    int next=switch(direction){
+                        case 0 -> y>0?pixel-width:-1;
+                        case 1 -> y+1<height?pixel+width:-1;
+                        case 2 -> x>0?pixel-1:-1;
+                        default -> x+1<width?pixel+1:-1;
+                    };
+                    if(next>=0&&unseen.get(next)){
+                        unseen.clear(next);queue[tail++]=next;
+                        if(tail>=minimumSamples)return true;
+                    }
+                }
+            }
+        }
+        // An isolated thin junction is still coherent foreground. Adjacent branches with
+        // only corner contacts form the unsupported grid; a tiny axial core cannot launder it.
+        for(int pixel:pixels){
+            if(!cornerOnlyBranch(pixel,membership,width,height))continue;
+            int x=pixel%width,y=pixel/width;
+            for(int dy=-1;dy<=1;dy+=2)for(int dx=-1;dx<=1;dx+=2){
+                int nx=x+dx,ny=y+dy;
+                if(nx>=0&&nx<width&&ny>=0&&ny<height&&membership.get(ny*width+nx)&&
+                    cornerOnlyBranch(ny*width+nx,membership,width,height))return false;
+            }
+        }
+        return true;
+    }
+    private static boolean cornerOnlyBranch(int pixel,BitSet membership,int width,int height) {
+        int x=pixel%width,y=pixel/width;
+        if((y>0&&membership.get(pixel-width))||(y+1<height&&membership.get(pixel+width))||
+            (x>0&&membership.get(pixel-1))||(x+1<width&&membership.get(pixel+1)))return false;
+        int degree=0;
+        for(int dy=-1;dy<=1;dy+=2)for(int dx=-1;dx<=1;dx+=2){
+            int nx=x+dx,ny=y+dy;
+            if(nx>=0&&nx<width&&ny>=0&&ny<height&&membership.get(ny*width+nx)&&++degree>2)return true;
+        }
+        return false;
+    }
+
+    /** Exact-scene certificate, not a sensor accuracy allowance: at most one encoded mm of residual.
+     * For one plane inverse axial depth is affine in the calibrated image coordinates.
+     * Reference doubles and ill-conditioned supports keep the original conservative behavior. */
+    private static boolean singleQuantizedPlane(int[] pixels,int count,DepthFrame d,Grid g) {
+        if(d.reference||d.mm==null||count<3)return false;
+        double mx=0,my=0,mq=0;
+        for(int i=0;i<count;i++){
+            int pixel=pixels[i];mx+=g.x[pixel]/g.c.imageWidth;my+=g.y[pixel]/g.c.imageHeight;mq+=1.0/d.z(pixel);
+        }
+        mx/=count;my/=count;mq/=count;
+        double xx=0,xy=0,yy=0,xq=0,yq=0;
+        for(int i=0;i<count;i++){
+            int pixel=pixels[i];double x=g.x[pixel]/g.c.imageWidth-mx,y=g.y[pixel]/g.c.imageHeight-my,q=1.0/d.z(pixel)-mq;
+            xx+=x*x;xy+=x*y;yy+=y*y;xq+=x*q;yq+=y*q;
+        }
+        double determinant=xx*yy-xy*xy;
+        if(!finite(determinant,xx,yy)||determinant<=1e-12*xx*yy)return false;
+        double a=(xq*yy-yq*xy)/determinant,b=(yq*xx-xq*xy)/determinant;
+        if(!finite(a,b,mq))return false;
+        for(int i=0;i<count;i++){
+            int pixel=pixels[i];
+            double inverse=a*(g.x[pixel]/g.c.imageWidth-mx)+b*(g.y[pixel]/g.c.imageHeight-my)+mq;
+            if(!(inverse>0)||!Double.isFinite(inverse)||Math.abs(1.0/inverse-d.z(pixel))>.001+1e-12)return false;
+        }
+        return true;
+    }
+
     /** Produces the identical ascending multiset as Arrays.sort on mm/1000.0.
      * The branch chooses work strategy only; every sample and value is retained.
      * Arbitrary floating references and sparse/wide ranges retain comparison sort. */
@@ -563,3 +661,4 @@ public final class MaskDepthEstimator {
     private static boolean finite(double... values){for(double v:values)if(!Double.isFinite(v))return false;return true;}
     private static void fail(String message){throw new IllegalArgumentException(message);}
 }
+

@@ -50,17 +50,37 @@ class AdaptiveVisualTrackingBudget {
         intervalCount = minOf(intervalCount + 1, WINDOW_SIZE)
         // Long gaps still evict old samples, but 67/100ms frame drops cannot inflate cadence.
         val valid = intervals.take(intervalCount).filter { it in 1L..MAX_NOMINAL_INTERVAL_NS }.sorted()
-        selectedBudgetNs = if (valid.size < MIN_INTERVALS) DEFAULT_BUDGET_NS else {
-            val lowerQuartile = valid[(valid.size - 1) / 4]
-            (lowerQuartile * 3L / 10L).coerceIn(DEFAULT_BUDGET_NS, MAX_BUDGET_NS)
+        val sampleCount = if (valid.size < MIN_INTERVALS) valid.size + boundaryExcessCount() else valid.size
+        selectedBudgetNs = if (sampleCount < MIN_INTERVALS) DEFAULT_BUDGET_NS else {
+            // Any extra samples follow every sorted nominal interval and already yield the maximum allowance.
+            val lowerQuartile = valid.getOrNull((sampleCount - 1) / 4)
+            if (lowerQuartile == null) MAX_BUDGET_NS
+            else (lowerQuartile * 3L / 10L).coerceIn(DEFAULT_BUDGET_NS, MAX_BUDGET_NS)
         }
         return selectedBudgetNs
+    }
+
+    private fun boundaryExcessCount(): Int {
+        if (intervalCount < MIN_INTERVALS) return 0
+        var sawShorter = false
+        var excess = 0
+        for (offset in 1..MIN_INTERVALS) {
+            val interval = intervals[(nextInterval + WINDOW_SIZE - offset) % WINDOW_SIZE]
+            if (interval < MAX_NOMINAL_INTERVAL_NS - BOUNDARY_JITTER_NS ||
+                interval > MAX_NOMINAL_INTERVAL_NS + BOUNDARY_JITTER_NS) return 0
+            if (interval < MAX_NOMINAL_INTERVAL_NS) sawShorter = true
+            if (interval > MAX_NOMINAL_INTERVAL_NS) excess++
+        }
+        return if (sawShorter) excess else 0
     }
 
     private companion object {
         const val WINDOW_SIZE = 12
         const val MIN_INTERVALS = 6
         const val MAX_NOMINAL_INTERVAL_NS = 50_000_000L
+        // 1µs is 0.002% of a 20Hz interval. Only six consecutive intervals straddling the
+        // boundary qualify. The original capture timestamps and all freshness checks stay exact.
+        const val BOUNDARY_JITTER_NS = 1_000L
         const val DEFAULT_BUDGET_NS = 5_000_000L
         const val MAX_BUDGET_NS = 10_000_000L
     }
