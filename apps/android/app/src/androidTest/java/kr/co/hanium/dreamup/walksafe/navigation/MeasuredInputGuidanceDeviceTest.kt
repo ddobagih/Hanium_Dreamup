@@ -11,6 +11,15 @@ import org.junit.runner.RunWith
 /** Real phone pipeline and Korean TTS with explicitly SIMULATED original GPS/heading inputs. */
 @RunWith(AndroidJUnit4::class)
 class MeasuredInputGuidanceDeviceTest {
+    @Test(timeout = 90_000L)
+    fun bufferedMotionDoesNotDelayRouteStartOrRepeatCalibrationRendering() = withFixture(exerciseMotion = true) { f ->
+        f.installRouteDuringMotionBurst()
+        val action = f.firstStartedSpeech()
+        f.awaitCompleted(action)
+        f.assertHealthyCompleted(action)
+        report("CASE_PASS", "case=buffered_motion route_and_native_speech_completed=true")
+    }
+
     @Test(timeout = 120_000L)
     fun briefGpsJumpBurstRecoversWithoutRenewingRejectedFixOrInterruptingNativeSpeech() = withFixture { f ->
         f.installRoute()
@@ -63,9 +72,13 @@ class MeasuredInputGuidanceDeviceTest {
         report("CASE_PASS", "case=off_route_approach_to_join new_gps_original_ms=$joinedOriginalMs approach_native_done=1 normal_native_done=1")
     }
 
-    private fun withFixture(northM: Double = 0.0, body: (MeasuredInputGuidanceFixture) -> Unit) {
+    private fun withFixture(
+        northM: Double = 0.0,
+        exerciseMotion: Boolean = false,
+        body: (MeasuredInputGuidanceFixture) -> Unit,
+    ) {
         assumeTrue("Explicit opt-in required because the actual phone plays Korean speech",
             InstrumentationRegistry.getArguments().getString("allowMeasuredInputGuidanceTest") == "true")
-        MeasuredInputGuidanceFixture(northM).use { fixture -> fixture.start(); body(fixture) }
+        MeasuredInputGuidanceFixture(northM, exerciseMotion).use { fixture -> fixture.start(); body(fixture) }
     }
 }

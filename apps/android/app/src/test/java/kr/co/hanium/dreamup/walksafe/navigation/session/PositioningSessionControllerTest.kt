@@ -219,7 +219,7 @@ class PositioningSessionControllerTest {
                 override fun appendGnssTrace(snapshot: PositioningSnapshot, location: Location, matchedEvidenceCurrent: Boolean) {}
                 override fun refreshCompassPresentation() {}
                 override fun cleanupWarning(failure: RuntimeException) { throw failure }
-            }, g.diagnostics, { gps }, { compass }, { g.controller }, { sharedRequests ?: error("No route request") }, { now }, { ui += it })
+            }, g.diagnostics, { gps }, { compass }, { g.controller }, { sharedRequests ?: error("No route request") }, { now }, { ui += it }, unused())
         fun start() { controller.startLocationUpdatesIfAllowed() }
         fun deliver(location: Location, receivedAtMs: Long) {
             val callback = requireNotNull(registeredCallback)

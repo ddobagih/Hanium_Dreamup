@@ -315,7 +315,7 @@ class RouteWarmingProjectionTest {
    set(guide,"speech",proxy<RouteGuidanceController.SpeechPort>{_,_->null})
    set(guide,"elapsedRealtimeMs",{now})
    val effects=proxy<PositioningSessionController.Effects>{name,_->if(name=="scheduleRouteWarmingReassessment") warmingSchedules++;null}
-   controller=PositioningSessionController(NavigationRunState(RouteNavigator()),scope,sources,proxy{_,_->null},effects,proxy{_,_->null},{gpsSession},{error("unused compass")},{guide},{error("unused requests")},{now},{it()})
+   controller=PositioningSessionController(NavigationRunState(RouteNavigator()),scope,sources,proxy{_,_->null},effects,proxy{_,_->null},{gpsSession},{error("unused compass")},{guide},{error("unused requests")},{now},{it()},proxy{_,_->error("unused motion UI scheduler")})
    set(controller,"locationCollectionOwner",owner);set(controller,"locationCallbackGeneration",1);set(controller,"locationCallback",object:LocationCallback(){})
    val binding=PositioningCollectionBinding(controller.coordinator,controller.coordinator.currentInputGeneration(),owner,1,0L)
    set(controller,"positioningCollectionBinding",binding)

@@ -109,7 +109,8 @@ class FrameMotionEvidenceComposerTest {
         val positioning=PositioningSessionController(NavigationRunState(navigator),proxy(PositioningSessionController.Scope::class.java),
             proxy(PositioningSessionController.Sources::class.java),proxy(PositioningSessionController.Mounting::class.java),
             proxy(PositioningSessionController.Effects::class.java),proxy(RouteGuidanceController.Diagnostics::class.java),
-            {error("gps")},{error("compass")},{error("guidance")},{error("request")},{error("measurement clock")},{error("positioning UI")})
+            {error("gps")},{error("compass")},{error("guidance")},{error("request")},{error("measurement clock")},{error("positioning UI")},
+            proxy(RouteCallbackScheduler::class.java))
         val owner=FrameMotionEvidenceComposer({events+="positioning";positioning},{events+="route";navigator},object:FrameMotionEvidenceSource{
             override fun freshTrustedLocationOrNull(nowElapsedRealtimeMs:Long):TrustedLocation?{events+="location:$nowElapsedRealtimeMs";return location}
             override fun orientation():DeviceEarthOrientation?{events+="orientation";return null}

@@ -3,12 +3,15 @@ package kr.co.hanium.dreamup.walksafe.navigation
 import android.Manifest
 import android.app.Instrumentation
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEventListener
 import android.location.Location
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.gms.location.LocationCallback
@@ -43,7 +46,10 @@ import org.junit.Assert.*
  * native offline Korean TTS. This does not start MainActivity, authenticate, project SensorEvents,
  * register physical location/GNSS/motion sensors, save profiles, or prove audible/field safety.
  */
-internal class MeasuredInputGuidanceFixture(private val initialNorthM: Double = 0.0) : AutoCloseable {
+internal class MeasuredInputGuidanceFixture(
+    private val initialNorthM: Double = 0.0,
+    private val exerciseMotion: Boolean = false,
+) : AutoCloseable {
     private enum class Page { GUIDANCE }
     private val instrumentation: Instrumentation = InstrumentationRegistry.getInstrumentation()
     private val main = Handler(Looper.getMainLooper())
@@ -87,6 +93,8 @@ internal class MeasuredInputGuidanceFixture(private val initialNorthM: Double = 
     val rawGps = mutableListOf<GpsRecord>() // Main thread only, read through onMain.
     val speech = mutableListOf<SpeechAttempt>() // Main thread only.
     private val nativeEvents = mutableListOf<SpeechOutputEvent>()
+    private var calibrationUiWrites = 0
+    private val calibrationView by lazy { TextView(instrumentation.targetContext) }
     val statuses = mutableListOf<String>()
     private var headingFaultObserved = false
     private var headingGraceObserved = false
@@ -180,7 +188,7 @@ internal class MeasuredInputGuidanceFixture(private val initialNorthM: Double = 
     val graph: NavigationSessionComposition by lazy { NavigationSessionComposition(false,
         PositioningAssemblyBindings(
             { port<PositioningSessionController.Scope> { name, _ -> when (name) {
-                "currentOwner" -> owner(); "getNavigationAllowed" -> allowed(); "getMotionObservationAllowed" -> false
+                "currentOwner" -> owner(); "getNavigationAllowed" -> allowed(); "getMotionObservationAllowed" -> exerciseMotion && allowed()
                 "getFineLocationGranted" -> permission; "getLifecycle" -> lifecycle; "getProcessInstanceId" -> "simulated-$runId"
                 "reporterId" -> actor; else -> null
             } } },
@@ -199,8 +207,14 @@ internal class MeasuredInputGuidanceFixture(private val initialNorthM: Double = 
                         override fun subscribeStatus(listener: GnssObservationListener): GnssObservationSubscription? = null
                         override fun subscribeMeasurements(listener: GnssObservationListener): GnssObservationSubscription? = null
                     }, onSnapshot = onSnapshot)
-                override fun pedestrianTracker(onMotion: (PedestrianStationaryDecision) -> Unit): AndroidPedestrianMotionTracker =
-                    error("Physical motion registration is outside this test")
+                override fun pedestrianTracker(onMotion: (PedestrianStationaryDecision) -> Unit): AndroidPedestrianMotionTracker {
+                    check(exerciseMotion) { "Unexpected motion registration" }
+                    return AndroidPedestrianMotionTracker(object : MotionSensorRegistration {
+                        override fun hasSensor(type: Int) = type == Sensor.TYPE_ACCELEROMETER || type == Sensor.TYPE_GYROSCOPE
+                        override fun register(listener: SensorEventListener, type: Int) = true
+                        override fun unregister(listener: SensorEventListener?) = Unit
+                    }, onDecision = onMotion)
+                }
                 override val profileStoreAvailable = false
                 override fun profileStore(): AndroidPedestrianProfileStore = error("Persistent profiles forbidden")
                 override fun mock(location: Location): Boolean = error("This stream supplies immutable decoded observations, never Android mock locations")
@@ -216,6 +230,10 @@ internal class MeasuredInputGuidanceFixture(private val initialNorthM: Double = 
             } } },
             { port<PositioningActivityEffects> { name, args -> when (name) {
                 "stopFieldSession" -> true; "navigationStatus" -> { status(args[0] as String); Unit }
+                "refreshCalibration" -> {
+                    if (exerciseMotion) calibrationView.text = "Calibration ${++calibrationUiWrites}"
+                    Unit
+                }
                 "cleanupWarning" -> throw (args[0] as RuntimeException); else -> null
             } } }),
         GpsAssemblyBindings({ gpsGate }, { object : ContinuousGpsSession.EvidenceWriter {
@@ -363,7 +381,9 @@ internal class MeasuredInputGuidanceFixture(private val initialNorthM: Double = 
         }
     }
 
-    fun installRoute(approach: Boolean = false) = onMain {
+    fun installRoute(approach: Boolean = false) = onMain { installRouteOnMain(approach) }
+
+    private fun installRouteOnMain(approach: Boolean) {
         val route = WalkingRoute("STAIR_AVOID", WalkingRouteSummary(700, 700),
             listOf(point(0.0, 0.0), point(600.0, 0.0), point(600.0, 100.0)), listOf(
                 WalkingRouteGuidePoint(0, point(0.0, 0.0), "출발", 0, 700, bearingDeg = 90f, turnType = 200, pointType = "SP"),
@@ -374,6 +394,37 @@ internal class MeasuredInputGuidanceFixture(private val initialNorthM: Double = 
         graph.acquisition.value.installRequestedRoute(route, route.polyline.last(),
             requireNotNull(graph.positioning.value.trustedLocation), null, "user_destination", approach)
         report("ROUTE_INSTALLED", "simulated=true approach=$approach original_fix_ms=${graph.positioning.value.trustedLocation?.elapsedRealtimeMs}")
+    }
+
+    fun installRouteDuringMotionBurst() {
+        val routeStarted = CountDownLatch(1)
+        var writesAtBurstStart = 0
+        var writesAtRouteStart = 0
+        onMain {
+            val tracker = requireNotNull(graph.positioning.value.motionTracker)
+            writesAtBurstStart = calibrationUiWrites
+            // Model the route continuation already waiting while Android drains a batch of sensor events.
+            callbacks.post(Runnable {
+                writesAtRouteStart = calibrationUiWrites
+                installRouteOnMain(approach = false)
+                routeStarted.countDown()
+            })
+            val endNs = SystemClock.elapsedRealtimeNanos()
+            val gravity = floatArrayOf(0f, 0f, 9.8f)
+            val rotation = floatArrayOf(0f, 0f, .01f)
+            repeat(120) { index ->
+                val accel = index % 2 == 0
+                assertTrue(tracker.onSensorSample(if (accel) Sensor.TYPE_ACCELEROMETER else Sensor.TYPE_GYROSCOPE,
+                    if (accel) gravity else rotation, endNs - (120 - index) * 4_000_000L, endNs))
+            }
+            assertEquals("Sensor delivery must not render the guide on the main thread", writesAtBurstStart, calibrationUiWrites)
+        }
+        assertTrue("Route continuation waited behind calibration rendering", routeStarted.await(3, TimeUnit.SECONDS))
+        assertEquals(writesAtBurstStart, writesAtRouteStart)
+        await("coalesced calibration text after the route starts", 3_000L) {
+            calibrationView.text.toString() == "Calibration ${writesAtBurstStart + 1}"
+        }
+        report("MOTION_UI_COALESCED", "simulated_samples=120 route_before_render=true calibration_writes=1")
     }
 
     fun firstStartedSpeech(): SpeechAttempt {

@@ -95,7 +95,7 @@ class GuidanceLocationLivenessTest {
                 unexpected(), unexpected(), unexpected(), unexpected(), unexpected(),
                 { error("GPS SDK outside numeric test") }, { error("Compass outside numeric test") },
                 { error("Guidance actuator outside numeric test") }, { error("Route HTTP outside numeric test") },
-                { error("Measurement time must not be replaced") }, { error("UI dispatch outside numeric test") })
+                { error("Measurement time must not be replaced") }, { error("UI dispatch outside numeric test") }, unexpected())
             private inline fun <reified T> unexpected(): T = Proxy.newProxyInstance(T::class.java.classLoader,
                 arrayOf(T::class.java)) { _, method, _ -> error("Unexpected boundary ${T::class.java.name}.${method.name}") } as T
             private val predicate by lazy { session() }

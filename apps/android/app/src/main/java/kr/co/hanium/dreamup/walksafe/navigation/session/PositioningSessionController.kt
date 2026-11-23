@@ -68,6 +68,7 @@ import kr.co.hanium.dreamup.walksafe.session.WalkSessionLifecycle
 import kr.co.hanium.dreamup.walksafe.session.mounting.MountingPositionFacts
 
 private const val GPS_DEGRADATION_CONFIRMATION_DURATION_MS = GuidanceRecoveryTiming.GPS_GRACE_MS
+private const val MOTION_CALIBRATION_UI_INTERVAL_MS = 250L
 
 /** Single owner of collection identity, absolute/PDR estimate, accepted coordinates and calibration history. */
 internal class PositioningSessionController(
@@ -83,6 +84,7 @@ internal class PositioningSessionController(
     private val requests: () -> RouteAcquisitionController,
     private val elapsedRealtimeMs: () -> Long,
     private val postToUi: (() -> Unit) -> Unit,
+    private val callbacks: RouteCallbackScheduler,
 ) {
     interface Scope {
         fun currentOwner(): LocationCollectionOwner?
@@ -734,11 +736,17 @@ internal class PositioningSessionController(
             return
         }
         if (pedestrianMotionTracker == null) {
+            fun motionCurrent() = scope.motionObservationAllowed &&
+                isLocationCallbackCurrent(owner, generation, callback) &&
+                isPositioningCollectionCurrent(binding) &&
+                binding.coordinator.currentUserMotionOwner() == motionOwner
+            var calibrationRefreshPending = false
+            val refreshCalibrationUi = Runnable {
+                calibrationRefreshPending = false
+                if (motionCurrent()) effects.refreshCalibration()
+            }
             pedestrianMotionTracker = sources.pedestrianTracker motion@{ decision ->
-                if (!scope.motionObservationAllowed || !isLocationCallbackCurrent(owner, generation, callback) ||
-                    !isPositioningCollectionCurrent(binding) ||
-                    binding.coordinator.currentUserMotionOwner() != motionOwner
-                ) return@motion
+                if (!motionCurrent()) return@motion
                 val nowMs = elapsedRealtimeMs()
                 val userMotion = binding.coordinator.observeUserMotion(
                     decision,
@@ -747,7 +755,12 @@ internal class PositioningSessionController(
                     expectedMotionOwner = motionOwner,
                 )
                 applyUserMotionState(userMotion)
-                effects.refreshCalibration()
+                // Keep motion and ZUPT current; only coalesce the expensive guidance presentation.
+                // Posting with a delay also lets already queued route and input work run first.
+                if (!calibrationRefreshPending) {
+                    calibrationRefreshPending = true
+                    callbacks.postDelayed(refreshCalibrationUi, MOTION_CALIBRATION_UI_INTERVAL_MS)
+                }
                 if (!userMotion.zeroVelocityUpdateAllowed) {
                     lastPositionZuptAtElapsedMs = null
                 }

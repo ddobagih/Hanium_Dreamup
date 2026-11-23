@@ -55,7 +55,7 @@ internal class NavigationSessionComposition(
                 override fun refreshCompassPresentation() = activityEffects.refreshCompassPresentation()
                 override fun cleanupWarning(failure: RuntimeException) = activityEffects.cleanupWarning(failure)
             }, diagnostics.value, { gps.value }, { compass.value }, { guidance.value }, { acquisition.value },
-            elapsedRealtimeMs, postToUi)
+            elapsedRealtimeMs, postToUi, resources.callbacks())
     }
 
     val gps: Lazy<ContinuousGpsSession> = lazy {

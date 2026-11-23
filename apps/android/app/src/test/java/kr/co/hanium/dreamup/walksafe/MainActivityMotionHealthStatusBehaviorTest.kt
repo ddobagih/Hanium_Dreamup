@@ -143,8 +143,6 @@ class MainActivityMotionHealthStatusBehaviorTest {
         assertTrue(refresh.contains("display.updateCurrentGuidance(message + \"\\n\" + currentMotionEvidenceStatusMessage())"))
         assertTrue(motionBinding.contains("override fun updateCurrentGuidance(message: String) = updateNativeGuidanceStatus(currentNativeGuidancePresentation(), message)"))
         assertTrue(source.contains("latestStepCount = steps\n                            refreshWalkingCalibrationDiagnostics()"))
-        val sensor = MainActivityRefactorSource.function(source, "private fun startPositioningObservationSources(")
-        assertTrue(sensor.contains("applyUserMotionState(userMotion)\n                effects.refreshCalibration()"))
         assertTrue(MainActivityRefactorSource.factory(source, "createNavigationSessions").contains("override fun refreshCalibration() = refreshWalkingCalibrationDiagnostics()"))
         val ui = refresh
         assertFalse(ui.contains("updateNavigationStatus("))
