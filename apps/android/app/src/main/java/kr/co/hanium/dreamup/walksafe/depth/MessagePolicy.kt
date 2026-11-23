@@ -100,7 +100,10 @@ class MessagePolicy(
             isTactileClass(result.className) -> tactileMessage(result)
             else -> metricOrPseudoObstacleMessage(result)
         }
-        return applyRateLimit(candidate, result, nowMs)
+        val labelled = if (result.source.isControlledEmulatorPolicyInput() && candidate.userFacing.message != null)
+            candidate.copy(userFacing = candidate.userFacing.copy(message =
+                "시험 입력입니다. 실제 측정 거리가 아닙니다. " + candidate.userFacing.message)) else candidate
+        return applyRateLimit(labelled, result, nowMs)
     }
 
     private fun metricOrPseudoObstacleMessage(result: MetricDepthDecision): MessagePolicyDecision {
@@ -214,7 +217,8 @@ class MessagePolicy(
     /** Central gate that prevents pseudo or weak depth from becoming a spoken metric distance. */
     private fun hasReliableMetricDistance(result: MetricDepthDecision): Boolean {
         val distance = result.riskDistanceM
-        if (!result.source.trustedForStepGuidance || distance == null || !distance.isFinite() || distance <= 0f) return false
+        if ((!result.source.trustedForStepGuidance && !result.source.isControlledEmulatorPolicyInput()) ||
+            distance == null || !distance.isFinite() || distance <= 0f) return false
         val threshold = metricSourceThreshold(result.source)
         val stateKey = stateKeyFor(result)
         val wasActive = activeObstacleLevelByKey.containsKey(stateKey)
@@ -320,6 +324,7 @@ class MessagePolicy(
     }
 
     private fun metricSourceThreshold(source: DepthSource): Float {
+        if (source.isControlledEmulatorPolicyInput()) return 0.70f
         return config.metricSourceMinConfidence[source]?.coerceIn(0f, 1f) ?: 1f
     }
 

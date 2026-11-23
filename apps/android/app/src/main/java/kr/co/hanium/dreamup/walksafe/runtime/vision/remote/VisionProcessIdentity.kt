@@ -103,7 +103,16 @@ class AndroidVisionProcessObserver(context: Context) : DeviceCheckProcessObserve
             // kill(2), signal 0: existence/permission probe only. No process receives a terminating signal.
             Os.kill(process.pid, 0)
         } catch (error: ErrnoException) {
-            return if (error.errno == OsConstants.ESRCH) DeviceCheckProcessObservation.ABSENT else DeviceCheckProcessObservation.UNKNOWN
+            if (error.errno == OsConstants.ESRCH) return DeviceCheckProcessObservation.ABSENT
+            if (error.errno == OsConstants.EPERM || error.errno == OsConstants.EACCES) {
+                // Permission denial is not absence; only a positive differing-incarnation proof is.
+                val present = VisionProcessIdentity.capture(app, process.pid,
+                    VisionProcessIdentity.provider(process.bootIdentity))
+                if (VisionProcessIdentity.comparePresent(process, present) == DeviceCheckProcessObservation.ABSENT) {
+                    return DeviceCheckProcessObservation.ABSENT
+                }
+            }
+            return DeviceCheckProcessObservation.UNKNOWN
         } catch (_: Throwable) { return DeviceCheckProcessObservation.UNKNOWN }
         return VisionProcessIdentity.comparePresent(process,
             VisionProcessIdentity.capture(app, process.pid, VisionProcessIdentity.provider(process.bootIdentity)))

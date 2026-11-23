@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.depth
 
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import java.util.Collections
 
@@ -11,12 +12,13 @@ class UnknownObjectFeedbackBatch internal constructor(
     val completedAtElapsedRealtimeMs: Long,
     val sourceEpoch: WalkRuntimeEpoch,
     outputs: List<TrackedObjectDepth>,
+    private val maximumSourceAgeMs: Long = UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS,
 ) {
     val outputs: List<TrackedObjectDepth> = Collections.unmodifiableList(outputs.map { output ->
         output.copy(polygonNorm = Collections.unmodifiableList(output.polygonNorm.toList()))
     })
     val validUntilElapsedRealtimeMs: Long =
-        sourceCapturedAtElapsedRealtimeNs / 1_000_000L + UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS
+        sourceCapturedAtElapsedRealtimeNs / 1_000_000L + maximumSourceAgeMs
 
     fun isFreshAt(nowElapsedRealtimeMs: Long): Boolean =
         nowElapsedRealtimeMs >= completedAtElapsedRealtimeMs &&
@@ -29,7 +31,7 @@ class UnknownObjectFeedbackBatch internal constructor(
         if (retained.isEmpty()) return null
         return UnknownObjectFeedbackBatch(
             sourceFrameId, sourceTimestampMs, sourceCapturedAtElapsedRealtimeNs,
-            completedAtElapsedRealtimeMs, sourceEpoch, retained,
+            completedAtElapsedRealtimeMs, sourceEpoch, retained, maximumSourceAgeMs,
         )
     }
 }
@@ -39,7 +41,11 @@ class UnknownObjectFeedbackBatch internal constructor(
  * Source freshness and speech admission use elapsed time; motion uses the source frame clock.
  * Delivery cooldown/priority/terminal ownership stays with WalkSafeFeedbackPolicy and the actuator.
  */
-class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
+class UnknownObjectFeedbackPolicy(
+    stepLengthM: Float = 0.65f,
+    private val maximumSourceAgeMs: Long = MAX_SOURCE_AGE_MS,
+    private val frozenProximityOnly: Boolean = false,
+) {
     private val messages = MessagePolicy(
         stepLengthM = stepLengthM,
         config = MessagePolicyConfig(rateLimit = MessageRateLimitConfig(0L, 0L, 0L)),
@@ -62,13 +68,18 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
             sourceFrameId / 1_000_000L != sourceTimestampMs ||
             sourceCapturedAtElapsedRealtimeNs < 0L ||
             completedAtElapsedRealtimeMs < capturedAtMs || completedAtElapsedRealtimeMs > nowElapsedRealtimeMs ||
-            nowElapsedRealtimeMs - capturedAtMs !in 0L..MAX_SOURCE_AGE_MS
+            nowElapsedRealtimeMs - capturedAtMs !in 0L..maximumSourceAgeMs
         ) return null
         val admitted = outputs.filter { output ->
             output.className == CLASS_NAME && output.trackId.isNotBlank() &&
                 output.frameId == sourceFrameId && output.timestampMs == sourceTimestampMs &&
-                (output.walkingObstacleCandidate || output.trackId in qualifiedDisplayTrackIds) && hasMeasuredDistance(output) &&
-                output.rayDistanceM?.let { it.isFinite() && it > 0f && it <=
+                (output.walkingObstacleCandidate || output.trackId in qualifiedDisplayTrackIds) &&
+                hasMeasuredDistance(output, requireConfidence = !(frozenProximityOnly && output.walkingObstacleCandidate)) &&
+                if (frozenProximityOnly && output.walkingObstacleCandidate) {
+                    // An independent measurement keeps its actual capture; the demo's shared
+                    // projection, not the checked display corridor/range, decides warning range.
+                    output.depthObservedAtMs == sourceTimestampMs && output.sourceObservedAtElapsedRealtimeMs == capturedAtMs
+                } else output.rayDistanceM?.let { it.isFinite() && it > 0f && it <=
                     if (output.trackId in qualifiedDisplayTrackIds)
                         kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownWalkingObstaclePolicy.MAX_MEASURED_DISPLAY_DISTANCE_M
                     else kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownWalkingObstaclePolicy.MAX_WARNING_DISTANCE_M } == true
@@ -85,17 +96,17 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
             val safeMotion = if (attributed) motion else ObjectMotionEstimate()
             val safeObjectMotion = if (attributed) output.objectMotion else ObjectMotion.UNKNOWN
             val warningAllowed = output.walkingObstacleCandidate &&
-                (output.rayDistanceM ?: Float.POSITIVE_INFINITY) <=
-                kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownWalkingObstaclePolicy.MAX_WARNING_DISTANCE_M
+                (frozenProximityOnly || (output.rayDistanceM ?: Float.POSITIVE_INFINITY) <=
+                    kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownWalkingObstaclePolicy.MAX_WARNING_DISTANCE_M)
             output.copy(
                 walkingObstacleCandidate = warningAllowed,
                 sourceValidUntilElapsedRealtimeMs = minOf(
                     output.sourceValidUntilElapsedRealtimeMs ?: Long.MAX_VALUE,
-                    capturedAtMs + MAX_SOURCE_AGE_MS,
+                    capturedAtMs + maximumSourceAgeMs,
                 ),
                 sourceObservedAtElapsedRealtimeMs = minOf(output.sourceObservedAtElapsedRealtimeMs ?: capturedAtMs, capturedAtMs),
-                sourceMaxAgeMs = minOf(output.sourceMaxAgeMs ?: MAX_SOURCE_AGE_MS, MAX_SOURCE_AGE_MS),
-                userFacing = if (!warningAllowed) UserFacingDepth(null, MessageLevel.NONE, null) else messages.buildUserFacing(
+                sourceMaxAgeMs = minOf(output.sourceMaxAgeMs ?: maximumSourceAgeMs, maximumSourceAgeMs),
+                userFacing = if (!warningAllowed || frozenProximityOnly) UserFacingDepth(null, MessageLevel.NONE, null) else messages.buildUserFacing(
                     MetricDepthDecision(
                         className = CLASS_NAME,
                         source = output.source,
@@ -114,7 +125,7 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
         if (admitted.isEmpty()) return null
         return UnknownObjectFeedbackBatch(
             sourceFrameId, sourceTimestampMs, sourceCapturedAtElapsedRealtimeNs,
-            completedAtElapsedRealtimeMs, sourceEpoch, admitted,
+            completedAtElapsedRealtimeMs, sourceEpoch, admitted, maximumSourceAgeMs,
         )
     }
 
@@ -141,7 +152,7 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
             return listOfNotNull(current) + retained
         }
 
-        internal fun hasMeasuredDistance(output: TrackedObjectDepth): Boolean {
+        internal fun hasMeasuredDistance(output: TrackedObjectDepth, requireConfidence: Boolean = true): Boolean {
             val minimumSamples = when (output.source) {
                 DepthSource.ARCORE_RAW_DEPTH -> 30
                 DepthSource.ARCORE_FULL_DEPTH -> 50
@@ -151,11 +162,14 @@ class UnknownObjectFeedbackPolicy(stepLengthM: Float = 0.65f) {
                 output.riskDistanceM?.let { it.isFinite() && it > 0f } == true &&
                 output.validSampleCount >= minimumSamples &&
                 output.validSampleRatio.isFinite() && output.validSampleRatio > 0f &&
-                output.confidence.finalScore.isFinite() && output.confidence.hardGate > 0f &&
-                output.confidence.freshnessQuality.isFinite() && output.confidence.freshnessQuality > 0f
+                (!requireConfidence || output.confidence.finalScore.isFinite() && output.confidence.hardGate > 0f &&
+                    output.confidence.freshnessQuality.isFinite() && output.confidence.freshnessQuality > 0f)
         }
 
         const val CLASS_NAME = "unnamed-obstacle"
         const val MAX_SOURCE_AGE_MS = 800L
+
+        internal fun liveSourceMaxAgeMs(noDeviceCheck: Boolean): Long =
+            if (noDeviceCheck) DEMO_MEASURED_WARNING_MAX_AGE_MS else MAX_SOURCE_AGE_MS
     }
 }

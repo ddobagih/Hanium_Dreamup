@@ -21,6 +21,251 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionReleaseReceipt
 
 /** Real FastSam model/post owners; release futures are driven by a controlled test engine. */
 class UnknownRuntimeServiceOwnerTest {
+    /** Real transition controller -> actual Main cancellation method -> real owner/factory/start.
+     * Only unrelated transition outputs and native engine effects are controlled. */
+    @Test fun walkTransitionMainCancellationKeepsTheSamePendingAndReadyWalkingService() {
+        for (phase in listOf("pending", "factory", "callback", "ready")) {
+            val f = Fixture()
+            val transition = MainCancellationTransition(f.owner)
+            f.native.loadEntered = CountDownLatch(1)
+            f.native.releaseLoad = CountDownLatch(1)
+            if (phase == "factory") f.beforeServiceReturned = { transition.repeatActive() }
+            var service: FastSamRuntimeService<UnknownRuntimeAttachment>? = null
+            try {
+                f.start()
+                service = requireNotNull(f.owner.loadingService)
+                assertTrue(f.native.loadEntered.await(3, TimeUnit.SECONDS))
+                val future = service.start()
+                assertFalse(future.isDone)
+                if (phase == "pending") transition.repeatActive()
+                assertSame("$phase must retain the original preparation", service, f.owner.loadingService)
+                assertFalse(service.stats().stopping)
+                f.native.releaseLoad.countDown()
+                future.get(3, TimeUnit.SECONDS)
+                f.awaitQueue(1)
+                if (phase == "callback") transition.repeatActive()
+                f.drain()
+                assertSame("$phase must adopt the SAME readiness future", service, f.owner.currentService)
+                if (phase == "ready") transition.repeatActive()
+                assertSame(service, f.owner.serviceForWalkingSource(f.source()))
+                f.start()
+                assertEquals("No duplicate factory/OPEN", 1, f.native.creations.get())
+                assertTrue(f.trace(), f.trace().contains("ADOPTED"))
+                assertFalse(f.trace(), f.trace().contains("CALLBACK_NOT_OWNED"))
+                transition.end()
+                assertTrue(f.owner.releaseBeforePrimaryCalibrationAsync().toCompletableFuture().get(3, TimeUnit.SECONDS))
+                service.releasedFuture().get(3, TimeUnit.SECONDS)
+                f.drain()
+                assertEquals("END closes actual native owner once", 1, f.native.nativeCloses.get())
+            } finally {
+                f.native.releaseLoad.countDown()
+                f.owner.releaseBeforePrimaryCalibrationAsync().toCompletableFuture().get(3, TimeUnit.SECONDS)
+                service?.releasedFuture()?.get(3, TimeUnit.SECONDS)
+                f.drain()
+            }
+        }
+    }
+
+    @Test fun mainCalibrationCancellationReleasesOnlyExplicitLoadingAndKeepsThePhysicalFence() {
+        val f = Fixture()
+        f.native.loadEntered = CountDownLatch(1)
+        f.native.releaseLoad = CountDownLatch(1)
+        f.prepare()
+        val service = requireNotNull(f.owner.loadingService)
+        assertTrue(f.native.loadEntered.await(3, TimeUnit.SECONDS))
+        try {
+            MainCancellationTransition(f.owner).repeatActive()
+            assertTrue(service.stats().stopping)
+            assertTrue(f.owner.closing)
+            assertFalse(service.releasedFuture().isDone)
+            f.start()
+            assertEquals(1, f.native.creations.get())
+        } finally {
+            f.mayStart = false
+            f.native.releaseLoad.countDown()
+            service.releasedFuture().get(3, TimeUnit.SECONDS)
+            f.awaitQueue(1); f.drain()
+        }
+        assertNull(f.owner.currentService)
+        assertFalse(f.owner.closing)
+        assertEquals(1, f.native.nativeCloses.get())
+    }
+
+    @Test fun transitionCleanupDoesNotHideActualNativeFailureOrAuthorizeRetiredSources() {
+        for (retire in listOf("failure", "source", "actor", "epoch", "foreground")) {
+            val f = Fixture()
+            f.native.loadEntered = CountDownLatch(1)
+            f.native.releaseLoad = CountDownLatch(1)
+            if (retire == "failure") f.native.loadFailure = IllegalStateException("actual fixture OPEN failed")
+            f.start()
+            val service = requireNotNull(f.owner.loadingService)
+            assertTrue(f.native.loadEntered.await(3, TimeUnit.SECONDS))
+            MainCancellationTransition(f.owner).repeatActive()
+            when (retire) {
+                "source" -> f.generation++
+                "actor", "foreground" -> f.mayStart = false
+                "epoch" -> f.sourceCurrent = false
+            }
+            f.native.releaseLoad.countDown()
+            runCatching { service.start().get(3, TimeUnit.SECONDS) }
+            f.awaitQueue(1); f.drain()
+            service.releasedFuture().get(3, TimeUnit.SECONDS)
+            f.drain()
+            assertNull(retire, f.owner.currentService)
+            assertFalse(f.trace(), f.trace().contains("ADOPTED"))
+            assertEquals(1, f.native.creations.get())
+            if (retire == "failure") assertTrue(f.trace(), f.trace().contains("ADOPT_START_ERROR"))
+            assertTrue(f.owner.releaseBeforePrimaryCalibrationAsync().toCompletableFuture().get(3, TimeUnit.SECONDS))
+        }
+    }
+
+    private class MainCancellationTransition(owner: UnknownRuntimeServiceOwner) {
+        private val main = kr.co.hanium.dreamup.walksafe.MainActivity()
+        private val gateway = kr.co.hanium.dreamup.walksafe.session.runtime.GatewayFixture()
+        init {
+            kr.co.hanium.dreamup.walksafe.MainActivity::class.java.getDeclaredField("unknownServiceOwnerLazy")
+                .apply { isAccessible = true }.set(main, lazyOf(owner))
+            gateway.active()
+        }
+        private inline fun <reified T> port(crossinline action: (String, Array<out Any?>?) -> Any?): T =
+            java.lang.reflect.Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
+                action(method.name, args)
+            } as T
+        private val controller = kr.co.hanium.dreamup.walksafe.session.runtime.WalkSessionTransitionController(
+            { gateway.lifecycle }, gateway.authority, gateway.controller, { gateway.account },
+            port<kr.co.hanium.dreamup.walksafe.session.runtime.WalkTransitionEffects> { name, args ->
+                if (name == "cancelDeviceRuntimeCalibration") {
+                    try {
+                        kr.co.hanium.dreamup.walksafe.MainActivity::class.java
+                            .getDeclaredMethod(name, String::class.java).apply { isAccessible = true }.invoke(main, args!![0])
+                    } catch (e: java.lang.reflect.InvocationTargetException) { throw e.targetException }
+                }
+                Unit
+            },
+            port<kr.co.hanium.dreamup.walksafe.session.runtime.WalkTransitionReports> { _, _ -> Unit },
+            port<kr.co.hanium.dreamup.walksafe.session.runtime.WalkTransitionDiagnostics> { name, _ -> if (name == "available") false else Unit })
+        fun repeatActive() {
+            val transition = controller.transitionWalkSession(kr.co.hanium.dreamup.walksafe.session.WalkSessionEvent.EnteredForeground)
+            assertFalse("Exact unchanged ACTIVE repeat still calls Main calibration cleanup", transition.changed)
+            assertEquals(kr.co.hanium.dreamup.walksafe.session.WalkSessionState.ACTIVE, transition.current.state)
+        }
+        fun end() { controller.transitionWalkSession(kr.co.hanium.dreamup.walksafe.session.WalkSessionEvent.EndRequested) }
+    }
+
+    @Test fun actualAndroidConstructorFailureIsDistinctFromContextResolutionFailure() {
+        val f = Fixture()
+        var reads = 0
+        f.walkingFactory = AndroidUnknownRuntimeFactory({ reads++; android.content.ContextWrapper(null) },
+            { error("Activity supplier must stay cold") }, Executor { it.run() })
+        // Host Android stub has SDK_INT=0: exercise the REAL public constructor and its retained
+        // API guard, not native initialization. This is not an Android or installed-run repro.
+        val failure = runCatching { f.start() }.exceptionOrNull()
+        assertTrue(failure.toString(), failure is IllegalArgumentException)
+        assertEquals(1, reads)
+        val trace = f.trace()
+        assertTrue(trace, trace.contains("CONTEXT_RETURNED"))
+        assertTrue(trace, trace.contains("CONSTRUCTOR_ENTER"))
+        assertTrue(trace, trace.contains("CONSTRUCTOR_THROW\tILLEGAL_ARGUMENT"))
+        assertTrue(trace, trace.contains("FACTORY_THROW\tILLEGAL_ARGUMENT"))
+        assertFalse(trace, trace.contains("CONSTRUCTOR_RETURNED"))
+    }
+
+    @Test fun actualAndroidFactoryContextReentryIsJoinedToTheOriginalOwnerRequest() {
+        val f = Fixture()
+        var contextReads = 0
+        val thrown = LinkageError("fixture error, never export this text")
+        f.walkingFactory = AndroidUnknownRuntimeFactory({
+            contextReads++
+            f.owner.releaseBeforePrimaryCalibrationAsync()
+            throw thrown
+        }, { error("Activity supplier must stay cold") }, Executor { it.run() })
+        assertSame(thrown, runCatching { f.start() }.exceptionOrNull())
+        assertEquals(1, contextReads)
+        val trace = f.trace()
+        assertTrue(trace, trace.contains("CONTEXT_ENTER"))
+        assertTrue(trace, trace.contains("CONTEXT_THROW\tLINKAGE"))
+        assertTrue(trace, trace.contains("CLEAR_PRIMARY_RELEASE"))
+        assertTrue(trace, trace.contains("FACTORY_THROW\tLINKAGE"))
+        assertFalse(trace, trace.contains("CONSTRUCTOR_ENTER"))
+        assertEquals(0, f.native.creations.get())
+        assertNull(f.owner.currentService)
+        assertNull(f.owner.loadingService)
+    }
+
+    @Test fun decisionRingIsBoundedAndSnapshotCannotReadOrReevaluateAStatefulSource() {
+        val trace = UnknownWalkingDiagnostics()
+        repeat(1000) { trace.record(4L, 9L, UnknownWalkingDecision.FACTORY_ENTER) }
+        val first = trace.exportText()
+        assertTrue(first, first.contains("overwritten=936"))
+        assertEquals(64, first.lineSequence().count { it.contains("FACTORY_ENTER") })
+        trace.record(5L, 10L, UnknownWalkingDecision.CLEAR_DETECTOR_CLOSE)
+        assertFalse(first.contains("CLEAR_DETECTOR_CLOSE"))
+        assertTrue(trace.exportText().contains("overwritten=937"))
+        val f = Fixture()
+        f.queueTuning = true
+        var reads = 0
+        val source = UnknownWalkingSource(Any(), Any(), "camera", 23L, WalkRuntimeEpoch("trace", 3L)) { reads++; true }
+        f.start(source)
+        val before = reads
+        repeat(100) { f.trace() }
+        assertEquals(before, reads)
+        f.owner.releaseLoadingIfPresent()
+        assertTrue(f.trace().contains("\t1\t23\tCLEAR_RELEASE_LOADING"))
+    }
+
+    @Test fun sameOwnerCaptureWrappersKeepOneIntentAndRetirementDoesNotMislabelTheNextOne() {
+        val f = Fixture()
+        f.queueTuning = true
+        repeat(100) { f.start() }
+        assertEquals(1, f.trace().lineSequence().count { it.contains("REQUEST_INSTALLED") })
+        f.owner.cancelCalibration("page_changed")
+        f.generation++
+        f.start()
+        val trace = f.trace()
+        assertTrue(trace, trace.contains("\t1\t1\tCALIBRATION_ONLY_SKIP_WALKING\tPAGE_CHANGED"))
+        assertTrue(trace, trace.contains("\t2\t2\tREQUEST_INSTALLED"))
+        f.owner.releaseBeforePrimaryCalibrationAsync()
+    }
+
+    /** Diagnostic coverage, NOT a claim that the installed constructor threw this fixture error. */
+    @Test fun constructorReentryAndErrorKeepOriginalRequestGenerationAndTypedCause() {
+        val f = Fixture()
+        val thrown = AssertionError("fixture-only constructor failure")
+        f.beforeServiceReturned = {
+            f.owner.cancelCalibration("guidance_start_requested")
+            throw thrown
+        }
+        assertSame(thrown, runCatching { f.start() }.exceptionOrNull())
+        val field = f.owner.javaClass.declaredFields.firstOrNull { it.name == "walkingDecisions" }
+        assertNotNull("Missing bounded original-decision trace for swallowed async constructor errors", field)
+        field!!.isAccessible = true
+        val trace = field.get(f.owner)
+        val text = trace.javaClass.getMethod("exportText").invoke(trace) as String
+        assertTrue(text, text.contains("FACTORY_ENTER"))
+        assertTrue(text, text.contains("CALIBRATION_ONLY_SKIP_WALKING"))
+        assertTrue(text, text.contains("GUIDANCE_START_REQUESTED"))
+        assertTrue(text, text.contains("FACTORY_THROW"))
+        assertTrue(text, text.contains("ASSERTION"))
+        assertFalse(text, text.contains("FACTORY_RETURNED"))
+        assertFalse(text, text.contains("fixture-only constructor failure"))
+        assertTrue(text, text.lineSequence().filter { it.contains("FACTORY_THROW") }.single().contains("\t1\t1\t"))
+    }
+
+    @Test fun originalSourceGuardDiagnosticIsBoundedAndDoesNotEvaluateTheGuardAgain() {
+        val f = Fixture()
+        var reads = 0
+        val source = UnknownWalkingSource(Any(), Any(), "camera", 1L, WalkRuntimeEpoch("guard", 1L)) { reads++; false }
+        f.start(source)
+        assertEquals(1, reads)
+        val counts = f.owner.javaClass.declaredFields.firstOrNull { it.name == "walkingDiagnosticCounts" }
+        assertNotNull("Record original source rejection, not a repeated diagnostic guard", counts)
+        counts!!.isAccessible = true
+        val values = counts.get(f.owner) as LongArray
+        assertEquals(1L, values.sum())
+        assertTrue(values.size <= 24)
+        assertEquals(0, f.native.creations.get())
+    }
+
     @Test fun asynchronousCalibrationReleaseReturnsBeforeCloseAndAcceptsOnlyTheActualReceipt() {
         val f = Fixture()
         val service = f.startAndAdopt()
@@ -977,6 +1222,11 @@ class UnknownRuntimeServiceOwnerTest {
         var configReads = 0
         var onBinding: () -> Unit = {}
         var beforeServiceReturned: () -> Unit = {}
+        var walkingFactory: UnknownRuntimeFactory? = null
+        fun trace(): String {
+            val field = owner.javaClass.getDeclaredField("walkingDecisions").apply { isAccessible = true }
+            return (field.get(owner) as UnknownWalkingDiagnostics).exportText()
+        }
         var onInvalidation: () -> Unit = {}
         var invalidations = 0
         var authorityReads = 0
@@ -1020,6 +1270,10 @@ class UnknownRuntimeServiceOwnerTest {
                 pendingMarks++; return true
             }
         }, object : UnknownRuntimeFactory {
+            override fun createWalkingService(epoch: Long, options: FastSamRuntimeOptions,
+                listener: FastSamRuntimeService.Listener<UnknownRuntimeAttachment>,
+                note: (UnknownWalkingDecision, UnknownWalkingDetail) -> Unit): FastSamRuntimeService<UnknownRuntimeAttachment> =
+                walkingFactory?.createWalkingService(epoch, options, listener, note) ?: createService(epoch, options, listener)
             override fun createService(epoch: Long, options: FastSamRuntimeOptions,
                 listener: FastSamRuntimeService.Listener<UnknownRuntimeAttachment>): FastSamRuntimeService<UnknownRuntimeAttachment> =
                 native.create(epoch, options.also(createdOptions::add), listener, this@Fixture::elapsedRealtimeNanos)

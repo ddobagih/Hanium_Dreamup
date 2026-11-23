@@ -49,6 +49,71 @@ internal class PostLoginDeviceCheckController(
             snapshot.sessionGeneration, snapshot.attemptGeneration, snapshot.state, snapshot.failure))
     }
     val snapshot: PostLoginDeviceCheckSnapshot get() = current
+    /** Read/preparation only; never implies measured PASS and never launches probes. */
+    private var startupVerificationSession: Pair<String?, Long?>? = null
+    private var startupVerificationFailed = false
+    private class StartupWait {
+        var task: DeviceCheckScheduledTask? = null
+    }
+    private var startupVerificationTimeout: StartupWait? = null
+    private fun retireStartupVerificationWait() {
+        val retired = startupVerificationTimeout
+        startupVerificationTimeout = null
+        retired?.task?.cancel()
+    }
+    /** Reuse the bounded runtime budget; an absent callback never leaves a permanent waiting UI. */
+    private fun boundStartupVerificationWait() {
+        if (!startupVerificationPending) {
+            retireStartupVerificationWait()
+            return
+        }
+        if (startupVerificationTimeout != null) return
+        val captured = currentSessionBinding() ?: return
+        val session = startupVerificationSession
+        val deadline = elapsedRealtimeMs() + config.overallTimeoutMs
+        scheduleStartupVerificationWait(captured, session, deadline)
+    }
+    private fun scheduleStartupVerificationWait(captured: PostLoginDeviceCheckBinding,
+        session: Pair<String?, Long?>?, deadline: Long) {
+        val wait = StartupWait()
+        startupVerificationTimeout = wait
+        var scheduling = true
+        val task = scheduler.schedule((deadline - elapsedRealtimeMs()).coerceAtLeast(0L)) {
+            dispatch {
+                if (startupVerificationTimeout !== wait) return@dispatch
+                startupVerificationTimeout = null
+                if (startupVerificationSession != session || !mayRestoreStartupResult(captured) ||
+                    !startupVerificationPending) return@dispatch
+                if (elapsedRealtimeMs() >= deadline || scheduling) {
+                    // A scheduler firing inline before its delay cannot supply a bounded wait.
+                    failStartupVerification(captured)
+                } else {
+                    scheduleStartupVerificationWait(captured, session, deadline)
+                }
+            }
+        }
+        scheduling = false
+        if (startupVerificationTimeout === wait) wait.task = task else task.cancel()
+    }
+    /** Terminal for this session only. Late callbacks may clean up, never restore or restart. */
+    fun failStartupVerification(binding: PostLoginDeviceCheckBinding) {
+        val live = currentSessionBinding() ?: return
+        if (live.actorId != binding.actorId || live.sessionGeneration != binding.sessionGeneration ||
+            live.attemptGeneration.coerceAtLeast(1L) != binding.attemptGeneration.coerceAtLeast(1L) ||
+            current.state != PostLoginDeviceCheckState.NOT_RUN) return
+        startupVerificationFailed = true
+        effects.refreshReadinessPresentation()
+    }
+    fun mayRestoreStartupResult(binding: PostLoginDeviceCheckBinding): Boolean {
+        val live = currentSessionBinding() ?: return false
+        return !startupVerificationFailed && live.actorId == binding.actorId &&
+            live.sessionGeneration == binding.sessionGeneration &&
+            live.attemptGeneration.coerceAtLeast(1L) == binding.attemptGeneration.coerceAtLeast(1L)
+    }
+    val startupVerificationPending: Boolean get() = !startupVerificationFailed && current.state == PostLoginDeviceCheckState.NOT_RUN &&
+        (savedResults.startupVerificationPending() || currentSessionBinding()?.takeIf {
+            !runtimeReady(it.copy(attemptGeneration = it.attemptGeneration.coerceAtLeast(1L)))
+        }?.actorId?.let(facts::resultBinding)?.let(savedResults::retainedResult) != null)
     var cameraDependentChecksDeferred: Boolean = false
         private set
     var permissionRequestCode: Int? = null
@@ -180,13 +245,20 @@ internal class PostLoginDeviceCheckController(
     fun bindSession(actorId: String?, sessionGeneration: Long?) {
         if (config.developmentQuickStartEnabled) return
         savedResults.bindSession(actorId, sessionGeneration)
+        val startupSession = actorId to sessionGeneration
+        if (startupVerificationSession != startupSession) {
+            startupVerificationSession = startupSession
+            startupVerificationFailed = false
+            retireStartupVerificationWait()
+            if (startupVerificationSession != startupSession) return
+        }
         val previous = current
         val bound = PostLoginDeviceCheckPolicy.bindSession(previous, actorId, sessionGeneration)
         // Session generations may stay equal while installation/hardware prerequisites change.
         // Revalidate the durable identity before retaining a passed in-memory snapshot.
         if (bound === previous && bound.passesFeatureGate) revalidateCompletedPrerequisites()
         val next = if (bound === previous) current else bound
-        val restored = if (actorId != null && sessionGeneration != null && next.state == PostLoginDeviceCheckState.NOT_RUN) {
+        val restored = if (!startupVerificationFailed && actorId != null && sessionGeneration != null && next.state == PostLoginDeviceCheckState.NOT_RUN) {
             facts.resultBinding(actorId)?.let(savedResults::restore)
         } else null
         val restoredSnapshot = restored?.let {
@@ -223,6 +295,7 @@ internal class PostLoginDeviceCheckController(
             probes.restoreMetricDepth(PostLoginMetricDepthState.PENDING)
             effects.applyCapabilityOverrides(PostLoginDeviceCheckCapabilityOverrides(null, null, null))
         }
+        boundStartupVerificationWait()
         maybeValidateStoredBinding()
         maybeStartStoredMetricRefresh()
         effects.refreshReadinessPresentation()
@@ -263,6 +336,7 @@ internal class PostLoginDeviceCheckController(
     }
 
     fun beginFromPrimaryAction() {
+        if (startupVerificationPending) return
         if (!savedResults.mayBeginAttempt()) {
             effects.showStatus("이전 점검 결과 확인 중", "이전 저장 결과의 확인이 끝난 뒤 다시 점검할 수 있습니다.")
             return

@@ -184,6 +184,73 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertFalse(f.policy.isDeliveryCurrent(action))
     }
 
+    @Test fun finiteExpiredReturnsNeverRetireTheOwnerAndANewerFreshFrameCanComplete() {
+        val f = Fixture()
+        f.run() // Establish a real accepted output before the unavailable interval.
+        f.now = 1_000L
+        f.image.timestampNs = 1_000_000_000L
+        f.lumaObserved = f.quality.copy(observedAtElapsedRealtimeMs = f.now)
+        f.detector.returnedAtMs = 3_250L
+        f.run()
+        assertTrue("Expiry is transient, not a physical model failure", f.failures.isEmpty())
+        assertEquals("Expired capture must not publish", 1, f.metadata.size)
+        assertTrue(f.owner.projection().available)
+        assertFalse(f.owner.projection().closing)
+        assertFalse(f.owner.projection().workInFlight)
+        f.now = 4_000L
+        f.image.timestampNs = 4_000_000_000L
+        f.lumaObserved = f.quality.copy(observedAtElapsedRealtimeMs = f.now)
+        f.detector.returnedAtMs = 4_100L
+        f.run()
+        assertEquals(3, f.detector.calls)
+        assertEquals(2, f.metadata.size)
+        assertTrue(f.failures.isEmpty())
+    }
+
+    @Test fun continuouslyReturnedSlowOutputsRemainUnavailableUntilANewFreshCapture() {
+        val f = Fixture()
+        f.run()
+        for (at in listOf(1_000L, 4_000L, 7_000L, 10_000L)) {
+            f.now = at
+            f.image.timestampNs = at * 1_000_000L
+            f.lumaObserved = f.quality.copy(observedAtElapsedRealtimeMs = at)
+            f.detector.returnedAtMs = at + 2_250L
+            f.run()
+            assertEquals(1, f.metadata.size)
+            assertTrue(f.owner.projection().available)
+            assertFalse(f.owner.projection().workInFlight)
+        }
+        assertEquals(4, f.unavailable.size)
+        assertTrue(f.failures.isEmpty())
+        f.now = 14_000L
+        f.image.timestampNs = 14_000_000_000L
+        f.lumaObserved = f.quality.copy(observedAtElapsedRealtimeMs = f.now)
+        f.detector.returnedAtMs = 14_100L
+        f.run()
+        assertEquals(2, f.metadata.size)
+        assertEquals(6, f.detector.calls)
+        assertTrue(f.failures.isEmpty())
+    }
+
+    @Test fun slowOwnedInferenceReachesOnlyAnOptedInControlledDistanceTrial() {
+        org.junit.Assume.assumeTrue(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+        for (ownsCompletion in listOf(true, false)) {
+            val f = Fixture()
+            f.now = 1_000L
+            f.image.timestampNs = 1_000_000_111L
+            f.lumaObserved = f.quality.copy(observedAtElapsedRealtimeMs = f.now)
+            f.detector.returnedAtMs = 3_250L
+            f.controlledSourceEnabled = true
+            f.firstCompletionCurrent = ownsCompletion
+            f.run()
+            assertEquals(if (ownsCompletion) listOf(1_000_000_111L to 1_000L) else emptyList(),
+                f.controlledCaptures)
+            assertEquals(1, f.unavailable.size)
+            assertTrue(f.metadata.isEmpty())
+            assertTrue(f.sampleObservedAtTimes.isEmpty())
+        }
+    }
+
     private class Fixture {
         val epoch = WalkRuntimeEpoch("fallback-body", 1L)
         val events = mutableListOf<String>()
@@ -204,10 +271,13 @@ class PrimaryCameraFallbackWorkerBodyTest {
         var imuObservedAtMs: Long? = null
         val gateTimes = mutableListOf<Long>()
         val sampleObservedAtTimes = mutableListOf<Long>()
+        var controlledSourceEnabled = false
+        val controlledCaptures = mutableListOf<Pair<Long, Long>>()
         val actions = mutableListOf<NonMetricObstacleAdvisoryAction>()
         val policy = AndroidNonMetricObstacleAdvisoryPolicy(NonMetricObstacleAdvisoryConfig(minStableFrames = 1, minStableMs = 0L))
         val metadata = mutableListOf<PrimaryCompletedInference>()
         val failures = mutableListOf<RuntimeException>()
+        val unavailable = mutableListOf<Pair<Int, WalkRuntimeEpoch>>()
         val completions = mutableListOf<Boolean>()
         val mainTasks = ArrayDeque<() -> Unit>()
         val presented = mutableListOf<Triple<WalkRuntimeEpoch, Int, Int>>()
@@ -244,7 +314,13 @@ class PrimaryCameraFallbackWorkerBodyTest {
                 override fun observe(epoch: WalkRuntimeEpoch, capturedAtElapsedRealtimeMs: Long,
                     observedAtElapsedRealtimeMs: Long, inferenceLatencyMs: Long) = true
                 override fun failure(error: RuntimeException, generation: Int, epoch: WalkRuntimeEpoch) { failures += error }
+                override fun outputUnavailable(generation: Int, epoch: WalkRuntimeEpoch) { unavailable += generation to epoch }
             }, object : PrimaryFallbackRecording<Int> {
+                override fun controlledSourceActive() = controlledSourceEnabled
+                override fun controlledSource(result: AndroidDetectionResult, timestampNs: Long, capturedAtElapsedRealtimeMs: Long) {
+                    assertSame(detector.result, result)
+                    controlledCaptures += timestampNs to capturedAtElapsedRealtimeMs
+                }
                 override fun analyzed(epoch: WalkRuntimeEpoch, fallbackGeneration: Int, deliveryOwner: Int) { events += "analyzed" }
                 override fun completed(event: PrimaryCompletedInference) { events += "metadata"; metadata += event }
                 override fun sample(result: AndroidDetectionResult, tier: AndroidLocalTactileTier, gate: NonMetricAdvisoryGate,

@@ -117,7 +117,10 @@ internal data class GroupedSamInput(val frozen: FrozenUnknownDepthCapture, val m
     internal var diagnostic: DistanceCut? = null
 }
 internal data class GroupedSamRow(val box: SamBox, val members: List<Int>, val namedLinks: List<Int>, val surfaceRangeM: Float?)
-internal data class GroupedSamDisplay(val count: Int, val rows: List<GroupedSamRow>)
+internal data class GroupedSamSource(val frameId: Long, val capturedAtMs: Long,
+    val width: Int, val height: Int, val turns: Int)
+internal data class GroupedSamDisplay(val count: Int, val rows: List<GroupedSamRow>,
+    val source: GroupedSamSource? = null)
 
 internal object GroupedSamAdapter {
     fun display(input: GroupedSamInput, live: () -> Boolean): GroupedSamDisplay? {
@@ -172,7 +175,8 @@ internal object GroupedSamAdapter {
             }
             GroupedSamRow(SamBox(b.l(), b.t(), b.r(), b.b()), g.members(), g.matchedYolo(), range)
         }
-        return GroupedSamDisplay(groups.size, rows).takeIf { live() }.also {
+        return GroupedSamDisplay(groups.size, rows, GroupedSamSource(token.frameId,
+            token.capturedElapsedNs / 1_000_000L, w, h, q)).takeIf { live() }.also {
             if (counts != null && counts.end == null) counts.end = if (it == null) End.RETIRED else End.SCAN_COMPLETE
         }
     }

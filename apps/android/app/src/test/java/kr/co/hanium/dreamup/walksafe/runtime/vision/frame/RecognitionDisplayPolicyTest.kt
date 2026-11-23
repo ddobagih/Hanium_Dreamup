@@ -13,12 +13,19 @@ class RecognitionDisplayPolicyTest {
             geometry, tracker.update(listOf(geometry), 1L).single(),
             LetterboxCoordinateMapper(ModelInputTransform(100, 100, 100, 100, 1f, 0f, 0f), ImageSize(100, 100))))
     }
-    @Test fun compatibleVehicleNameChangeAtTheSameBoxDoesNotAddASecondObject() {
-        assertTrue(hasRepresentedDetection(detection.copy(className = "bus"), listOf(output())))
-        assertTrue(hasRepresentedDetection(detection.copy(className = "passenger_car"), listOf(output())))
+    @Test fun sameClassAndEvenSameBoxDoNotBindWithoutTheExactSourceIndex() {
+        val first = output().copy(sourceDetectionIndex = 0)
+        val second = first.copy(sourceDetectionIndex = 1, trackId = "second")
+        assertSame(second, boundRecognitionOutput(listOf(first, second), 1L, 1L, 1, detection))
+        assertNull(boundRecognitionOutput(listOf(first), 1L, 1L, 1, detection))
+        assertNull(boundRecognitionOutput(listOf(first.copy(sourceDetectionIndex = null)), 1L, 1L, 0, detection))
     }
-    @Test fun adjacentVehicleAndUnrelatedClassAreNotCollapsedByNameOrPositionAlone() {
-        assertFalse(hasRepresentedDetection(detection.copy(bboxNorm = RectNorm(.6f, .2f, .3f, .4f)), listOf(output())))
-        assertFalse(hasRepresentedDetection(detection.copy(className = "person"), listOf(output())))
+    @Test fun frameTimestampClassAndUniqueOwnerAreRequired() {
+        val first = output().copy(sourceDetectionIndex = 0)
+        assertSame(first, boundRecognitionOutput(listOf(first), 1L, 1L, 0, detection.copy(className = "bus")))
+        assertNull(boundRecognitionOutput(listOf(first), 2L, 1L, 0, detection))
+        assertNull(boundRecognitionOutput(listOf(first), 1L, 2L, 0, detection))
+        assertNull(boundRecognitionOutput(listOf(first), 1L, 1L, 0, detection.copy(className = "person")))
+        assertNull(boundRecognitionOutput(listOf(first, first.copy(trackId = "other")), 1L, 1L, 0, detection))
     }
 }

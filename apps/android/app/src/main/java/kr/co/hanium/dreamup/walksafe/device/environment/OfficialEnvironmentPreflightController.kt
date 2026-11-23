@@ -48,14 +48,22 @@ internal class OfficialEnvironmentPreflightController(
     private var timeout: Runnable? = null
     var cameraCleanupPending = false
         private set
-    private var afterCameraRelease: (() -> Unit)? = null
+    private class CameraReleaseAttempt(var after: (() -> Unit)?) {
+        var resources: OfficialEnvironmentCameraResources? = null
+        val releaseClaim = AtomicBoolean(false)
+        val terminal = AtomicBoolean(false)
+        var barrierTimedOut = false
+        var preparationFailed = false
+        lateinit var deadline: Runnable
+    }
+    private var cameraReleaseAttempt: CameraReleaseAttempt? = null
     private var readyGraceGeneration = -1L
 
     val separateGpsActive: Boolean get() = gpsRequest != null
 
     fun markFailed() { phase = OfficialEnvironmentPreflightPhase.FAILED }
     fun prepareAttempt() { phase = OfficialEnvironmentPreflightPhase.IDLE; readyGraceGeneration = -1L }
-    fun discardAfterRelease() { afterCameraRelease = null }
+    fun discardAfterRelease() { cameraReleaseAttempt?.after = null }
     fun resetReadyGrace() { readyGraceGeneration = -1L }
     fun invalidateGeneration() { gpsGeneration += 1L }
 
@@ -87,7 +95,7 @@ internal class OfficialEnvironmentPreflightController(
     }
 
     fun startCamera(epoch: WalkRuntimeEpoch): Boolean {
-        if (cameraActive || cameraCleanupPending || !facts.foreground()) return false
+        if (cameraActive || cameraReleaseAttempt != null || cameraCleanupPending || !facts.foreground()) return false
         val lifecycle = facts.lifecycle()
         if (lifecycle.epoch != epoch ||
             lifecycle.state !in setOf(WalkSessionState.READY, WalkSessionState.PAUSED) || !facts.cameraProfilePresent()
@@ -147,7 +155,8 @@ internal class OfficialEnvironmentPreflightController(
     }
 
     fun stopCamera(releaseMountingSensor: Boolean = true, onReleased: (() -> Unit)? = null) {
-        if (onReleased != null) afterCameraRelease = onReleased
+        val pending = cameraReleaseAttempt
+        if (pending != null && !pending.terminal.get() && onReleased != null) pending.after = onReleased
         var stopped = false
         synchronized(evidence.observationLock) {
             if (cameraActive) { cameraActive = false; cameraGeneration += 1L; stopped = true }
@@ -155,46 +164,64 @@ internal class OfficialEnvironmentPreflightController(
         if (releaseMountingSensor) effects.stopMountingSensorIfInitialized()
         if (!stopped) {
             stopGps()
-            if (!cameraCleanupPending) { val after = afterCameraRelease; afterCameraRelease = null; after?.invoke() }
+            if (cameraReleaseAttempt == null && !cameraCleanupPending) onReleased?.invoke()
             return
         }
         if (queue.uiReady()) timeout?.let(queue::removeUi)
         timeout = null
-        val resources = camera.detachOwnedResources()
-        resources?.clearAnalyzer()
+        // Install the owner before detaching or calling any platform effect that can throw.
+        val attempt = CameraReleaseAttempt(onReleased)
+        cameraReleaseAttempt = attempt
+        cameraCleanupPending = true
+        try { attempt.resources = camera.detachOwnedResources() }
+        catch (_: RuntimeException) { finishCameraRelease(attempt, false); return }
+        val resources = attempt.resources
+        runCatching { resources?.clearAnalyzer() }.onFailure { attempt.preparationFailed = true }
         stopGps()
-        val releaseClaim = AtomicBoolean(false)
-        val barrierTimedOut = AtomicBoolean(false)
         lateinit var release: Runnable
         lateinit var deadline: Runnable
         release = Runnable {
-            if (!releaseClaim.compareAndSet(false, true)) return@Runnable
-            queue.removeRelease(deadline)
-            resources?.unbindOwned()
-            camera.moveLifecycleToCreatedIfInitialized()
-            camera.awaitClosed(resources) { closed ->
-                cameraCleanupPending = false
-                val after = afterCameraRelease
-                afterCameraRelease = null
-                if (closed && !barrierTimedOut.get()) after?.invoke()
-                else {
-                    camera.markSharedReleaseBlocked()
-                    effects.cancelRuntimeCameraHandoff()
-                    phase = OfficialEnvironmentPreflightPhase.FAILED
-                    evidence.markCameraFailure("CAMERA_RELEASE_TIMED_OUT")
-                    if (facts.walkRuntimeActive()) effects.enterSafetyStop("camera_release_timed_out")
-                    else if (facts.uiAlive()) {
-                        effects.refreshEnvironmentAndReadiness()
-                        effects.showStatus("카메라 정리 실패", "카메라 자원이 닫히지 않아 다음 단계를 시작하지 않았습니다. 앱을 다시 시작한 뒤 점검하세요.")
-                    }
+            if (cameraReleaseAttempt !== attempt || attempt.terminal.get() ||
+                !attempt.releaseClaim.compareAndSet(false, true)) return@Runnable
+            try {
+                queue.removeRelease(deadline)
+                resources?.unbindOwned()
+                camera.moveLifecycleToCreatedIfInitialized()
+                camera.awaitClosed(resources) { closed ->
+                    finishCameraRelease(attempt, closed && !attempt.barrierTimedOut && !attempt.preparationFailed)
                 }
-            }
+            } catch (_: RuntimeException) { finishCameraRelease(attempt, false) }
         }
-        deadline = Runnable { barrierTimedOut.set(true); release.run() }
+        deadline = Runnable { attempt.barrierTimedOut = true; release.run() }
+        attempt.deadline = deadline
         if (resources == null || !resources.hasAnalysis && !resources.hasCamera) { release.run(); return }
-        cameraCleanupPending = true
-        queue.postRelease(config.analyzerReleaseBarrierTimeoutMs, deadline)
-        camera.awaitAnalyzerBarrier(release, onRejected = { barrierTimedOut.set(true); queue.runOnUiThread(release) })
+        try {
+            queue.postRelease(config.analyzerReleaseBarrierTimeoutMs, deadline)
+            camera.awaitAnalyzerBarrier(release, onRejected = { attempt.barrierTimedOut = true; queue.runOnUiThread(release) })
+        } catch (_: RuntimeException) { finishCameraRelease(attempt, false) }
+    }
+
+    private fun finishCameraRelease(attempt: CameraReleaseAttempt, released: Boolean) {
+        if (cameraReleaseAttempt !== attempt || !attempt.terminal.compareAndSet(false, true)) return
+        cameraCleanupPending = false
+        val after = attempt.after
+        attempt.after = null
+        if (released) {
+            cameraReleaseAttempt = null
+            after?.invoke()
+            return
+        }
+        // Retain the uncertain target; duplicate/late success is not a release proof.
+        camera.markSharedReleaseBlocked()
+        effects.cancelRuntimeCameraHandoff()
+        phase = OfficialEnvironmentPreflightPhase.FAILED
+        evidence.markCameraFailure("CAMERA_RELEASE_TIMED_OUT")
+        if (facts.walkRuntimeActive() && !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+            effects.enterSafetyStop("camera_release_timed_out")
+        else if (facts.uiAlive()) {
+            effects.refreshEnvironmentAndReadiness()
+            effects.showStatus("카메라 정리 실패", "카메라 자원이 닫히지 않아 카메라 보조 기능을 중단했습니다. 앱을 다시 시작한 뒤 점검하세요.")
+        }
     }
 
     fun requestGps(epoch: WalkRuntimeEpoch, clearExistingEvidence: Boolean = true) {

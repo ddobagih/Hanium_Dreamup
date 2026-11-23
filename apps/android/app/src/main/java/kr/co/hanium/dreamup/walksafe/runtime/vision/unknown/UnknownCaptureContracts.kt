@@ -115,4 +115,13 @@ internal interface UnknownCaptureObserver {
     fun cancelFeedbackForTrackPrefix(prefix: String)
     fun retireTerminalFeedbackForTrackPrefix(prefix: String)
     fun observeLoad(nowMs: Long, normal: Boolean, completion: RuntimeLoadCompletion)
+
+    /** Current FastSAM mask evidence without a confirmed distance; never a metric output. */
+    fun onUnmeasuredRecognition(
+        frameId: Long,
+        captureElapsedMs: Long,
+        epoch: WalkRuntimeEpoch,
+        arGeneration: Long,
+        isOwnerValid: () -> Boolean,
+    ) {}
 }

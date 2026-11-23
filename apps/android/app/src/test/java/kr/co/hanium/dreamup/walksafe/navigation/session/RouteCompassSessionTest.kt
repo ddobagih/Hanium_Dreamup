@@ -62,6 +62,34 @@ class RouteCompassSessionTest {
         assertTrue(f.g.lastResults.isEmpty())
     }
 
+    @Test fun measuredReversalQueuedForStraightCueDoesNotCancelReplacementMappedTurn() {
+        val f = Fixture(noCheck = true)
+        f.g.installTurn()
+        f.session.ensureEarthOrientationForLocation()
+        f.g.controller.updateRouteGuidance(f.g.fix.copy(longitude = f.g.fix.longitude - 0.5 / 88_804.0))
+        val straight = f.g.sent.single()
+        assertFalse(straight.mappedTurn)
+        assertTrue(straight.current())
+
+        f.sample(1_250L, 3.0, 270.0)
+        assertTrue(f.session.invalidationPending)
+        assertFalse(straight.current())
+        f.g.controller.updateRouteGuidance(f.g.fix.copy(elapsedRealtimeMs = f.g.now))
+        assertEquals(2, f.g.sent.size)
+        val turn = f.g.sent.last()
+        assertTrue(turn.mappedTurn)
+        assertEquals("3시 방향으로 꺾으세요.", turn.message)
+
+        f.g.validatingStarted = true
+        assertTrue(turn.current())
+        f.g.validatingStarted = false
+        val cancellationsBeforeDrain = f.g.events.count { it == "cancel" }
+        f.ui.removeAt(0).run()
+        assertEquals(cancellationsBeforeDrain, f.g.events.count { it == "cancel" })
+        assertFalse(f.session.invalidationPending)
+        assertTrue(turn.current())
+    }
+
     @Test fun aRealCollectionReplacementStillRetiresTheOldSensorEpisode() {
         val f = Fixture(); f.startPlaying(); f.sample(1_100L, 31.0)
         f.g.now = 1_200L; f.ui.removeAt(0).run()
@@ -159,8 +187,8 @@ class RouteCompassSessionTest {
         assertFalse(playing.current())
     }
 
-    private class Fixture {
-        val g = GuidanceFixture()
+    private class Fixture(noCheck: Boolean = false) {
+        val g = GuidanceFixture(noCheck = noCheck)
         val ui = mutableListOf<Runnable>()
         val scheduled = mutableListOf<Pair<Long, Runnable>>()
         val evaluations = mutableListOf<Long>()

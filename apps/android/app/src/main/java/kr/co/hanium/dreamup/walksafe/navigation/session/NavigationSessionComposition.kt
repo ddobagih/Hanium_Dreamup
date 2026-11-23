@@ -23,9 +23,11 @@ internal class NavigationSessionComposition(
     private val wallTimeMs: () -> Long,
     private val isMainThread: () -> Boolean,
     private val postToUi: (() -> Unit) -> Unit,
+    noCheckNavigationTest: Boolean = false,
 ) {
     val run = NavigationRunState(RouteNavigator(
-        config = RouteNavigatorConfig(directionRecheckGraceMs = GuidanceRecoveryTiming.DIRECTION_GRACE_MS),
+        config = RouteNavigatorConfig(directionRecheckGraceMs = GuidanceRecoveryTiming.DIRECTION_GRACE_MS,
+            noCheckNavigationTest = noCheckNavigationTest),
         allowDegradedRouteGuidance = allowDegradedRouteGuidance,
         nowElapsedRealtimeMs = elapsedRealtimeMs,
     ))

@@ -9,6 +9,226 @@ import org.junit.Test
 import java.util.concurrent.CompletableFuture
 
 class PostLoginDeviceCheckControllerTest {
+    @Test fun recoveredStartupReadAfterExpiredIdleTimerHasANewBoundedWait() {
+        val f = Fixture()
+        f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        assertEquals(1, f.scheduler.tasks.size)
+        // A storage failure settles the initial read before the timer fires.
+        f.store.verificationPending = false
+        f.nowMs += 300_000L
+        f.scheduler.tasks.removeAt(0).action()
+        assertFalse(f.controller.startupVerificationPending)
+        // A later explicit retry recovers historical metadata and starts preparation.
+        f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        assertTrue(f.controller.startupVerificationPending)
+        f.nowMs += 300_000L
+        val due = f.scheduler.tasks.toList()
+        f.scheduler.tasks.clear()
+        due.filterNot { it.cancelled }.forEach { it.action() }
+        assertFalse("Recovered waiting must end after another complete timeout budget even without callbacks", f.controller.startupVerificationPending)
+    }
+
+    @Test fun earlyConsumedStartupTimerRearmsOnlyTheRemainingBudget() {
+        val f = Fixture(); f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        val old = f.scheduler.tasks.single()
+        f.nowMs += 10_000L
+        old.action()
+        assertTrue(f.controller.startupVerificationPending)
+        assertEquals(2, f.scheduler.tasks.size)
+        assertEquals(290_000L, f.scheduler.tasks.last().delay)
+        f.nowMs += 290_000L
+        f.scheduler.tasks.last().action()
+        assertFalse(f.controller.startupVerificationPending)
+    }
+
+    @Test fun settledIntervalIsCancelledAndSameSessionsOldTimerCannotConsumeTheRecoveredWait() {
+        val f = Fixture(); f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        val old = f.scheduler.tasks.single()
+        f.nowMs += 10_000L
+        f.controller.bindSession("actor", 1L)
+        assertEquals(1, f.scheduler.tasks.size) // repeated binding does not extend the deadline
+        f.store.verificationPending = false
+        f.controller.bindSession("actor", 1L)
+        assertTrue(old.cancelled)
+        f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        val fresh = f.scheduler.tasks.last()
+        assertEquals(300_000L, fresh.delay)
+        f.nowMs += 290_000L
+        old.action()
+        assertTrue(f.controller.startupVerificationPending)
+        f.nowMs += 10_000L
+        fresh.action()
+        assertFalse(f.controller.startupVerificationPending)
+        assertEquals(0, f.store.saves)
+        assertFalse(f.calls.contains("startAutomatic"))
+    }
+
+    @Test fun synchronousStartupSchedulerCannotRetainAConsumedHandleOrRecurse() {
+        for (early in listOf(false, true)) {
+            val f = Fixture(); f.store.verificationPending = true
+            f.scheduler.onSchedule = { task ->
+                if (!early) f.nowMs += task.delay
+                task.action()
+            }
+            f.controller.bindSession("actor", 1L)
+            assertFalse(f.controller.startupVerificationPending)
+            assertEquals(1, f.scheduler.tasks.size)
+            assertTrue(f.scheduler.tasks.single().cancelled)
+            f.store.restored = PersistedPostLoginDeviceCheckResult(PostLoginDeviceCheckState.FULL,
+                emptySet(), false, true, PostLoginMetricDepthState.SUPPORTED)
+            assertFalse(f.controller.restoreBoundResultIfPossible())
+            assertEquals(0, f.store.saves)
+            assertFalse(f.calls.contains("startAutomatic"))
+        }
+    }
+
+    @Test fun timerCancellationReentryCannotEraseTheNewActorsDeadline() {
+        val f = Fixture(); f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        val old = f.scheduler.tasks.single()
+        old.onCancel = {
+            old.onCancel = {}
+            f.reader.actor = f.reader.actor.copy(actorId = "new", verifiedActorId = "new", sessionGeneration = 3L)
+            f.controller.bindSession("new", 3L)
+        }
+        f.reader.actor = f.reader.actor.copy(actorId = "other", verifiedActorId = "other", sessionGeneration = 2L)
+        f.controller.bindSession("other", 2L)
+        assertEquals("new", f.controller.snapshot.actorId)
+        val fresh = f.scheduler.tasks.last()
+        assertFalse(fresh.cancelled)
+        f.nowMs += 300_000L
+        old.action()
+        assertTrue(f.controller.startupVerificationPending)
+        fresh.action()
+        assertFalse(f.controller.startupVerificationPending)
+    }
+
+    @Test fun synchronousSchedulingSessionChangeCannotOverwriteTheNewActorsTimer() {
+        val f = Fixture(); f.store.verificationPending = true
+        f.scheduler.onSchedule = {
+            f.scheduler.onSchedule = {}
+            f.reader.actor = f.reader.actor.copy(sessionGeneration = 2L)
+            f.controller.bindSession("actor", 2L)
+        }
+        f.controller.bindSession("actor", 1L)
+        assertEquals(2, f.scheduler.tasks.size)
+        assertTrue(f.scheduler.tasks.first().cancelled)
+        assertFalse(f.scheduler.tasks.last().cancelled)
+        f.nowMs += 300_000L
+        f.scheduler.tasks.first().action()
+        assertTrue(f.controller.startupVerificationPending)
+        f.scheduler.tasks.last().action()
+        assertFalse(f.controller.startupVerificationPending)
+    }
+
+    @Test fun consumedStartupCallbackCannotEndAnExplicitUserAttempt() {
+        val f = Fixture(); f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        val old = f.scheduler.tasks.single()
+        f.store.verificationPending = false
+        f.controller.bindSession("actor", 1L)
+        f.controller.beginFromPrimaryAction()
+        assertEquals(PostLoginDeviceCheckState.RUNNING, f.controller.snapshot.state)
+        f.nowMs += 300_000L
+        old.action()
+        assertEquals(PostLoginDeviceCheckState.RUNNING, f.controller.snapshot.state)
+        assertEquals(0, f.store.saves)
+    }
+
+    private fun startupPending(controller: PostLoginDeviceCheckController) = controller.startupVerificationPending
+
+    @Test fun unresolvedStartupReadNeverStartsANewMeasurement() {
+        val f = Fixture()
+        f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        assertEquals(true, startupPending(f.controller))
+        f.controller.beginFromPrimaryAction()
+        assertEquals(PostLoginDeviceCheckState.NOT_RUN, f.controller.snapshot.state)
+        assertFalse(f.calls.contains("startAutomatic"))
+        assertEquals(0, f.store.saves)
+    }
+
+    @Test fun historicalPreparationFailureEndsWaitingWithoutErasingTheSavedResult() {
+        val f = Fixture()
+        f.store.gateRestoreOnPair = true; f.store.pairReady = false
+        val saved = PersistedPostLoginDeviceCheckResult(PostLoginDeviceCheckState.FULL, emptySet(), false, true,
+            PostLoginMetricDepthState.SUPPORTED)
+        f.store.restored = saved
+        f.controller.bindSession("actor", 1L)
+        assertEquals(true, startupPending(f.controller))
+        f.controller.failStartupVerification(f.controller.currentSessionBinding()!!)
+        assertEquals(false, startupPending(f.controller))
+        f.store.pairReady = true
+        assertFalse("Late runtime success must not auto-publish after terminal failure", f.controller.restoreBoundResultIfPossible())
+        assertTrue(saved === f.store.restored)
+        assertEquals(0, f.store.saves)
+    }
+
+    @Test fun startupDeadlineEndsWaitingAndAnOldActorsTimerCannotEndTheNewRead() {
+        val f = Fixture(); f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        assertEquals(1, f.scheduler.tasks.size)
+        val old = f.scheduler.tasks.single()
+        f.reader.actor = f.reader.actor.copy(actorId = "other", verifiedActorId = "other", sessionGeneration = 2L)
+        f.controller.bindSession("other", 2L)
+        f.nowMs += 300_000L
+        old.action()
+        assertEquals(true, startupPending(f.controller))
+        f.scheduler.tasks.last().action()
+        assertEquals(false, startupPending(f.controller))
+        assertEquals(PostLoginDeviceCheckState.NOT_RUN, f.controller.snapshot.state)
+        assertFalse(f.calls.contains("startAutomatic"))
+    }
+
+    @Test fun realAsyncSavedResultWaitsForActualRuntimeThenReachesHomeWithoutMeasurement() {
+        AuthorityPostLoginDeviceCheckSavedResultsTest.Fixture(initialRead = false).use { authority ->
+            val runtime = authority.runtime!!; authority.runtime = null
+            val f = Fixture(saved = authority.saved)
+            f.controller.bindSession("actor", 1L)
+            assertTrue(f.controller.startupVerificationPending)
+            authority.saved.refresh(authority.resultBinding()).toCompletableFuture().get()
+            assertTrue("Historical metadata is still unresolved until current runtime is published", authority.saved.startupVerificationPending())
+            assertFalse(f.controller.restoreBoundResultIfPossible())
+            assertTrue(f.controller.startupVerificationPending)
+            assertTrue(startupPreview(f.controller).deviceScreen)
+            authority.runtime = runtime
+            assertTrue(f.controller.restoreBoundResultIfPossible())
+            assertFalse(f.controller.startupVerificationPending)
+            assertFalse(startupPreview(f.controller).deviceScreen)
+            assertTrue(startupPreview(f.controller).homeVisible)
+            assertFalse(f.calls.contains("startAutomatic")); assertEquals(0, f.store.saves)
+            // A fresh controller in the same build/session restores through the same strict adapter.
+            val restart = Fixture(saved = authority.saved)
+            restart.controller.bindSession("actor", 1L)
+            assertTrue(restart.controller.passesFeatureGate())
+            assertFalse(startupPreview(restart.controller).deviceScreen)
+        }
+    }
+
+    private fun startupPreview(controller: PostLoginDeviceCheckController) =
+        kr.co.hanium.dreamup.walksafe.ui.NativePreviewPresentationPolicy.project(
+            kr.co.hanium.dreamup.walksafe.ui.NativePreviewPresentationPolicy.Input(
+                homeAvailable = true, homeVisible = true, settingsVisible = false, forceSettings = false,
+                stage = kr.co.hanium.dreamup.walksafe.session.FirstRunOnboardingStage.COMPLETE,
+                accountPanelVisible = false, training = false, deviceState = controller.snapshot.state,
+                page = kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage.HOME,
+                pendingPage = null, prewalkPending = false, developmentBypass = false,
+                devicePassesFeatureGate = controller.passesFeatureGate()))
+
+    @Test fun mismatchedAttemptCannotSettleOrRestoreTheCurrentStartupRead() {
+        val f = Fixture(); f.store.verificationPending = true
+        f.controller.bindSession("actor", 1L)
+        val foreignAttempt = f.controller.currentSessionBinding()!!.copy(attemptGeneration = 9L)
+        assertFalse(f.controller.mayRestoreStartupResult(foreignAttempt))
+        f.controller.failStartupVerification(foreignAttempt)
+        assertTrue(f.controller.startupVerificationPending)
+    }
+
     @Test fun phaseDiagnosticsDistinguishSavingFromPassAndNeverExposeActorText() {
         val events = mutableListOf<DeviceCheckTraceEvent>()
         val f = Fixture(DeviceCheckTraceSink { events += it })
@@ -993,7 +1213,8 @@ class PostLoginDeviceCheckControllerTest {
         assertEquals(PostLoginDeviceCheckFailure.KOREAN_TTS_UNAVAILABLE, f.controller.observation().blockingFailure)
     }
 
-    private class Fixture(trace: DeviceCheckTraceSink = DeviceCheckTraceSink.NONE) {
+    private class Fixture(trace: DeviceCheckTraceSink = DeviceCheckTraceSink.NONE,
+        saved: PostLoginDeviceCheckSavedResults? = null) {
         var nowMs = 100_000L
         val calls = mutableListOf<String>()
         val reader = Reader()
@@ -1002,7 +1223,7 @@ class PostLoginDeviceCheckControllerTest {
         val permissions = Permissions()
         val scheduler = Scheduler()
         val effects = Effects(calls)
-        val controller = PostLoginDeviceCheckController(reader, store, probes, permissions, effects, scheduler,
+        val controller = PostLoginDeviceCheckController(reader, saved ?: store, probes, permissions, effects, scheduler,
             PostLoginDeviceCheckController.Config(), elapsedRealtimeMs = { nowMs }, trace = trace)
         init { effects.snapshot = { controller.snapshot } }
         fun running() = apply { controller.bindSession("actor", 1L); controller.beginFromPrimaryAction() }
@@ -1030,6 +1251,8 @@ class PostLoginDeviceCheckControllerTest {
     }
 
     private class Store : PostLoginDeviceCheckSavedResults {
+        var verificationPending = false
+        override fun startupVerificationPending() = verificationPending
         var pendingBegin: CompletableFuture<DeviceCheckAuthorityOutcome<Unit>>? = null
         var pendingSave: CompletableFuture<DeviceCheckAuthorityOutcome<Unit>>? = null
         var pairReady = true
@@ -1074,7 +1297,11 @@ class PostLoginDeviceCheckControllerTest {
             override fun cancel() { cancelled = true; onCancel() }
         }
         val tasks = mutableListOf<Task>()
-        override fun schedule(delayMs: Long, action: () -> Unit) = Task(delayMs, action).also(tasks::add)
+        var onSchedule: (Task) -> Unit = {}
+        override fun schedule(delayMs: Long, action: () -> Unit) = Task(delayMs, action).also {
+            tasks.add(it)
+            onSchedule(it)
+        }
     }
 
     private class Probes(private val calls: MutableList<String>) : PostLoginDeviceCheckProbeSuite {

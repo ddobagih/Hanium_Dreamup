@@ -1,5 +1,32 @@
 # WalkSafe Android 사용자 앱
 
+## WalkMate 무점검 시연 브랜치
+
+이 브랜치는 소스 배포용이며 새 APK와 현장 로그를 추가하지 않는다. JDK 21, Android SDK 36,
+Python 3.11 이상, `curl`을 준비한다. Python 가상 환경을 활성화하고 저장소 루트에서 실행한다.
+Git에 포함된 Vosk 파일은 일부뿐이므로 모델을 별도 폴더에서 준비한 뒤 복사한다.
+
+```bash
+python -m pip install -r scripts/whisper_wake_requirements.txt
+python scripts/prepare_vosk_ko_small_model.py --destination .cache/vosk-model-small-ko-0.22
+python -c "from shutil import copytree; copytree('.cache/vosk-model-small-ko-0.22', 'apps/android/app/src/main/assets/voice-models/vosk-model-small-ko-0.22', dirs_exist_ok=True)"
+python scripts/prepare_vosk_ko_small_model.py --verify-only
+python scripts/prepare_whisper_wake_model.py
+cd apps/android
+./gradlew :app:assembleDebug -Pwalksafe.noDeviceCheckClone=true
+```
+
+Windows에서는 `./gradlew` 대신 `.\gradlew.bat`를 실행한다. 로그인과 길안내 시험에는 승인된
+HTTPS Gateway를 `WALKSAFE_GATEWAY_ORIGIN`에, TMAP 지도 표시에는 팀의 지도 키를
+`WALKSAFE_TMAP_MAP_KEY`에 로컬 환경 변수로 지정한다. 기기점검만 생략하며 로그인·권한·위치·사용자 확인은 그대로 적용된다. 결과는
+`app/build/outputs/apk/debug/app-debug.apk`이고 패키지는
+`kr.co.hanium.dreamup.walksafe.e7nocheck`다. 각자 빌드한 기본 debug 서명이 기존 설치 서명과
+다르면 데이터 보존 업데이트가 되지 않으므로 별도 테스트 기기나 에뮬레이터에서 설치한다.
+
+이번 시연에서는 실측 경고 대상인 YOLO·FastSAM 박스가 음성 쿨다운과 독립적으로 표시되며,
+음성은 실제 발화 시작부터 3초 쿨다운을 사용한다. 별도 실험용 ONNX 미리보기 자산
+(`near_candidate.onnx`)은 Git에 포함하지 않는다.
+
 ## 2026-10-10 책임과 테스트 경계
 
 `MainActivity`는 Android 화면·수명주기·실제 입력을 연결한다. 작업의 상태와 종료 권한은 다음 구성 요소가 갖는다. 새 동작을 추가할 때 Activity에 병렬 상태나 별도 재시도 타이머를 더 만들지 않고 해당 소유자의 진입점을 사용한다.
@@ -18,6 +45,16 @@
 기존 native SDK 소유자, 암호화 저장소, 개인정보 삭제·outbox, frozen/current frame 및 Raw/Full 거리의 별도 증거 이력은 유지한다. JNI/vendor·모델 자산·임계값을 패턴 통일 목적으로 바꾸지 않는다. 관리자와 위치 평가 앱은 독립 모듈이며 각각 [관리자 README](adminapp/README.md), [위치 평가 README](positionevalapp/README.md)를 따른다.
 
 호스트 시험은 복제된 앱 로직 대신 실제 controller/session을 호출한다. `NativeGuidanceTestFixture`의 보정 진행·재시도도 실제 `NativeGuidanceCalibrationSession`에 연결한다. [시험 코드 안내](app/src/test/README.md)의 SDK adapter가 필요한 시험은 일반 엄격 JVM 시험과 구분한다. JVM·빌드 결과는 실제 청취·카메라/센서 해제·화면 표시·야외 보행 증거가 아니다. 아래 날짜가 붙은 빌드·기기 결과는 당시의 기록이다.
+
+## 디버그 에뮬레이터 거리 시험
+
+`e7nocheck` 디버그 클론의 DUMP 보호 수신기는 `ranchu`/`x86_64`의 `sdk_gphone64_x86_64`, `sdk_gphone16k_x86_64`에서만 `TEST_ONLY_NOT_MEASURED` 거리 시험을 받는다. 정지된 가상 카메라 장면에서 시험 시작 이후 같은 보행 세션의 실제 YOLO·SAM ROI 한 쌍을 사용한다. 원 캡처의 최대 나이와 두 캡처 시각 차이는 각각 5초이며, 임의 거리는 실측값이 아니다.
+
+발화 시작 직전에도 ROI·시각·소유권을 검증한다. 시작된 시험 음성은 프레임 공백만으로 끊지 않지만, 시험 종료·만료나 소유권 상실 시 취소한다. 일반 보행 위험 판정의 800ms 나이 제한과 안정성 기준은 바뀌지 않는다. 시험 성공은 실제 거리, 야외 센서 또는 일반 보행 경고의 검증이 아니다.
+
+## 회전점 통과 확인 중 안내
+
+경로에 맞춘 위치가 일반 회전점을 3m 이내로 앞질렀지만 통과가 확인되지 않았다면, 통과 확인 문구와 함께 경로 기준 회전 방향을 말한다. 현재 사용자의 방향이나 추가 회전을 지시하지 않는다. 실제 통과·도착 증거와 횡단보도 안내 기준은 그대로다.
 
 ## 2026-09-30 현재 작업 안내
 

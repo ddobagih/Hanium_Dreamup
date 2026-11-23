@@ -18,7 +18,7 @@ val WALKSAFE_PRODUCT_PURPOSE_NOTICE_KO = """
     1. 카메라로 가까운 위험을 안내합니다.
     2. TMAP으로 큰 이동 방향을 안내합니다.
     3. 손상된 점자블록 신고를 돕습니다.
-    기기점검은 카메라·위치·마이크·음성 지원 여부를 확인하며 실제 보행이나 신고를 시작하지 않습니다.
+    ${if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) "이 앱은 기기점검을 요구하지 않습니다. 기능 사용 시 실제 권한과 모델·센서 상태를 확인하며 준비 실패는 그대로 표시합니다." else "기기점검은 카메라·위치·마이크·음성 지원 여부를 확인하며 실제 보행이나 신고를 시작하지 않습니다."}
     호출어 음성은 휴대폰 안에서 처리하고 원본을 저장하거나 서버로 보내지 않습니다.
     안전 제한: $WALKSAFE_PRODUCT_SAFETY_LIMITATION_KO
     고지 기준: $WALKSAFE_PRODUCT_NOTICE_BASELINE

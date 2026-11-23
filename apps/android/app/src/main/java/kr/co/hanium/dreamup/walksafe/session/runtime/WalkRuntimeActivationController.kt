@@ -23,7 +23,8 @@ internal class WalkRuntimeActivationController(
             effects.authorityLost("walk_epoch_missing_before_runtime")
             return false
         }
-        if (admission.rejectUnsafeDetector(runtimeEpoch, admission.snapshot().state) { epoch ->
+        val perceptionRequired = !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK
+        if (perceptionRequired && admission.rejectUnsafeDetector(runtimeEpoch, admission.snapshot().state) { epoch ->
                 if (admission.isRuntimeEpochCurrent(epoch)) {
                     effects.safetyStop("detector_stalled")
                 }
@@ -54,8 +55,12 @@ internal class WalkRuntimeActivationController(
         if (!services.observeResourceSafety(runtimeEpoch)) return false
         gateway.scheduleGatewayWalkRenewal()
         resume.clearPromptAfterRuntimeAdmission()
-        if (!services.activateOfficialEnvironment()) return false
-        if (!services.activatePhoneMounting()) return false
+        val environmentReady = services.activateOfficialEnvironment()
+        if (perceptionRequired && !environmentReady) return false
+        val mountingReady = services.activatePhoneMounting()
+        if (perceptionRequired && !mountingReady) return false
+        if (!perceptionRequired) effects.updateStatus("경로 안내 · 제한 모드",
+            "위치·방향·음성으로 경로를 안내합니다. 장애물 인식은 별도 준비 상태이며, 확인되지 않은 인식과 거리는 사용할 수 없습니다.")
         startAdmittedNavigationBeforeCamera(runtimeEpoch)
         if (camera.analysisFeaturesEnabled()) {
             camera.beginHandoff(runtimeEpoch)

@@ -1,7 +1,9 @@
 package kr.co.hanium.dreamup.walksafe
+import java.io.IOException
 import kr.co.hanium.dreamup.walksafe.navigation.*
 import kr.co.hanium.dreamup.walksafe.navigation.session.*
 import kr.co.hanium.dreamup.walksafe.network.GatewayCapacityProcessState
+import kr.co.hanium.dreamup.walksafe.session.*
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.After
@@ -49,6 +51,152 @@ class ArchiveRecoveryRaceTest {
   call<Unit>(f,"runIo");call<Unit>(f,"runUi")
   assertFalse(run.navigator.hasRoute());assertNull(c.explicitStart);assertEquals(1,read<Int>(f,"transportCalls"))
  }
+
+ @Test fun approvedResumeDeniedAtArchiveAckRetriesOnceFromNewFix() {
+  for (recoveredBeforeAck in listOf(false, true)) {
+   val f = beginApprovedResume()
+   val c = f.controller
+   f.runWorker(); f.runUi()
+   assertTrue(f.io.isNotEmpty())
+
+   f.outputsAllowed = false
+   f.runIo()
+   assertNull(f.stored)
+   assertFalse(f.run.navigator.hasRoute())
+   assertNull(f.startSpeech.pending)
+   if (recoveredBeforeAck) f.recoverWithNewFix()
+   f.runUi()
+   assertNull("A resume must not become an ordinary destination start", c.explicitStart)
+   assertFalse(f.run.navigator.hasRoute())
+   assertNull(f.startSpeech.pending)
+   if (!recoveredBeforeAck) {
+    f.outputsAllowed = true
+    repeat(2) { c.continuePendingExplicitRouteStartIfReady() }
+    assertFalse(c.requestPending)
+    assertFalse(f.run.active)
+    assertEquals(1, f.transportCalls)
+    f.recoverWithNewFix()
+   }
+
+   repeat(3) { c.continuePendingExplicitRouteStartIfReady() }
+   assertEquals(2, f.transportCalls)
+   assertEquals("walk_resume", c.requestReason)
+   assertEquals(listOf(f.destination, f.destination), f.requestedDestinations)
+   assertTrue(f.requestedSessions.all { it === f.session })
+   assertFalse(f.run.navigator.hasRoute())
+   f.runWorker(); f.runUi(); f.runIo(); f.runUi()
+   assertTrue(f.run.navigator.hasRoute())
+   assertTrue(requireNotNull(f.startSpeech.pending).isCurrent())
+   c.continuePendingExplicitRouteStartIfReady()
+   assertEquals(2, f.transportCalls)
+  }
+ }
+
+ @Test fun retiredResumeOwnerCannotInstallOrRetryAfterArchiveGateRefusal() {
+  for (retireBeforeAck in listOf(false, true)) {
+   val f = beginApprovedResume()
+   val c = f.controller
+   f.runWorker(); f.runUi()
+   f.outputsAllowed = false
+   f.runIo()
+   if (!retireBeforeAck) f.runUi()
+   f.generation++
+   if (retireBeforeAck) assertTrue(c.retireRouteRequestForGatewayTransition(f.gateway()))
+   f.recoverWithNewFix()
+   f.runUi()
+   repeat(3) { c.continuePendingExplicitRouteStartIfReady() }
+   assertFalse(f.run.navigator.hasRoute())
+   assertFalse(c.requestPending)
+   assertNull(c.explicitStart)
+   assertNull(f.startSpeech.pending)
+   assertEquals(1, f.transportCalls)
+  }
+ }
+
+ @Test fun expiredResumeAuthorizationRetiresTheGpsWait() {
+  val f = beginApprovedResume()
+  val c = f.controller
+  f.runWorker(); f.runUi()
+  f.outputsAllowed = false
+  f.runIo(); f.runUi()
+  f.permission.authenticationExpired()
+  f.recoverWithNewFix()
+  c.continuePendingExplicitRouteStartIfReady()
+  f.permission.authenticated(f.session.actorId)
+  c.continuePendingExplicitRouteStartIfReady()
+  assertEquals(1, f.transportCalls)
+  assertFalse(c.requestPending)
+  assertFalse(f.run.navigator.hasRoute())
+ }
+
+ @Test fun hardArchiveFailureDoesNotRetryWhenGpsAlsoCloses() {
+  val f = beginApprovedResume()
+  val c = f.controller
+  f.runWorker(); f.runUi()
+  var writeAttempted = false
+  f.allowStoreWrite = {
+   writeAttempted = true
+   f.outputsAllowed = false
+   false
+  }
+  f.runIo(); f.runUi()
+  assertTrue(writeAttempted)
+  assertNull(f.stored)
+  f.recoverWithNewFix()
+  c.continuePendingExplicitRouteStartIfReady()
+  assertEquals(1, f.transportCalls)
+  assertFalse(c.requestPending)
+  assertFalse(f.run.navigator.hasRoute())
+ }
+
+ @Test fun completedResumeHttpMayWaitForGpsButProviderRejectionDoesNotRetry() {
+  for (providerRejected in listOf(false, true)) {
+   val f = beginApprovedResume()
+   val c = f.controller
+   f.beforeResponse = {
+    f.outputsAllowed = false
+    if (providerRejected) throw IOException("walking route rejected")
+   }
+   f.runWorker(); f.runUi()
+   assertFalse(c.requestPending)
+   assertFalse(f.run.navigator.hasRoute())
+   assertNull(f.startSpeech.pending)
+   assertNull(c.explicitStart)
+   f.recoverWithNewFix()
+   repeat(3) { c.continuePendingExplicitRouteStartIfReady() }
+   assertEquals(if (providerRejected) 1 else 2, f.transportCalls)
+  }
+ }
+
+ private fun beginApprovedResume() = RouteInitialConnectionRecoveryTest.Fixture().apply {
+  prepareArchive()
+  run.selectDestination(destination)
+  run.markRequestActive()
+  controller.installRequestedRoute(WalkingRoute("STAIR_AVOID", WalkingRouteSummary(100, 90),
+   listOf(RoutePoint(fix.latitude, fix.longitude), destination), emptyList()),
+   destination, fix, null, "user_destination")
+  lifecycle.handle(WalkSessionEvent.RecheckRequested)
+  assertEquals(WalkSessionState.PAUSED, lifecycle.snapshot().state)
+  controller.suspendNavigationForRecovery(controller.cancelNavigationRequestsForPause())
+  val readiness = WalkSessionReadinessCollector(lifecycle.snapshot().epoch,
+   WalkSessionReadinessPlan(WalkSessionAction.RESUME_WALK, WalkSessionMode.FULL))
+  readiness.plan.requiredRequirements.forEach {
+   readiness.record(WalkSessionReadinessObservation(lifecycle.snapshot().epoch, it, WalkSessionReadinessStatus.READY))
+  }
+  lifecycle.handle(WalkSessionEvent.RecoveryRecheckCompleted(readiness.build(now)))
+  val token = requireNotNull(lifecycle.snapshot().confirmationToken)
+  lifecycle.handle(WalkSessionEvent.ResumeConfirmationReceived(WalkSessionResumeConfirmation.START, token))
+  controller.completeAdmittedResume(token.epoch, publishCompletion = {})
+  assertEquals("walk_resume", controller.requestReason)
+  assertEquals(1, transportCalls)
+ }
+
+ private fun RouteInitialConnectionRecoveryTest.Fixture.recoverWithNewFix() {
+  now = 2_700L
+  location = fix.copy(elapsedRealtimeMs = 2_600L)
+  outputsAllowed = true
+ }
+
  companion object {
   fun fixture():Any=Class.forName("kr.co.hanium.dreamup.walksafe.navigation.session.RouteInitialConnectionRecoveryTest\$Fixture").getDeclaredConstructor().apply{isAccessible=true}.newInstance()
   @Suppress("UNCHECKED_CAST") fun <T> read(o:Any,n:String)=o.javaClass.getDeclaredField(n).apply{isAccessible=true}.get(o) as T

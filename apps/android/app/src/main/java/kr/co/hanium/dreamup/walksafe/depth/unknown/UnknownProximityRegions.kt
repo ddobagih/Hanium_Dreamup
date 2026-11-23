@@ -7,7 +7,7 @@ import kr.co.hanium.dreamup.walksafe.depth.ObjectGeometry
 import kotlin.math.abs
 
 /** Queue grouping of repeatedly measured regions. It conveys no object identity or motion. */
-internal class UnknownProximityRegions {
+internal class UnknownProximityRegions(private val maxGapMs: Long = 800L) {
     data class Sample(val index: Int, val mask: BinaryImageMask, val geometry: ObjectGeometry,
                       val source: DepthSource, val stats: DepthStats, val rayDistanceM: Float?,
                       val depthTimestampNs: Long, val newDepthInformation: Boolean = true)
@@ -35,7 +35,7 @@ internal class UnknownProximityRegions {
                 sample.depthTimestampNs == old.sample.depthTimestampNs
             // This identity is a near-region queue lease, never a velocity/object identity.
             // Independent Raw/Full captures can confirm the same stable measured region.
-            gapMs in 1L..800L && (independent || reused) &&
+            gapMs in 1L..maxGapMs && (independent || reused) &&
                 sample.mask.iou(old.sample.mask) >= .60f &&
                 // This is a bounded region-continuity envelope, never a measured object velocity.
                 // Allow ordinary approach across slower samples, but reset on a large one-frame jump.

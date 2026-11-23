@@ -200,6 +200,20 @@ class UnknownSpatialRelevanceTest {
         assertTrue(travel.reason.contains("measured_travel_direction"))
     }
 
+    @Test fun denseArPoseHistoryRejectsStationaryRecentMotionAndSharpTurns() {
+        val walking = UnknownTravelDirection(denseCameraHistory = true)
+        fun captured(at: Long, x: Float, z: Float, reference: Long = 1L) =
+            pose.copy(timestampMs = at, referenceId = reference, positionX = x, positionZ = z, gravityUpInAnchor = up)
+        val straight = (0..20).map { i -> walking.update(captured(i * 33L, 0f, i * .033f)) }
+        assertNull(straight.first())
+        assertEquals(1f, requireNotNull(straight.last()).z, .01f)
+        val turn = (21..26).map { i -> walking.update(captured(i * 33L, (i - 20) * .033f, .66f)) }
+        assertNull(turn.last())
+        assertNull(walking.update(captured(891L, .198f, .66f, reference = 2L)))
+        val still = (1..20).map { i -> walking.update(captured(891L + i * 33L, .198f, .66f, reference = 2L)) }
+        assertTrue(still.all { it == null })
+    }
+
     @Test fun oneSpuriousNearPointCannotPullFarSurfaceInsideThreeMeters() {
         val samples = patch(y = 1.5f, z = 3.2f) + UnknownSpatialSample(Vec3(0f, 1.5f, 1f))
         assertTrue(UnknownSpatialRelevance.evaluate(samples, context()).nearestReliableRangeM!! > 3f)

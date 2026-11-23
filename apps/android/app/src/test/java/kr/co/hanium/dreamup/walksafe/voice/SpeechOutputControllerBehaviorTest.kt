@@ -14,6 +14,41 @@ import org.junit.Test
 
 /** Real output coordinator/registry/actuator; only Android effects, current facts and time vary. */
 class SpeechOutputControllerBehaviorTest {
+    @Test fun settingsRecoveryRecreatesOwnerAndCompletesOnlyFromCurrentInit() {
+        val f=Fixture(); val old=f.controller.ensureFeedbackActuator(); f.runtime.failInitialization()
+        val results=mutableListOf<Boolean?>()
+        assertTrue(f.controller.restartPlaybackAfterSettings { results+=it })
+        assertNotSame(old,f.controller.currentActuatorOrNull()); assertTrue(results.isEmpty())
+        f.factoryReadyCallbacks.first()(); assertTrue(results.isEmpty())
+        f.runtime.ready(); assertEquals(listOf(true),results)
+        f.runtime.ready(); assertEquals(listOf(true),results)
+        assertTrue(f.controller.restartPlaybackAfterSettings { results+=it })
+        f.runtime.failInitialization(); assertEquals(listOf(true,false),results)
+    }
+    @Test fun staleSettingsCallbacksCannotMultiplyTheCurrentReadinessPoll() {
+        val f=Fixture();f.controller.ensureFeedbackActuator();f.runtime.failInitialization()
+        assertTrue(f.controller.restartPlaybackAfterSettings {})
+        val pending=f.clock.pendingTasks
+        repeat(20){f.factoryReadyCallbacks.first()()}
+        assertEquals(pending,f.clock.pendingTasks)
+    }
+    @Test fun settingsRecoveryRejectsChangedActorSessionAndBackgroundAndCanRetry() {
+        for (change in listOf("actor","session","foreground","generation")) {
+            val f=Fixture(); val results=mutableListOf<Boolean?>()
+            assertTrue(f.controller.restartPlaybackAfterSettings { results+=it })
+            when(change) {
+                "actor" -> f.context=f.context.copy(actorId="other")
+                "session" -> f.context=f.context.copy(gatewayGeneration=12)
+                "foreground" -> f.lifetime=f.lifetime.copy(foreground=false)
+                "generation" -> f.lifetime=f.lifetime.copy(generation=8)
+            }
+            f.runtime.ready(); f.clock.advanceBy(250)
+            assertEquals(change,listOf<Boolean?>(null),results)
+            f.lifetime=f.lifetime.copy(foreground=true)
+            assertTrue(f.controller.restartPlaybackAfterSettings { results+=it })
+            f.runtime.ready(); assertEquals(change,listOf(null,true),results)
+        }
+    }
     @Test
     fun constructionDoesNotStartAnEngineOrTimerAndActorStorageBindingHasOneOwner() {
         val f = Fixture()

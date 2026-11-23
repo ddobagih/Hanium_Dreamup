@@ -102,12 +102,23 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         require(config.pendingQueueCapacity > 0) { "pendingQueueCapacity must be positive" }
     }
 
-    @Synchronized
     fun evaluate(
         detections: List<DetectionCandidate>,
         gate: NonMetricAdvisoryGate,
         frameId: Long,
         nowMs: Long,
+    ): NonMetricObstacleAdvisoryAction? {
+        return evaluateVisual(detections, gate.allowed, frameId, nowMs, arDepthless = false)
+    }
+
+    // Input is an original mid-walk camera observation, not the time it was delivered to UI.
+    @Synchronized
+    internal fun evaluateVisual(
+        detections: List<DetectionCandidate>,
+        allowed: Boolean,
+        frameId: Long,
+        nowMs: Long,
+        arDepthless: Boolean,
     ): NonMetricObstacleAdvisoryAction? {
         val retentionMs = maxOf(config.perKeyIntervalMs, config.globalIntervalMs, config.maxContinuityGapMs)
         lastDeliveredByKey.entries.removeAll { nowMs >= it.value && nowMs - it.value > retentionMs }
@@ -123,7 +134,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
                 pendingDelivery = null
             }
         }
-        if (!gate.allowed) {
+        if (!allowed) {
             // Retire START permission immediately, but a brief IMU/detector gap must not
             // erase delivered-speech cooldowns or turn the same object into a new identity.
             queuedAdvisories.clear()
@@ -138,7 +149,7 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         if (lastAcceptedFrameId?.let { frameId <= it } == true) return null
         lastAcceptedFrameId = frameId
         sightings.entries.removeAll { !identityReusable(it.value) }
-        val rawObservations = detections.mapNotNull(::toObservation)
+        val rawObservations = detections.mapNotNull { toObservation(it, arDepthless) }
         val matches = rawObservations.map { current -> sightings.values.filter { old ->
             identityReusable(old) &&
                 old.observation.categoryLabelKo == current.categoryLabelKo &&
@@ -221,13 +232,18 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         val action = NonMetricObstacleAdvisoryAction(
             key = observation.key,
             direction = observation.direction,
-            message = buildMessage(observation.categoryLabelKo),
+            message = if (arDepthless) "앞에 물체가 보입니다. 주변을 확인하세요."
+                else buildMessage(observation.categoryLabelKo),
             observedAtMs = nowMs,
             validUntilMs = nowMs + config.actionTtlMs,
         )
         pendingDelivery = PendingDelivery(action, DeliveryState.RESERVED)
         return action
     }
+
+    /** Recognition has no measured range/confidence and is never spoken obstacle evidence. */
+    @Synchronized
+    internal fun reserveRecognition(frameId: Long, capturedAtMs: Long, nowMs: Long): NonMetricObstacleAdvisoryAction? = null
 
     @Synchronized
     fun claimDelivery(action: NonMetricObstacleAdvisoryAction): Boolean {
@@ -280,9 +296,11 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
         nextObservationId = 0L
     }
 
-    private fun toObservation(candidate: DetectionCandidate): Observation? {
+    private fun toObservation(candidate: DetectionCandidate, arDepthless: Boolean): Observation? {
         val className = candidate.className.lowercase(Locale.US)
-        if (className !in NON_METRIC_OBSTACLE_CLASSES) return null
+        if (arDepthless) {
+            if (className !in VISUAL_CAUTION_CLASSES) return null
+        } else if (className !in NON_METRIC_OBSTACLE_CLASSES) return null
         if (!candidate.detectionConfidence.isFinite() || candidate.detectionConfidence < config.minConfidence) return null
         val box = candidate.bboxNorm
         val right = box.x + box.width
@@ -350,6 +368,10 @@ class AndroidNonMetricObstacleAdvisoryPolicy(
             "trash_bin",
             "portable_sign",
         )
+        // Visual-only advice addresses objects, not route markings or hazard distance.
+        val VISUAL_CAUTION_CLASSES = NON_METRIC_OBSTACLE_CLASSES -
+            setOf("normal_tactile_block", "linear_tactile_paving", "dot_tactile_paving", "curb_step", "uneven_sidewalk") +
+            setOf("chair", "potted_plant")
     }
 }
 

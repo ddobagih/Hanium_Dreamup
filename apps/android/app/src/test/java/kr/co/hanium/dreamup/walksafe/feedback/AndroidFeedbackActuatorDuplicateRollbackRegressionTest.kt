@@ -132,6 +132,56 @@ class AndroidFeedbackActuatorDuplicateRollbackRegressionTest {
         assertEquals(1, runtime.spoken.size)
     }
 
+    @Test fun ordinaryMeasuredWarningWaitsForTheMappedTurnToFinish() {
+        val runtime = SpeechRuntime()
+        val actuator = AndroidFeedbackActuator(runtime = runtime)
+        runtime.ready()
+        var completed = 0
+        var cancelled = 0
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED, actuator.speakNavigation(
+            "3시 방향으로 꺾으세요.", onCompleted = { completed++ }, onCancelled = { cancelled++ },
+            requiresExplicitTerminalCallback = true, mappedTurn = true))
+        val turn = runtime.spoken.single().id
+        fun warn() = actuator.emit(
+            FeedbackAction("obstacle", PROXIMITY_WARNING_MESSAGE, MessageLevel.WARNING, null,
+                "fresh_metric_depth_alert", validUntilMs = runtime.now + 2_000L),
+            onSpeechCompleted = null, onSpeechFailed = null, isStillValidAtStart = { true },
+        ).speech
+        assertEquals(NavigationSpeechDispatchResult.SUPPRESSED, warn())
+        runtime.started(turn)
+        assertEquals(NavigationSpeechDispatchResult.SUPPRESSED, warn())
+        assertEquals(listOf("3시 방향으로 꺾으세요."), runtime.spoken.map { it.message })
+        runtime.done(turn)
+        assertEquals(1, completed)
+        assertEquals(0, cancelled)
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED, warn())
+        assertEquals(PROXIMITY_WARNING_MESSAGE, runtime.spoken.last().message)
+    }
+
+    @Test fun urgentStopStillFlushesAnAlreadyStartedMappedTurn() {
+        val runtime = SpeechRuntime()
+        val actuator = AndroidFeedbackActuator(runtime = runtime)
+        runtime.ready()
+        var completed = 0
+        var cancelled = 0
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED, actuator.speakNavigation(
+            "3시 방향으로 꺾으세요.", onCompleted = { completed++ }, onCancelled = { cancelled++ },
+            requiresExplicitTerminalCallback = true, mappedTurn = true))
+        val turn = runtime.spoken.single().id
+        runtime.started(turn)
+        var stopMode: Int? = null
+        runtime.onSpeak = { _, queueMode, _ -> stopMode = queueMode }
+        val stop = FeedbackAction("urgent", "멈추세요.", MessageLevel.STOP, null,
+            "fresh_metric_depth_alert", validUntilMs = runtime.now + 2_000L)
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED,
+            actuator.emit(stop, null, null, isStillValidAtStart = { true }).speech)
+        assertEquals(TextToSpeech.QUEUE_FLUSH, stopMode)
+        assertEquals(1, cancelled)
+        runtime.done(turn)
+        assertEquals(0, completed)
+        assertEquals("멈추세요.", runtime.spoken.last().message)
+    }
+
     private class SpeechRuntime : FeedbackSpeechRuntime, FeedbackSpeechScheduler {
         data class Spoken(val message: String, val id: String)
         private data class Task(val dueMs: Long, val runnable: Runnable)
@@ -186,6 +236,10 @@ class AndroidFeedbackActuatorDuplicateRollbackRegressionTest {
 
         fun ready() {
             checkNotNull(onInitialized)(TextToSpeech.SUCCESS)
+            runCurrent()
+        }
+        fun started(id: String) {
+            checkNotNull(listener).onStart(id)
             runCurrent()
         }
         fun done(id: String) {

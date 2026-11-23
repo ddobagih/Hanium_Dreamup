@@ -67,6 +67,9 @@ internal class NativeCameraViewComposer(private val context: Context, private va
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
     }
 
+    fun createStationaryYoloButton(onClick: () -> Unit): Button =
+        style.accessiblePriorityUserButton("정지 진단 대기 중", onClick = onClick).apply { isEnabled = false }
+
     fun createRecognitionControls(status: TextView, onClose: () -> Unit): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE

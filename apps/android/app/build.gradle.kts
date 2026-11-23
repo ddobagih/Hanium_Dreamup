@@ -43,6 +43,8 @@ val configuredGatewayOrigin = providers.gradleProperty("WALKSAFE_GATEWAY_ORIGIN"
 val verifiedReleaseGatewayOrigin = normalizedHttpsOriginOrNull(configuredGatewayOrigin)
 val developmentReportQueue = providers.gradleProperty("developmentReportQueue").orNull == "true"
 val developmentQuickStart = providers.gradleProperty("developmentQuickStart").orNull == "true"
+// Separate product identity; false builds keep the original qualification architecture.
+val noDeviceCheckClone = providers.gradleProperty("walksafe.noDeviceCheckClone").orNull == "true"
 fun buildConfigString(value: String): String = "\"" + value
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
@@ -273,13 +275,19 @@ val verifyWhisperWakeAssets by tasks.registering {
             }
             check(digest.digest().joinToString("") { "%02x".format(it) } == hash) { "Invalid Whisper wake asset: $name" }
         }
-        val nativeLibrary = file("src/main/jniLibs/arm64-v8a/libwakeprobe.so")
-        check(nativeLibrary.isFile) { "Missing Whisper wake native library" }
-        val nativeDigest = MessageDigest.getInstance("SHA-256").digest(nativeLibrary.readBytes())
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        // Rebuilt from pinned whisper.cpp + the strict UTF-8 JNI repair; do not bypass this pin.
-        check(nativeDigest == "fd33d0709141e5a1a736e1e7c23b510ad2f098ebf6a9dc1a79e2fb3c63de9083") {
-            "Invalid Whisper wake native library; see native rebuild provenance"
+        // Both real native ABIs are pinned; retain the original arm64 bytes.
+        val nativeLibraries = mapOf(
+            "arm64-v8a" to "fd33d0709141e5a1a736e1e7c23b510ad2f098ebf6a9dc1a79e2fb3c63de9083",
+            "x86_64" to "197ace8010134d43d512a299eb0db27c15a47714f9032de5f570225a58e97538",
+        )
+        nativeLibraries.forEach { (abi, expectedHash) ->
+            val nativeLibrary = file("src/main/jniLibs/$abi/libwakeprobe.so")
+            check(nativeLibrary.isFile) { "Missing Whisper wake native library: $abi" }
+            val nativeDigest = MessageDigest.getInstance("SHA-256").digest(nativeLibrary.readBytes())
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            check(nativeDigest == expectedHash) {
+                "Invalid Whisper wake native library: $abi; see native rebuild provenance"
+            }
         }
     }
 }
@@ -492,6 +500,8 @@ android {
 
     defaultConfig {
         applicationId = "kr.co.hanium.dreamup.walksafe"
+        buildConfigField("boolean", "NO_DEVICE_CHECK", "false")
+        manifestPlaceholders["walkmateLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -540,7 +550,9 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".e7groupedsam"
+            applicationIdSuffix = if (noDeviceCheckClone) ".e7nocheck" else ".e7groupedsam"
+            buildConfigField("boolean", "NO_DEVICE_CHECK", "$noDeviceCheckClone")
+            if (noDeviceCheckClone) manifestPlaceholders["walkmateLabel"] = "WalkMate 무점검"
             if (developmentReportQueue && !reportQueueEnabled) {
                 // Local development only; reserve 16 MiB beyond automatic storage for explicit reports.
                 buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "true")
@@ -627,6 +639,7 @@ android {
     }
     sourceSets.getByName("mobileSam").kotlin.directories.add("src/debug/java")
     sourceSets.getByName("androidTest").assets.srcDir("../../../contracts/test-vectors")
+    sourceSets.getByName("androidTest").assets.srcDir("src/test/resources/navigation")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

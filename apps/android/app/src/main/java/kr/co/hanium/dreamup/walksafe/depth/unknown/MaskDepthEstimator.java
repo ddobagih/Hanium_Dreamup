@@ -149,6 +149,7 @@ public final class MaskDepthEstimator {
             axialDepthM=z;euclideanRangeM=range;axialP20M=p20;axialP80M=p80;axialMadM=mad;rawConfidenceMedian=confidence;
         }
         public int[] depthPixelIndices() { return depthPixelIndices.clone(); }
+        int depthPixelIndexAt(int offset) { return depthPixelIndices[offset]; }
         /** Actual robust support only; diagnostic geometry, never a new sampling rule. */
         public int[] inlierDepthPixelIndices() { return inlierDepthPixelIndices.clone(); }
         public double[] inlierImageCentroid() { return inlierImageCentroid == null ? null : inlierImageCentroid.clone(); }

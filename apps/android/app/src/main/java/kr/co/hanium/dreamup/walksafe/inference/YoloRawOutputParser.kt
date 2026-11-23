@@ -123,6 +123,7 @@ class YoloRawOutputParser(
             if (right <= left || bottom <= top) return@mapNotNull null
             val candidate = DetectionCandidate(
                 detection.className, detection.score, RectNorm(left, top, right - left, bottom - top),
+                rawYoloClassId = detection.classId,
             )
             val imageBox = transform?.modelDetectionToImageDetection(candidate)?.bboxNorm
             if (imageBox != null) {

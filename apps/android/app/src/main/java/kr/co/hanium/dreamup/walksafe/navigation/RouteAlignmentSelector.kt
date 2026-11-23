@@ -56,7 +56,7 @@ internal data class PendingRouteGuide(
 )
 
 /** Selects a route-ordered target for speech without changing the position match or arrival state. */
-internal class RouteAlignmentSelector {
+internal class RouteAlignmentSelector(private val noCheckNavigationTest: Boolean = false) {
     private var requestOrigin: TrustedLocation? = null
     private var firstPosition: FilteredRoutePosition? = null
     private var observedMovement = false
@@ -111,6 +111,9 @@ internal class RouteAlignmentSelector {
         val first = segments.firstOrNull() ?: return unavailable(RouteAlignmentReason.ROUTE_INVALID)
         val nearest = segments.minByOrNull { it.projection.distanceM } ?: return unavailable(RouteAlignmentReason.NO_ROUTE_BEARING)
         if (nearest.projection.distanceM > maximumDistanceToRouteM) return unavailable(RouteAlignmentReason.ROUTE_TOO_FAR)
+        if (noCheckNavigationTest && match.isBranchPending()) {
+            return unavailable(RouteAlignmentReason.BRANCH_CHANGE_PENDING)
+        }
 
         // Twice the reported radius is a search allowance, not a statistical coverage guarantee.
         val searchRadiusM = maxOf(8.0, position.horizontalAccuracyM * 2.0)
@@ -119,7 +122,7 @@ internal class RouteAlignmentSelector {
             distance(reference.point, position.point) > maxOf(8.0, hypot(reference.horizontalAccuracyM, position.horizontalAccuracyM))
         ) observedMovement = true
 
-        val accepted = match.takeIf { it.quality == RouteMatchQuality.HIGH || it.quality == RouteMatchQuality.MEDIUM }
+        val accepted = match.takeIf { it.usableForNavigation(noCheckNavigationTest) }
             ?.segmentIndex?.let { index -> segments.firstOrNull { it.index == index } }
         // A request anchor is provenance, not a refreshed location. Current evidence on another leg
         // ends the departure role even when the network response arrived late.

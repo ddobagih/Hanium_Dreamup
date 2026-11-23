@@ -37,6 +37,10 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
     private val verification: RunningDetectorVerificationGate = RunningDetectorVerificationGate(),
 ) {
     private var configLoaded = false
+    val initializationDiagnostics = ModelInitializationDiagnostics()
+    private fun initializationStage(stage: ModelInitializationDiagnostics.Stage) {
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) initializationDiagnostics.record(stage)
+    }
     private var reportModelKey: String? = null
     @Volatile private var loadedModelKey: String? = null
     private var fallbackUsed = false
@@ -64,6 +68,10 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
     private var transferredHostDrain: CompletionStage<PrimaryTransferredDetector>? = null
     private val preparedReceiverKey = Any()
     private var preparedPairSlot: PrimaryPreparedPairSlot? = null
+    // Runtime initialization is not historical qualification. Never populate verification from this.
+    private data class DirectInitialization(val instance: TfliteAndroidFrameDetector,
+        val generation: Long, val configSha256: String)
+    @Volatile private var directInitialization: DirectInitialization? = null
 
     fun reservePreparedPair(current: () -> Boolean): PrimaryPreparedPairSlot? = synchronized(frameStateLock) {
         if (loadInFlight || failedRetiredLoad != null || currentness.destroyed() ||
@@ -551,6 +559,7 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
             loadInFlight = true
             loadAdoptionCommitted = false
             loadRequestGeneration += 1L
+            initializationStage(ModelInitializationDiagnostics.Stage.LOAD_QUEUED)
             requestGeneration = loadRequestGeneration
             loadGeneration = detector.projection().loadGeneration
             choiceOverrideRequestId = choiceOverride?.measurementId
@@ -561,6 +570,7 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
         lateinit var loadTask: Runnable
         loadTask = Runnable loadTask@{
             if (requestGeneration != loadRequestGeneration) return@loadTask
+            initializationStage(ModelInitializationDiagnostics.Stage.LOAD_ENTER)
             fun mayRetryAvailability(): Boolean {
                 val window = availabilityWindow ?: return true
                 if (loadIsCurrent(requestGeneration, loadGeneration) && loadInFlight && currentness.foreground() &&
@@ -615,6 +625,7 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
             // OPEN may have failed without producing a Java detector. Keep its stable physical
             // receipt before checking request freshness or enqueueing native adoption/retirement.
             detector.retainPhysicalRelease(load.actualReleasedFuture, load.detector)
+            initializationStage(ModelInitializationDiagnostics.Stage.LOAD_RETURN)
             if (load.reason == DetectorCohortRetired::class.java.simpleName ||
                 load.reason == DetectorNativeCleanupFailure::class.java.simpleName) {
                 failedPreparationRelease(IllegalStateException(load.reason), load.actualReleasedFuture,
@@ -622,6 +633,7 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
                 return@loadTask
             }
             try {
+                initializationStage(ModelInitializationDiagnostics.Stage.ADOPTION_QUEUED)
                 detector.nativeLane.execute nativeAdoption@{
                     val claim = PrimaryDetectorLoadClaim(loadGeneration)
                     val loaded = PrimaryLoadedDetector(load.detector, load.detectorAvailable)
@@ -654,9 +666,16 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
                                 (configuration.current()?.unifiedWalksafe?.runtime?.numThreads ?: 1)
                                     .coerceIn(1, platform.availableProcessors().coerceAtLeast(1))))
                             platform.measuredPrimaryIntervalMs(instance)?.let(detector::configurePacingMinimum)
-                            scheduleVerification(instance, load.modelKey, load.fallbackUsed)
+                            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) {
+                                val hash = configuration.sha256()
+                                directInitialization = if (load.configLoaded && load.detectorAvailable &&
+                                    !load.fallbackUsed && hash != null && instance.isRuntimeAdmissionCurrent())
+                                    DirectInitialization(instance, detector.projection().loadGeneration, hash) else null
+                            } else scheduleVerification(instance, load.modelKey, load.fallbackUsed)
                         }
                         if (preparation.featureGatePassed() && !detector.projection().available) preparation.modelUnavailable(metricDistanceWasEnabled)
+                        initializationStage(if (directRuntimeCurrent()) ModelInitializationDiagnostics.Stage.ADOPTED
+                            else ModelInitializationDiagnostics.Stage.FAILED)
                         // Keep a true request made during cache-only loading pending until the
                         // adopted owner can be drained. Do this before publishing check readiness.
                         if (comparisonRequested && !allowComparison) loadForCurrentProcess(allowComparison = true)
@@ -766,9 +785,18 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
         preparation.showVerificationFailure(walking)
         preparation.modelVerified()
     }
-    fun blocksWalkEntry() = RunningDetectorReadiness.blocksWalkEntry(verification.state(detector.projection().detector),
+    fun blocksWalkEntry() = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) !directRuntimeCurrent()
+        else RunningDetectorReadiness.blocksWalkEntry(verification.state(detector.projection().detector),
         detector.projection().available, loadReason)
-    fun verifiedForOutput() = configLoaded && detector.projection().available && verification.allowsOutput(
+    private fun directRuntimeCurrent(): Boolean {
+        val initialized = directInitialization ?: return false
+        val actual = detector.projection()
+        return !currentness.destroyed() && currentness.foreground() && !loadInFlight && !actual.closing && configLoaded && actual.available &&
+            actual.detector === initialized.instance && actual.loadGeneration == initialized.generation &&
+            configuration.sha256() == initialized.configSha256 && initialized.instance.isRuntimeAdmissionCurrent()
+    }
+    fun verifiedForOutput() = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) directRuntimeCurrent()
+        else configLoaded && detector.projection().available && verification.allowsOutput(
         detector.projection().detector, detector.projection().loadGeneration, configuration.sha256())
 
     fun fixedFixturePerformanceCheck() {
@@ -798,6 +826,13 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
 
     fun runtimeFailure(error: RuntimeException, generation: Int, epoch: WalkRuntimeEpoch) {
         if (!currentness.frameIsCurrent(generation, epoch)) return
+        // Missing current evidence withdraws output, not the physically healthy model owner.
+        // Native/shape/asset failures and the separate hard-flight watchdog retain their paths.
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && error is DetectorValidOutputExpired) {
+            statusText = "detector=transient_output_unavailable error=DetectorValidOutputExpired"
+            clearDetectionAfterTransition(epoch)
+            return
+        }
         val run = generation to epoch
         val runtimeConfig = configuration.current()
         val legacyAvailable = runtimeConfig?.fallbackModelKey == TwoModelRuntimeConfig.LEGACY_TWO_MODEL_KEY &&
@@ -810,7 +845,8 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
             }
             DetectorRuntimeFailureAction.SAFE_STOP -> {
                 if (failureEffects.developmentBypassEnabled()) { disableAfterFailure(error, generation, epoch); return }
-                val safetyHandled = failureEffects.observeSafetyFailure(epoch, elapsedRealtimeMs())
+                val safetyHandled = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) false
+                    else failureEffects.observeSafetyFailure(epoch, elapsedRealtimeMs())
                 disableAfterFailure(error, generation, epoch, safetyHandled)
             }
             DetectorRuntimeFailureAction.LOAD_LEGACY_FOR_NEXT_WALK, DetectorRuntimeFailureAction.DISABLE -> disableAfterFailure(error, generation, epoch)
@@ -826,7 +862,7 @@ internal class PrimaryDetectorLifecycleController<S : Any>(
         clearDetectionAfterTransition(epoch)
         presentation.onUi {
             if (!currentness.frameIsCurrent(disabledGeneration, epoch)) return@onUi
-            if (!safetyHandled) failureEffects.enterSafetyStop()
+            if (!safetyHandled && !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) failureEffects.enterSafetyStop()
             failureEffects.stopCameraFallback()
             failureEffects.stopDepthSession()
             failureEffects.blockReportCandidates()

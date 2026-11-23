@@ -33,9 +33,13 @@ data class UnknownSpatialEvidence(
 
 /** Conservative geometric selection. An uncertain plane or unsupported side region stays uncertain. */
 object UnknownSpatialRelevance {
-    private const val CORRIDOR_HALF_WIDTH_M = .60f
-    private const val LATERAL_MARGIN_M = .15f
+    internal const val WALKING_CORRIDOR_EXCLUSION_M = .75f
     private const val FLOOR_RESIDUAL_M = .012f
+
+    /** Widen the veto boundary with range so small heading changes cannot silence near-edge obstacles. */
+    internal fun clearlyOutsideMeasuredTravel(lateral: Float, forward: Float): Boolean =
+        forward.isFinite() && forward > 0f && lateral.isFinite() &&
+            abs(lateral) > WALKING_CORRIDOR_EXCLUSION_M + forward * .18f
 
     fun evaluate(
         samples: List<UnknownSpatialSample>,
@@ -57,24 +61,21 @@ object UnknownSpatialRelevance {
         // Shared with named-object briefing; the original selection rule is unchanged.
         val range = nearestCoherentMeasuredRange(valid.map { (it.pointInAnchor - origin).norm() })
             ?: return uncertain("incoherent_spatial_range")
-        val up = context.gravityUpInAnchor?.takeIf { finite(it) && abs(it.norm() - 1f) <= .01f }
-            ?.normalized() ?: return uncertain("gravity_unavailable_spatial_uncertain", range, confidence)
-        val cameraForward = Vec3(pose.forwardX, pose.forwardY, pose.forwardZ)
-        val travel = context.travelVelocityInAnchorMps?.takeIf { finite(it) && it.norm() in .15f..3.5f }
-            ?.let { it - up * it.dot(up) }?.takeIf { it.norm() >= .15f }
-        val forward = (travel?.normalized() ?: (cameraForward - up * cameraForward.dot(up)))
-            .takeIf { it.norm() >= .25f }?.normalized()
+        val up = gravityUp(context)
+            ?: return uncertain("gravity_unavailable_spatial_uncertain", range, confidence)
+        val travel = horizontalTravel(context, up)
+        val forward = horizontalForward(pose, up, travel)
             ?: return uncertain("camera_vertical_travel_direction_unknown", range, confidence)
         val right = cross(forward, up).normalized()
         val direction = if (travel == null) "camera_forward_approximation" else "measured_travel_direction"
         val coordinates = valid.map { sample ->
             val delta = sample.pointInAnchor - origin
-            Coordinates(sample, delta.dot(right), delta.dot(forward), delta.dot(up))
+            Coordinates(delta.dot(right), delta.dot(forward), delta.dot(up))
         }
         // Spatial rejection requires extensive reliable support, never a few pixels on one side.
         val strong = context.fullyCovered && valid.size >= 8 && confidence >= .75f &&
             valid.size >= samples.size * .90f
-        if (strong && coordinates.all { it.forward > 0f && abs(it.lateral) > CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M } &&
+        if (strong && coordinates.all { it.forward > 0f && abs(it.lateral) > WALKING_CORRIDOR_EXCLUSION_M } &&
             (coordinates.all { it.lateral > 0f } || coordinates.all { it.lateral < 0f })) {
             return UnknownSpatialEvidence(UnknownSpatialDisposition.OUTSIDE_CORRIDOR, range, confidence,
                 "measured_outside_walking_corridor_$direction")
@@ -83,14 +84,50 @@ object UnknownSpatialRelevance {
             return UnknownSpatialEvidence(UnknownSpatialDisposition.FLAT_FLOOR, range, confidence,
                 "tracked_below_camera_plane_and_connected_depth_floor")
         }
-        if (coordinates.any { it.forward > 0f && abs(it.lateral) <= CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M }) {
+        if (coordinates.any { it.forward > 0f && abs(it.lateral) <= WALKING_CORRIDOR_EXCLUSION_M }) {
             return UnknownSpatialEvidence(UnknownSpatialDisposition.CORRIDOR_OBSTACLE, range, confidence,
                 "measured_corridor_surface_$direction")
         }
         return uncertain("insufficient_evidence_for_spatial_exclusion_$direction", range, confidence)
     }
 
-    private data class Coordinates(val sample: UnknownSpatialSample, val lateral: Float, val forward: Float, val height: Float)
+    /** Warning-only proof: all observed points, including non-inliers, must agree with the
+     * independently corroborated floor. Neither range nor side selection is part of this test. */
+    internal fun confirmsFloorOnly(
+        samples: List<UnknownSpatialSample>,
+        context: UnknownSpatialContext,
+        scene: List<UnknownSpatialSample>,
+    ): Boolean {
+        val pose = context.pose
+        if (!context.independentDepth || !context.fullyCovered || pose.referenceId < 0L ||
+            pose.timestampMs != context.frameTimestampMs || samples.size < 8) return false
+        val origin = Vec3(pose.positionX, pose.positionY, pose.positionZ)
+        if (!finite(origin)) return false
+        val up = gravityUp(context) ?: return false
+        val forward = horizontalForward(pose, up, horizontalTravel(context, up)) ?: return false
+        val right = cross(forward, up).normalized()
+        return isSupportedFloor(samples.map { sample ->
+            val delta = sample.pointInAnchor - origin
+            Coordinates(delta.dot(right), delta.dot(forward), delta.dot(up))
+        }, scene, context, origin, up, right, forward)
+    }
+
+    private fun gravityUp(context: UnknownSpatialContext): Vec3? =
+        context.gravityUpInAnchor?.takeIf { finite(it) && abs(it.norm() - 1f) <= .01f }?.normalized()
+
+    private fun horizontalTravel(context: UnknownSpatialContext, up: Vec3): Vec3? =
+        context.travelVelocityInAnchorMps?.takeIf { finite(it) && it.norm() in .15f..3.5f }
+            ?.let { it - up * it.dot(up) }?.takeIf { it.norm() >= .15f }
+
+    private fun horizontalForward(pose: CameraPoseEvidence, up: Vec3, travel: Vec3?): Vec3? {
+        val cameraForward = Vec3(pose.forwardX, pose.forwardY, pose.forwardZ)
+        return (travel?.normalized() ?: (cameraForward - up * cameraForward.dot(up)))
+            .takeIf { it.norm() >= .25f }?.normalized()
+    }
+
+    private data class Coordinates(val lateral: Float, val forward: Float, val height: Float) {
+        fun cell() = floor(lateral / .20f).toInt() to floor(forward / .20f).toInt()
+    }
 
     private fun isSupportedFloor(
         mask: List<Coordinates>, scene: List<UnknownSpatialSample>, context: UnknownSpatialContext,
@@ -114,17 +151,18 @@ object UnknownSpatialRelevance {
                     !insidePolygon(it.lateral, it.forward, bounds) }) continue
             val support = scene.filter { finite(it.pointInAnchor) && it.confidence.isFinite() && it.confidence in .75f..1f }
                 .map { sample -> (sample.pointInAnchor - origin).let { d ->
-                    Coordinates(sample, d.dot(right), d.dot(forward), d.dot(up)) } }
+                    Coordinates(d.dot(right), d.dot(forward), d.dot(up)) } }
                 .filter { abs(it.height - height) <= FLOOR_RESIDUAL_M && it.forward in .1f..3f &&
                     abs(it.lateral) <= 1.2f && insidePolygon(it.lateral, it.forward, bounds) }
             if (support.size < 24) continue
             // A disconnected far horizontal shelf does not establish traversable ground near feet.
-            val cells = support.groupBy { floor(it.lateral / .20f).toInt() to floor(it.forward / .20f).toInt() }
+            val cells = support.groupBy(Coordinates::cell)
             val remaining = cells.keys.toMutableSet()
             while (remaining.isNotEmpty()) {
                 val queue = ArrayDeque<Pair<Int, Int>>()
                 val seed = remaining.first(); remaining.remove(seed); queue.add(seed)
                 val component = mutableListOf<Coordinates>()
+                val componentCells = mutableSetOf(seed)
                 while (queue.isNotEmpty()) {
                     val cell = queue.removeFirst(); component.addAll(cells.getValue(cell))
                     // Cells accelerate lookup only. Floating point rounding at a cell boundary
@@ -136,16 +174,31 @@ object UnknownSpatialRelevance {
                             val lateral = a.lateral - b.lateral; val ahead = a.forward - b.forward
                             lateral * lateral + ahead * ahead <= .25f * .25f
                         } }
-                        if (connected && remaining.remove(neighbor)) queue.add(neighbor)
+                        if (connected && remaining.remove(neighbor)) {
+                            componentCells.add(neighbor)
+                            queue.add(neighbor)
+                        }
                     }
                 }
                 if (component.size >= 24 && component.minOf { it.forward } <= .70f &&
                     component.maxOf { it.forward } >= 1.5f &&
                     component.maxOf { it.forward } - component.minOf { it.forward } >= 1f &&
                     component.minOf { it.lateral } <= -.4f && component.maxOf { it.lateral } >= .4f &&
-                    mask.all { m -> component.any { s -> abs(m.lateral - s.lateral) <= .25f &&
-                        abs(m.forward - s.forward) <= .25f } }) return true
+                    mask.all { touchesFloorSupport(it, componentCells, cells) }) return true
             }
+        }
+        return false
+    }
+
+    private fun touchesFloorSupport(
+        point: Coordinates, component: Set<Pair<Int, Int>>, cells: Map<Pair<Int, Int>, List<Coordinates>>,
+    ): Boolean {
+        val (x, y) = point.cell()
+        for (dx in -2..2) for (dy in -2..2) {
+            val neighbor = (x + dx) to (y + dy)
+            if (neighbor in component && cells.getValue(neighbor).any {
+                    abs(point.lateral - it.lateral) <= .25f && abs(point.forward - it.forward) <= .25f
+                }) return true
         }
         return false
     }

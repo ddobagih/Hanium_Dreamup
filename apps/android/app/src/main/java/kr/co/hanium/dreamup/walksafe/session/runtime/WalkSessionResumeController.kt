@@ -17,6 +17,11 @@ internal class WalkSessionResumeController(
     private var walkSessionResumeRetryRequiresUserAction = false
     @Volatile private var walkSessionResumeActivationToken: WalkSessionConfirmationToken? = null
     private var walkSessionResumeConfirmationToken: WalkSessionConfirmationToken? = null
+    private var touchConfirmationEpoch: WalkRuntimeEpoch? = null
+
+    fun preferTouchConfirmation(epoch: WalkRuntimeEpoch) {
+        touchConfirmationEpoch = epoch
+    }
     val promptPending get() = walkSessionResumePromptPending
     val awaitingResponseToDeliveredPrompt: Boolean get() = deliveredPrompt?.let(::ownsPrompt) == true
     private fun ownsPrompt(owner: ResumePromptOwner): Boolean {
@@ -42,6 +47,7 @@ internal class WalkSessionResumeController(
         walkSessionResumeRetryRequiresUserAction = false
     }
     fun clearResumeState() {
+        touchConfirmationEpoch = null
         deliveredPrompt = null; promptOwner = null
         walkSessionResumePromptPending = false
         walkSessionResumeRetryRequiresUserAction = false
@@ -88,6 +94,7 @@ internal class WalkSessionResumeController(
     fun requestWalkSessionResumeConfirmation() {
         if (!walk.available() || walkSessionResumePromptPending) return
         val snapshot = walk.snapshot()
+        if (touchConfirmationEpoch == snapshot.epoch) return
         if (
             snapshot.state != WalkSessionState.PAUSED ||
             snapshot.recoveryStage != WalkSessionRecoveryStage.AWAITING_RESUME_CONFIRMATION ||

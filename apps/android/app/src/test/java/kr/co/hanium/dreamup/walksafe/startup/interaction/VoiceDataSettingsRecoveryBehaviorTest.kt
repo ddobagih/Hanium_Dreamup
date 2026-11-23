@@ -7,6 +7,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VoiceDataSettingsRecoveryBehaviorTest {
+    @Test fun settingsReturnReachesRealPlaybackOwnerInTheSameSessionAndNeverWritesCheckHistory() {
+        val output=kr.co.hanium.dreamup.walksafe.voice.SpeechOutputControllerBehaviorTest.Fixture()
+        val old=output.controller.ensureFeedbackActuator();output.runtime.failInitialization()
+        val f=VoiceSettingsFixture(restartOverride=output.controller::restartPlaybackAfterSettings)
+        f.available=null;f.open();f.controller.recheckVoiceDataAfterSettingsIfNeeded()
+        assertNotSame(old,output.controller.currentActuatorOrNull());assertNull(f.override)
+        output.runtime.ready();assertEquals(true,f.override)
+        assertFalse(f.trace.contains("recheck"));assertFalse(f.trace.contains("recoverPassedGate"))
+        f.open();f.controller.recheckVoiceDataAfterSettingsIfNeeded();output.runtime.failInitialization()
+        assertEquals(false,f.override)
+        f.open();f.controller.recheckVoiceDataAfterSettingsIfNeeded();output.runtime.ready()
+        assertEquals(true,f.override)
+    }
+    @Test fun noCheckReturnUsesRealPlaybackCompletionNotTheRetiredSynthesisProbe() {
+        val f=VoiceSettingsFixture(playback=true); f.available=null; f.open()
+        f.controller.recheckVoiceDataAfterSettingsIfNeeded()
+        assertEquals(1,f.restarts)
+        assertFalse(f.trace.contains("recheck")); assertNull(f.override)
+        requireNotNull(f.playbackCompletion)(true)
+        assertEquals(true,f.override)
+        assertFalse(f.trace.contains("recoverPassedGate"))
+        f.open(); f.controller.recheckVoiceDataAfterSettingsIfNeeded()
+        assertEquals(2,f.restarts)
+        requireNotNull(f.playbackCompletion)(false)
+        assertEquals(false,f.override)
+        assertFalse(f.statuses.last().first.contains("중"))
+    }
+    @Test fun playbackRecoveryNeverConsumesProbeCompletionAndRejectsAnOlderAttempt() {
+        val f=VoiceSettingsFixture(playback=true); f.open(); f.controller.recheckVoiceDataAfterSettingsIfNeeded()
+        val old=requireNotNull(f.playbackCompletion)
+        f.controller.completeVoiceDataInstallRecheckIfPossible()
+        assertNull(f.override); assertFalse(f.trace.contains("recoverPassedGate"))
+        f.open(); f.controller.recheckVoiceDataAfterSettingsIfNeeded()
+        old(true); assertNull(f.override)
+        requireNotNull(f.playbackCompletion)(false); assertEquals(false,f.override)
+    }
     @Test fun stoppedPendingHomeProbeActuallyStartsAndDoesNotInventATerminalResult() {
         val f=VoiceSettingsFixture(); f.started=false; f.available=null; f.override=null
         assertTrue(f.controller.ensurePendingKoreanSpeechProbeStarted())
@@ -175,7 +211,9 @@ class VoiceDataSettingsRecoveryBehaviorTest {
     }
 }
 
-private class VoiceSettingsFixture {
+private class VoiceSettingsFixture(playback: Boolean = false, restartOverride: (((Boolean?) -> Unit) -> Boolean)? = null) {
+    var restarts=0
+    var playbackCompletion: ((Boolean?) -> Unit)? = null
     val trace=mutableListOf<String>(); val statuses=mutableListOf<Pair<String,String>>()
     var initialized=true; var started=true; var available:Boolean?=true; var cause:OfflineKoreanSpeechUnavailableCause?=null
     var failure:PostLoginDeviceCheckFailure?=null; var locationFailure:PostLoginLocationFixTerminalFailure?=null; var locationReason:DeviceCheckLocationFixReason?=null
@@ -210,6 +248,7 @@ private class VoiceSettingsFixture {
             };"status"->{statuses+=(args[0] as String) to (args[1] as String);Unit}
             "refresh","speak"->Unit;else->error(name)
         }},navigation,
+        restartPlayback = restartOverride ?: if(playback) { completed -> restarts++; playbackCompletion=completed; true } else null,
     )
     fun open()=controller.openVoiceDataInstallSettings()
 }

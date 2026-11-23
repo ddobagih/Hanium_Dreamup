@@ -11,6 +11,8 @@ import com.google.ar.core.exceptions.NotTrackingException
 import com.google.ar.core.exceptions.NotYetAvailableException
 import com.google.ar.core.exceptions.ResourceExhaustedException
 import com.google.ar.core.Session
+import kr.co.hanium.dreamup.walksafe.BuildConfig
+import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownTravelDirection
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
@@ -25,6 +27,7 @@ class ArCoreFrameProvider(
 ) : Closeable {
     private var motionAnchor: Anchor? = null
     private var motionReferenceId = 0L
+    private val travelDirection = if (BuildConfig.NO_DEVICE_CHECK) UnknownTravelDirection(denseCameraHistory = true) else null
     private var closed = false
     private var semanticAcquisitionEnabled = false
     private val cameraTimestampOwner = Any()
@@ -47,6 +50,37 @@ class ArCoreFrameProvider(
         val rows = AtomicLongArray(6)
         rawPairDiagnosticsExport = rows
         rawPairDiagnosticMatcher = { raw, confidence -> matchingRawConfidenceImages(raw, confidence, rows) }
+    }
+
+    // Only read from the opt-in, once-per-second runtime log. Values describe the latest
+    // rejected pair for each failed predicate, not the timestamps or pixels of either image.
+    internal fun rawPairMismatchSummary(): String? {
+        val rows = rawPairDiagnosticsExport ?: return null
+        return buildString {
+            for (reason in 0 until rows.length()) {
+                val word = rows.get(reason)
+                val count = word ushr 35
+                if (count == 0L) continue
+                if (isNotEmpty()) append(',')
+                append(when (reason) {
+                    0 -> "raw_clock_invalid"
+                    1 -> "different_clocks"
+                    2 -> "raw_width_invalid"
+                    3 -> "raw_height_invalid"
+                    4 -> "different_width"
+                    else -> "different_height"
+                })
+                append(':').append(count)
+                if (reason == 1) {
+                    append(':').append(when (val delta = word and 0x7fff_ffffL) {
+                        2_000_000_001L -> "invalid_clock"
+                        2_000_000_002L -> "<-1s"
+                        2_000_000_003L -> ">1s"
+                        else -> ((delta - 1_000_000_000L) / 1_000_000L).toString() + "ms"
+                    })
+                }
+            }
+        }.ifEmpty { "none" }
     }
 
     private var rawPairClockSequence: RawPairClockSequence? = null
@@ -399,7 +433,7 @@ class ArCoreFrameProvider(
             val focalLength = intrinsics.focalLength
             val principalPoint = intrinsics.principalPoint
             val imageDimensions = intrinsics.imageDimensions
-            CameraPoseEvidence(
+            val evidence = CameraPoseEvidence(
                 referenceId = motionReferenceId,
                 timestampMs = frame.timestamp / 1_000_000L,
                 positionX = x,
@@ -440,6 +474,8 @@ class ArCoreFrameProvider(
                     }
                 },
             )
+            val travel = travelDirection?.update(evidence)
+            if (travel == null) evidence else evidence.copy(measuredTravelVelocityInAnchorMps = travel)
         } catch (_: Exception) {
             clearCameraMotion()
             null
@@ -449,6 +485,7 @@ class ArCoreFrameProvider(
     private fun clearCameraMotion() {
         val anchor = motionAnchor
         motionAnchor = null
+        travelDirection?.reset()
         runCatching { anchor?.detach() }
     }
 

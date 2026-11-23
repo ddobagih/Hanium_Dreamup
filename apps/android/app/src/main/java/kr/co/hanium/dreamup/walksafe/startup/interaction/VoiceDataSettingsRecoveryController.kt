@@ -14,6 +14,7 @@ internal class VoiceDataSettingsRecoveryController(
     private val facts: VoiceSettingsFacts,
     private val effects: VoiceSettingsEffects,
     private val settings: StartupSettingsNavigation<*>,
+    private val restartPlayback: (((Boolean?) -> Unit) -> Boolean)? = null,
 ) {
     private var recheckPending = false
     private var recheckInFlight = false
@@ -104,6 +105,30 @@ internal class VoiceDataSettingsRecoveryController(
     }
 
     fun recheckVoiceDataAfterSettingsIfNeeded() {
+        if (restartPlayback != null) {
+            if (!recheckPending || recheckInFlight) return
+            recheckInFlight = true
+            effects.offlineTtsOverride = null
+            val generation = ++recoveryGeneration
+            effects.status("한국어 음성 엔진 준비 중", "현재 음성 엔진을 다시 초기화하고 있습니다.")
+            val accepted = runCatching { requireNotNull(restartPlayback).invoke { available ->
+                if (generation == recoveryGeneration && recheckInFlight) {
+                    recheckPending = available == null
+                    recheckInFlight = false
+                    effects.offlineTtsOverride = available
+                    effects.status(if (available == true) "한국어 음성 엔진 준비 완료" else "한국어 음성 준비 확인 필요",
+                        if (available == true) "현재 엔진의 한국어 오프라인 음성을 사용할 수 있습니다." else "음성 설정을 확인한 뒤 다시 시도하세요.")
+                    effects.refresh()
+                }
+            } }.getOrDefault(false)
+            if (!accepted && generation == recoveryGeneration && recheckInFlight) {
+                recheckPending = false
+                recheckInFlight = false
+                effects.offlineTtsOverride = false
+                effects.status("한국어 음성 준비 확인 필요", "음성 엔진을 다시 초기화하지 못했습니다. 음성 설정을 열어 다시 시도하세요.")
+            }
+            return
+        }
         if (
             !recheckPending ||
             recheckInFlight ||
@@ -138,6 +163,7 @@ internal class VoiceDataSettingsRecoveryController(
     }
 
     fun completeVoiceDataInstallRecheckIfPossible() {
+        if (restartPlayback != null) return
         if (!recheckPending || !recheckInFlight) return
         val available = probe.snapshot()
             .offlineKoreanTextToSpeechAvailable ?: return

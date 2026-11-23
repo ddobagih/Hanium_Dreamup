@@ -41,6 +41,8 @@ data class ObjectGeometry(
     val aspectRatio: Float? = null,
     /** Captured clockwise sensor-to-upright rotation; null means the display orientation is unknown. */
     val imageQuarterTurns: Int? = 0,
+    /** Original YOLO ID, carried as metadata without relabeling or filtering geometry. */
+    val rawYoloClassId: Int? = null,
 ) {
     // Keep all stored geometry in the source image plane for depth/pose projection and association.
     val uprightCenterNorm: Point2? get() = sensorPointToUpright(centerNorm)
@@ -88,7 +90,16 @@ enum class DepthSource(
     OBJECT_SIZE_PRIOR(metric = false, sourceQuality = 0.30f, trustedForStepGuidance = false),
     POLYGON_TREND_PSEUDO_DEPTH(metric = false, sourceQuality = 0.25f, trustedForStepGuidance = false),
     UNKNOWN(metric = false, sourceQuality = 0f, trustedForStepGuidance = false),
+    /** Explicit debug-emulator policy input. Never measured depth, metric support or qualification. */
+    EMULATOR_CONTROLLED_NOT_MEASURED(metric = false, sourceQuality = 0f, trustedForStepGuidance = false),
 }
+
+/** Only the isolated debug clone may exercise risk policy with explicitly labelled test input. */
+internal fun DepthSource.isControlledEmulatorPolicyInput(): Boolean =
+    this == DepthSource.EMULATOR_CONTROLLED_NOT_MEASURED &&
+        kr.co.hanium.dreamup.walksafe.BuildConfig.DEBUG &&
+        kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK &&
+        kr.co.hanium.dreamup.walksafe.BuildConfig.APPLICATION_ID == "kr.co.hanium.dreamup.walksafe.e7nocheck"
 
 enum class Trend {
     APPROACHING,
@@ -269,6 +280,12 @@ data class TrackedObjectDepth(
     val sourceMaxAgeMs: Long? = null,
     /** Camera to nearest coherent observed surface, never Z, ground range or a prediction. */
     val measuredSurfaceRangeM: Float? = null,
+    /** Original YOLO ID only; SAM mask indices are not class IDs. */
+    val rawYoloClassId: Int? = null,
+    /** Warning veto only: the same capture placed this region clearly outside measured travel. */
+    val outsideMeasuredWalkingCorridor: Boolean = false,
+    /** Warning veto for this measured region only, proven by fresh, same-capture Raw Depth. */
+    val confirmedFloorOnly: Boolean = false,
 ) {
     /** Original numeric approach time, with the original capture/lease and retirement behavior. */
     val approachTimeMs: Long? get() = timeToCollisionMs

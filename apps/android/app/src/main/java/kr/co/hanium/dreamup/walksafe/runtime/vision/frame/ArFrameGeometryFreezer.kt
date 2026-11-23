@@ -15,11 +15,23 @@ import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.navigation.FrozenImageToDepthTransform
 import kr.co.hanium.dreamup.walksafe.DebugBboxOverlayView
 import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
+import kr.co.hanium.dreamup.walksafe.depth.DepthAvailability
+import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualTrackingStatus
+import kr.co.hanium.dreamup.walksafe.navigation.CurrentTrackedFrameEvidence
+import kr.co.hanium.dreamup.walksafe.navigation.TactileSnapshotFrameResult
+import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 
 internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
     private val viewportSize: () -> ImageSize,
     private val percent: (Float) -> String,
+    private val geometryVersion: () -> Long = { 0L },
 ) {
+    private val screenMapping = ScreenCenterWarningGate()
+    fun screenCenterAllows(output: TrackedObjectDepth): Boolean = screenMapping.allows(output.frameId,
+        output.bboxNorm, surfaceWidth, surfaceHeight, geometryVersion(), elapsedRealtimeMs())
+
+    fun mappedCapturedRect(frameId: Long, box: RectNorm): RectNorm? = screenMapping.mappedRect(frameId,
+        box, surfaceWidth, surfaceHeight, geometryVersion(), elapsedRealtimeMs())
     private val surfaceWidth get() = viewportSize().width
     private val surfaceHeight get() = viewportSize().height
 
@@ -33,6 +45,13 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
         allowMissingDepth: Boolean = false,
     ): FrozenImageToTextureCoordinateMapper? {
         if (imageWidth <= 0 || imageHeight <= 0) return null
+        val viewBasis = FloatArray(6)
+        try {
+            frame.transformCoordinates2d(Coordinates2d.IMAGE_NORMALIZED,
+                floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f), Coordinates2d.VIEW, viewBasis)
+            screenMapping.capture(frameId, viewBasis, surfaceWidth, surfaceHeight,
+                geometryVersion(), elapsedRealtimeMs())
+        } catch (_: RuntimeException) { /* no mapping means no screen-qualified speech */ }
         val depthSize = when {
             snapshot.rawDepth != null -> ImageSize(snapshot.rawDepth.width, snapshot.rawDepth.height)
             snapshot.fullDepth != null -> ImageSize(snapshot.fullDepth.width, snapshot.fullDepth.height)
@@ -73,7 +92,9 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
         }
     }
 
-    private fun RectNorm.toViewRect(frame: Frame, imageWidth: Int, imageHeight: Int): RectF? {
+    private inline fun <T> RectNorm.mapViewRect(frame: Frame, imageWidth: Int, imageHeight: Int,
+        mapped: (left: Float, top: Float, right: Float, bottom: Float) -> T,
+    ): T? {
         if (imageWidth <= 0 || imageHeight <= 0) return null
         val left = x.coerceIn(0f, 1f) * imageWidth
         val top = y.coerceIn(0f, 1f) * imageHeight
@@ -102,7 +123,7 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
             val mappedTop = ys.minOrNull()?.coerceIn(0f, maxHeight) ?: return null
             val mappedRight = xs.maxOrNull()?.coerceIn(mappedLeft, maxWidth) ?: return null
             val mappedBottom = ys.maxOrNull()?.coerceIn(mappedTop, maxHeight) ?: return null
-            RectF(mappedLeft, mappedTop, mappedRight, mappedBottom)
+            mapped(mappedLeft, mappedTop, mappedRight, mappedBottom)
         } catch (_: RuntimeException) {
             null
         }
@@ -123,7 +144,8 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
             .sortedByDescending { it.detectionConfidence }
             .take(MAX_OVERLAY_DETECTION_BOXES)
             .mapNotNull { detection ->
-                val rect = detection.bboxNorm.toViewRect(frame, imageWidth, imageHeight) ?: return@mapNotNull null
+                val rect = detection.bboxNorm.mapViewRect(frame, imageWidth, imageHeight, ::RectF)
+                    ?: return@mapNotNull null
                 DebugBboxOverlayView.DebugOverlayBox(
                     rectPx = rect,
                     label = "${detection.className} ${percent(detection.detectionConfidence)}",
@@ -132,7 +154,7 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
                 )
             }
         val bestBox = bestOutput?.let { output ->
-            output.bboxNorm.toViewRect(frame, imageWidth, imageHeight)?.let { rect ->
+            output.bboxNorm.mapViewRect(frame, imageWidth, imageHeight, ::RectF)?.let { rect ->
                 DebugBboxOverlayView.DebugOverlayBox(
                     rectPx = rect,
                     label = ProximityDepthDisplay.labelFor(output, capturedAtElapsedRealtimeMs, elapsedRealtimeMs()),
@@ -147,36 +169,86 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
         return boxes
     }
     /** Map already computed outputs on the owning GL callback; no extra inference or depth sampling. */
-    fun recognitionFrame(frame: Frame, detections: List<DetectionCandidate>, outputs: List<TrackedObjectDepth>,
-        imageWidth: Int?, imageHeight: Int?, capturedAtMs: Long, depthCapturedAtMs: Long,
-        count: Int, note: String,
+    fun recognitionFrame(frame: Frame, detection: DetectionSnapshot, frozen: TactileSnapshotFrameResult?,
+        current: CurrentTrackedFrameEvidence?, outputs: List<TrackedObjectDepth>,
+        trackedWidth: Int?, trackedHeight: Int?, capturedAtMs: Long, allowBoxes: Boolean,
     ): GuidanceRecognitionDisplay.Frame {
-        val items = mutableListOf<GuidanceRecognitionDisplay.Item>()
-        fun mapped(rect: RectNorm): RectNorm? {
-            val width = imageWidth ?: return null
-            val height = imageHeight ?: return null
+        val evidence = requireNotNull(detection.frameEvidence)
+        val nowMs = elapsedRealtimeMs()
+        val tracked = current?.observation?.takeIf {
+            it.sourceKey == evidence.visualFrameKey && it.targetKey.frameId == frame.timestamp &&
+                it.isFreshAt(nowMs)
+        }
+        // The frozen coordinator passes the original candidate list through unchanged. A list
+        // rebuilt or reordered by any other consumer is not the owner of these output indices.
+        val captureOutputs = frozen?.takeIf {
+            allowBoxes && !detection.partial && it.depthProcessingAttempted && it.matchedEvidence === evidence &&
+                it.depthDetections === detection.detections && evidence.depthMapper?.frameId == evidence.frameId &&
+                evidence.depthSnapshot.frameTimestampNs == evidence.frameId &&
+                detection.frameTimestampMs == evidence.frameTimestampMs
+        }?.guidance?.outputs.orEmpty()
+        val trackedCandidates = tracked?.observations.orEmpty().filter { it.status == VisualTrackingStatus.TRACKED }
+        val trackedByIndex = trackedCandidates.associateBy { it.sourceIndex }
+        val indices = if (trackedCandidates.isEmpty()) detection.detections.indices.toList()
+            else trackedCandidates.map { it.sourceIndex }
+        val currentItems = mutableListOf<GuidanceRecognitionDisplay.Item>()
+        val historicalItems = mutableListOf<GuidanceRecognitionDisplay.Item>()
+        val unmeasuredItems = mutableListOf<GuidanceRecognitionDisplay.Item>()
+        val validUntilMs = capturedAtMs + GuidanceRecognitionDisplay.MAX_AGE_MS
+        fun mapped(rect: RectNorm, width: Int?, height: Int?): RectNorm? {
+            if (width == null || height == null || !allowBoxes) return null
             if (!rect.x.isFinite() || !rect.y.isFinite() || !rect.width.isFinite() || !rect.height.isFinite() ||
                 rect.width <= 0f || rect.height <= 0f) return null
-            val view = rect.toViewRect(frame, width, height) ?: return null
-            if (view.width() <= 0f || view.height() <= 0f) return null
-            return RectNorm(view.left, view.top, view.width(), view.height())
-        }
-        // Every distance uses its own output geometry. Never attach a distance by class name alone.
-        val current = outputs.filter { it.frameId == frame.timestamp }.take(GuidanceRecognitionDisplay.MAX_BOXES)
-        current.forEach { output ->
-            val item = GuidanceRecognitionDisplay.item(output.className, output.detectionConfidence,
-                mapped(output.bboxNorm), depthCapturedAtMs, output,
-                validUntilMs = minOf(capturedAtMs, depthCapturedAtMs) + GuidanceRecognitionDisplay.MAX_AGE_MS)
-            items += item
-        }
-        detections.asSequence().filter { detection ->
-            !hasRepresentedDetection(detection, current)
-        }.sortedByDescending { it.detectionConfidence }.take(GuidanceRecognitionDisplay.MAX_BOXES - items.size)
-            .forEach { detection ->
-                items += GuidanceRecognitionDisplay.item(detection.className, detection.detectionConfidence,
-                    mapped(detection.bboxNorm), capturedAtMs)
+            return rect.mapViewRect(frame, width, height) { l, t, r, b ->
+                if (r > l && b > t) RectNorm(l, t, r - l, b - t) else null
             }
-        return GuidanceRecognitionDisplay.Frame(capturedAtMs, count, items.toList(), note)
+        }
+        for (index in indices.sortedByDescending { detection.detections[it].detectionConfidence }) {
+            val original = detection.detections[index]
+            val trackedGeometry = trackedByIndex[index]?.geometry
+            val liveAt = tracked?.targetKey?.capturedAtElapsedRealtimeMs
+            val live = if (trackedGeometry != null && tracked != null && liveAt != null) {
+                boundRecognitionOutput(outputs, tracked.targetKey.frameId, tracked.timestampMs, index, trackedGeometry)
+                    ?.takeIf {
+                        it.depthAvailability == DepthAvailability.MEASURED && it.confidence.hardGate > 0f &&
+                            it.confidence.freshnessQuality > 0f &&
+                            ProximityDepthDisplay.remainingMs(it, liveAt, nowMs) != null
+                    }
+            } else null
+            if (live != null && liveAt != null) {
+                currentItems += GuidanceRecognitionDisplay.item(live.className, live.detectionConfidence,
+                    mapped(live.bboxNorm, trackedWidth, trackedHeight), liveAt, live, validUntilMs = validUntilMs)
+                if (currentItems.size == GuidanceRecognitionDisplay.MAX_BOXES) break
+                continue
+            }
+            val historical = if (historicalItems.size < GuidanceRecognitionDisplay.MAX_BOXES) {
+                boundRecognitionOutput(captureOutputs, evidence.frameId, evidence.frameTimestampMs, index, original)?.let { output ->
+                    GuidanceRecognitionDisplay.captureDistanceUntil(output, capturedAtMs, nowMs)?.let { deadline ->
+                        mapped(output.bboxNorm, detection.imageWidth, detection.imageHeight)?.let { rect ->
+                            GuidanceRecognitionDisplay.captureItem(output, rect, capturedAtMs, deadline)
+                        }
+                    }
+                }
+            } else null
+            if (historical != null) {
+                historicalItems += historical
+                continue
+            }
+            if (unmeasuredItems.size == GuidanceRecognitionDisplay.MAX_BOXES) continue
+            val chosen = trackedGeometry ?: original
+            val rect = if (trackedGeometry == null) mapped(chosen.bboxNorm, detection.imageWidth, detection.imageHeight)
+                else mapped(chosen.bboxNorm, trackedWidth, trackedHeight)
+            unmeasuredItems += GuidanceRecognitionDisplay.item(chosen.className, chosen.detectionConfidence,
+                rect, capturedAtMs)
+        }
+        val items = (currentItems + historicalItems + unmeasuredItems).take(GuidanceRecognitionDisplay.MAX_BOXES)
+        val note = when {
+            trackedCandidates.isEmpty() -> "최근 감지 프레임 · 현재 위치 추적 아님"
+            items.any { it.distanceDisclaimer.isNotEmpty() } ->
+                "현재 추적 영역 또는 최근 촬영 영역 · 촬영 당시 거리는 현재 경고 판단 아님"
+            else -> "현재 추적 영역 · 숫자는 위험 판단에 사용된 거리"
+        }
+        return GuidanceRecognitionDisplay.Frame(capturedAtMs, detection.detections.size, items, note)
     }
 
     /** Source-frame boxes with optional display-only surface ranges, never tracked objects. */
@@ -187,10 +259,10 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
         val turns = capture.owner.turns
         val items = result.boxes.asSequence().mapNotNull { box ->
             val rect = box.sensorRect(if (turns % 2 == 0) w else h, if (turns % 2 == 0) h else w, turns)
-            val view = rect.toViewRect(frame, w, h) ?: return@mapNotNull null
-            if (!view.width().isFinite() || !view.height().isFinite() || view.width() <= 0f || view.height() <= 0f) return@mapNotNull null
-            DonorAdvisory.displayItem(box, RectNorm(view.left, view.top, view.width(), view.height()),
-                capture.capturedAt, result.surfaceRanges[box])
+            rect.mapViewRect(frame, w, h) { l, t, r, b ->
+                if (r > l && b > t) DonorAdvisory.displayItem(box, RectNorm(l, t, r - l, b - t),
+                    capture.capturedAt, result.surfaceRanges[box]) else null
+            }
         }.take(GuidanceRecognitionDisplay.MAX_BOXES).toList()
         return primary.withAdvisory(items)
     }

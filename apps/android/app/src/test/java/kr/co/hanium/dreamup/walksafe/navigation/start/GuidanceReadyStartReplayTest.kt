@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.navigation.start
 
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.navigation.*
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.PositioningCoordinator
@@ -17,6 +18,7 @@ import kr.co.hanium.dreamup.walksafe.voice.output.*
 import kr.co.hanium.dreamup.walksafe.voice.interaction.*
 import org.junit.Assert.*
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.BeforeClass
 import java.lang.reflect.Proxy
@@ -222,6 +224,50 @@ class GuidanceReadyStartReplayTest {
   assertTrue("readiness=${complete.observations}",complete.isReadyAt(f.now))
   assertTrue(f.readinessInputs.containsAll(listOf("gps_quality","camera_frame","official_conditions","phone_mounting","detector")))
  }
+ @Test fun noCheckHomeStartNeedsPermissionsConfirmationAndRouteServiceButNotDeviceProof() {
+  assumeTrue(BuildConfig.DEBUG && BuildConfig.NO_DEVICE_CHECK)
+  assertFalse(BuildConfig.WALKSAFE_DEBUG_GUIDANCE_START_BYPASS)
+  assertFalse(BuildConfig.DEVELOPMENT_QUICK_START)
+  for (endpointAvailable in listOf(false,true)) {
+   Fixture(noCheckStart=true,routeOrigin=if(endpointAvailable) "https://gateway.example.test" else "").use { f ->
+    assertEquals(PostLoginDeviceCheckState.NOT_RUN,f.postLogin.state)
+    assertFalse(f.postLogin.passesFeatureGate)
+    f.microphoneGranted=false
+    f.button()
+    val id=f.promptId()
+    f.nativeStart(id);f.nativeDone(id);f.advance(3_000);f.drainUi()
+    assertEquals(WalkSessionReadinessStatus.UNAVAILABLE,f.readinessStatus(WalkSessionReadinessRequirement.PERMISSIONS))
+    assertNull(f.walk.confirmationToken)
+    assertNull(f.acceptStartConfirmation)
+    assertTrue(f.gateway.background.isEmpty())
+
+    f.microphoneGranted=true
+    f.refresh();f.drainUi()
+    assertEquals(WalkSafeStartupCapabilityTier.LIMITED,f.decision.tier)
+    assertTrue(WalkSafeStartupRequirement.CAMERA in f.decision.pendingRequirements)
+    assertTrue(WalkSafeStartupRequirement.METRIC_DISTANCE in f.decision.unavailableRequirements)
+    val readiness=requireNotNull(f.walk.confirmationToken).readiness
+    assertEquals(WalkSessionReadinessStatus.NOT_REQUIRED,readiness.observations.getValue(WalkSessionReadinessRequirement.MODEL).status)
+    assertNull(f.confirm.confirmedDecision())
+    assertTrue(f.gateway.background.isEmpty())
+    requireNotNull(f.acceptStartConfirmation).invoke()
+    f.drainUi()
+    assertEquals(WalkSessionState.READY,f.walk.state)
+    assertEquals(1,f.gateway.background.size)
+    assertTrue(f.destinationHandOff.isEmpty())
+    f.gateway.runBackground();f.drainUi()
+    assertEquals(WalkSessionState.ACTIVE,f.walk.state)
+    assertEquals(WalkSessionMode.DISTANCE_LIMITED,f.walk.mode)
+    assertEquals(1,f.activations)
+    assertFalse(f.postLogin.passesFeatureGate)
+    assertTrue("Route start must not consume fabricated camera, mounting or model observations",f.readinessInputs.isEmpty())
+    val routeService=f.capture(WalkSessionAction.ROUTE_REQUEST).observations.getValue(WalkSessionReadinessRequirement.ROUTE_SERVICE)
+    assertEquals(if(endpointAvailable) WalkSessionReadinessStatus.READY else WalkSessionReadinessStatus.UNAVAILABLE,routeService.status)
+    assertEquals(if(endpointAvailable) 1 else 0,f.navigationStarts)
+    assertEquals(if(endpointAvailable) listOf(f.destination) else emptyList<DestinationSearchResult>(),f.destinationHandOff)
+   }
+  }
+ }
  @Test fun capturedHomeDestinationOwnerExpiresWhenItsPositioningBindingRetires() = Fixture().use { f ->
   f.button();f.nativeStart(f.promptId());f.nativeDone(f.promptId());f.observeAllIndependentReadinessInputs()
   f.advance(3_000);f.drainUi();assertEquals(1,f.gateway.background.size)
@@ -271,17 +317,45 @@ class GuidanceReadyStartReplayTest {
  private fun <T> interfacePort(type:Class<T>, handler:(String,Array<out Any?>?)->Any?):T =
   java.lang.reflect.Proxy.newProxyInstance(type.classLoader,arrayOf(type)) { _,method,args -> handler(method.name,args) } as T
 
- private class Fixture(initialEngineReady:Boolean=true):AutoCloseable {
-  val gateway=GatewayFixture();val resume=ResumeFixture()
+ private class Fixture(
+  initialEngineReady:Boolean=true,
+  private val noCheckStart:Boolean=false,
+  private val routeOrigin:String="https://gateway.example.test",
+ ):AutoCloseable {
+  val gateway=if(noCheckStart) GatewayFixture("actor_${"ae19".repeat(8)}") else GatewayFixture()
+  val resume=ResumeFixture()
   var now:Long get()=gateway.now;set(v){gateway.now=v;put(outputClock,"now",v)}
   val walk get()=gateway.lifecycle.snapshot()
   var actor:String?=gateway.account.actorId;var foreground=true;var permission=true
+  var microphoneGranted=true
+  var acceptStartConfirmation:(()->Unit)?=null
+  private fun observedPermissions()=ObservedPermissionSnapshot(permission,permission,permission&&microphoneGranted,permission)
+  val postLogin=PostLoginDeviceCheckPolicy.initial()
+  private val restoredOnboarding by lazy {
+   fun receipt(index:Int)=FirstRunReceiptHash.fromSha256Hex(index.toString().repeat(64))
+   val evidence=listOf(
+    FirstRunOnboardingEvidence.VerifiedLogin(FirstRunOpaqueActorBinding.fromProvider(gateway.account.actorId),receipt(1)),
+    FirstRunOnboardingEvidence.PurposeAndSafety(receipt(2)),FirstRunOnboardingEvidence.Fp004Training(receipt(3)))
+   val restored=FirstRunOnboardingPolicy.restoreVerifiedEmailReceiptPrefix(1L,evidence,
+    FirstRunOnboardingEvidenceVerifier{token,value->value in evidence&&token.stage==value.stage})
+   check(restored.fullyRestored)
+   FirstRunOnboardingPolicy.recordEmailJitPermissionObservation(restored.snapshot,
+    restored.snapshot.epoch,restored.snapshot.revision).current
+  }
+  private fun firstRunComplete()=!noCheckStart || restoredOnboarding.mayEnterWalk && actor==gateway.account.actorId
+  private val priorityEnvironment=PriorityUserSupportEnvironment(false,false,false,true,true)
+  private val priorityPolicy by lazy {
+   PriorityUserOnboardingPolicy(PriorityUserOnboardingSnapshot(
+    ageBand=PriorityUserAgeBand.VERIFIED_14_PLUS,educationReviewed=true,safePracticePlaceConfirmed=true,
+    completedPractices=PriorityUserPractice.entries.toSet(),phonePostureAcknowledged=true,practiceNecessityReviewed=true,
+    educationAccepted=true,usageConditionsAcknowledged=true,appUsageReviewed=true,appUsageAccepted=true,hazardResponseConfirmed=true))
+  }
   val readinessInputs=mutableSetOf<String>()
   private var gpsObservation:GpsQualityObservation?=null
   private var cameraObservation:CameraFrameQualityObservation?=null
   private var officialConfirmation:OfficialEnvironmentUserConfirmation?=null
   private var mountingConfirmation:PhoneMountingUserConfirmation?=null
-  private var detectorAvailable=true // The app loads the detector during startup, before Home start.
+  private var detectorAvailable=!noCheckStart
   var engineIsReady=false;var activations=0;var navigationStarts=0;var stage="";var refreshDepth=0
   var positioningBindingChecks=0;var positioningBindingCurrent=true
   val ui=ArrayDeque<()->Unit>();val timers=mutableListOf<Pair<Long,Runnable>>()
@@ -323,8 +397,11 @@ class GuidanceReadyStartReplayTest {
   val output:SpeechOutputController=read(outputFixture,"controller");val outputClock:Any=read(outputFixture,"clock")
   lateinit var nativeEngine:Any
   val spoken get()=read<List<Any>>(nativeEngine,"spoken")
-  val decision get()=WalkSafeStartupCapabilityDecision(if(engineIsReady)WalkSafeStartupCapabilityTier.FULL else WalkSafeStartupCapabilityTier.BLOCKED,
-   emptyList(),if(engineIsReady)emptyList() else listOf(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS),"기기 기능 확인")
+  private val probeDecision get()=if(noCheckStart) WalkSafeStartupCapabilityResolver.resolve(
+   WalkSafeStartupCapabilityInput(true,null,true,true,true,true,engineIsReady,false,null,null),approvedDeviceProfileRequired=false)
+   else WalkSafeStartupCapabilityDecision(if(engineIsReady)WalkSafeStartupCapabilityTier.FULL else WalkSafeStartupCapabilityTier.BLOCKED,
+    emptyList(),if(engineIsReady)emptyList() else listOf(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS),"기기 기능 확인")
+  val decision get()=if(noCheckStart) startup.resolveCurrentStartupCapabilityDecision() else probeDecision
   private val officialProfile=ApprovedOfficialEnvironmentProfile("replay-official","replay-camera",10.0,10_000L,2)
   private val cameraProfile=ApprovedCameraFrameQualityProfile("replay-camera",0.2,0.8,60.0,5.0,85.0,10_000L)
   private val mountingProfile=ApprovedPhoneMountingProfile("replay-mounting","replay-camera",5_000L,2,30_000L)
@@ -374,17 +451,18 @@ class GuidanceReadyStartReplayTest {
     override fun recordDiagnostic(source:String,resources:WalkSessionDeviceResourceSnapshot) {}
    }
    val capability=StartupCapabilityReadinessEvidence({decision},{"replay-capability-r1"},{now}).also{it.record(decision)}
-   val producers=WalkReadinessProducers(FirstRunReadinessProducer({true},{FirstRunOnboardingStage.VERIFIED_LOGIN}),
-    PriorityWalkReadinessProducer({PriorityUserOnboardingPolicy()},{PriorityUserSupportEnvironment(false,false,false,true,true)},
-     {gateway.lifecycle.isRuntimeEpochCurrent(walk.epoch)},{true},{actor}),
-    PermissionReadinessProducer({ObservedPermissionSnapshot(permission,permission,permission,permission)},{permission}),feature,
-    EndpointReadinessProducer(true,"https://gateway.example.test"),GatewayReadinessProducer{actor==gateway.account.actorId&&gateway.actorCurrent},official,mounting)
+   val producers=WalkReadinessProducers(FirstRunReadinessProducer(::firstRunComplete,
+    {if(noCheckStart)restoredOnboarding.stage else FirstRunOnboardingStage.VERIFIED_LOGIN}),
+    PriorityWalkReadinessProducer({priorityPolicy},{priorityEnvironment},
+     {gateway.lifecycle.isRuntimeEpochCurrent(walk.epoch)},{!noCheckStart},{actor}),
+    PermissionReadinessProducer(::observedPermissions,{permission&&microphoneGranted}),feature,
+    EndpointReadinessProducer(true,routeOrigin),GatewayReadinessProducer{actor==gateway.account.actorId&&gateway.actorCurrent},official,mounting)
    WalkReadinessCoordinator({gateway.lifecycle},capability,resource,official,mounting,producers,{false},{now},35)
   }
   fun capture(action:WalkSessionAction,checkEntryPermissions:Boolean=true):WalkSessionReadinessSnapshot = readinessCoordinator.capture(decision,action,checkEntryPermissions=checkEntryPermissions)
   val confirmationFacts=port<StartupConfirmationFacts>{n,a->when(n){
    "getDecision"->decision;"getForeground"->foreground;"getActorId","currentReporter"->actor;"getFeedbackGeneration"->1
-   "feedbackCurrent"->foreground&&actor==gateway.account.actorId;"onboardingComplete"->true;else->null}}
+   "feedbackCurrent"->foreground&&actor==gateway.account.actorId;"onboardingComplete"->firstRunComplete();else->null}}
   val confirm=StartupConfirmationInteractionController({gateway.lifecycle},confirmationFacts,
    port<StartupConfirmationEffects>{n,a->when(n){"refresh"->{refresh();Unit};"onUi"->{@Suppress("UNCHECKED_CAST") ui+=(a[0] as ()->Unit);Unit};else->null}},StartupDecisionStorage{_,_->})
   val confirmation=object:StartupCapabilityConfirmation {
@@ -393,9 +471,28 @@ class GuidanceReadyStartReplayTest {
    override var retryRequiresUserAction:Boolean get()=confirm.retryRequired();set(v){confirm.writeRetryRequired(v)}
    override fun isConfirmed()=confirm.isStartupCapabilityConfirmed()
   }
+  private val noCheckReadinessBlock=WalkReadinessBlockController(
+   port<WalkReadinessBlockSources>{name,args->when(name){
+    "onboardingComplete"->firstRunComplete()
+    "voiceFeatureEnabled"->true
+    "observedPermissions"->observedPermissions()
+    "offlineTtsAllowed"->(args[0] as WalkSafeStartupCapabilityDecision).allowsRequirement(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS)
+    "priorityOnboarding"->priorityPolicy.evaluate(priorityEnvironment)
+    "reporterUserId"->actor
+    "gatewayReadyForCurrentActor"->(actor==gateway.account.actorId&&gateway.actorCurrent)
+    "officialEnvironmentBlockReason","phoneMountingBlockReason"->"optional perception not ready"
+    "walkState"->walk.state
+    "missingRequiredPermissions"->WalkStartPermissionPolicy.missing(observedPermissions(),activityRecognitionRequired=false).map { it.name }
+    "permissionGuidanceLabels"->(args[0] as List<*>).joinToString()
+    "runningDetectorBlocksEntry","detectorLoadAttempted"->true
+    "cameraEnabled","detectorAvailable"->detectorAvailable
+    "locationFeatureEnabled"->permission
+    else->null}},
+   "voice unavailable")
   val readiness=object:WalkResumeReadiness {
    override fun decision()=this@Fixture.decision
-   override fun blockReason(decision:WalkSafeStartupCapabilityDecision):String?=if(!permission)"permission" else null
+   override fun blockReason(decision:WalkSafeStartupCapabilityDecision):String?=
+    if(noCheckStart)noCheckReadinessBlock.walkSessionReadinessBlockReason(decision) else if(!permission)"permission" else null
    override fun capture(decision:WalkSafeStartupCapabilityDecision,action:WalkSessionAction,recordResourceDiagnostics:Boolean)=this@Fixture.capture(action)
    override fun isConfirmed()=confirm.isStartupCapabilityConfirmed()
   }
@@ -437,7 +534,9 @@ class GuidanceReadyStartReplayTest {
    object:GuidancePreparationController.Callbacks {override fun postDelayed(action:Runnable,delayMs:Long){timers+=now+delayMs to action};override fun remove(action:Runnable){timers.removeAll{it.second===action}}},{now})}
   val native:NativePrewalkController by lazy {NativePrewalkController(workflow,
    port<NativePrewalkController.Scope>{n,_->when(n){"homeAvailable"->foreground&&actor==gateway.account.actorId;"foreground"->foreground;"reporterId"->actor;"gatewayGeneration"->3L;"walk"->walk;"runtimeActive"->walk.state==WalkSessionState.ACTIVE;else->null}},
-   port<NativePrewalkController.Checks>{n,_->when(n){"firstRunComplete","environmentProfilesPresent","officialProfilePresent","mountingProfilePresent"->true
+   port<NativePrewalkController.Checks>{n,_->when(n){"firstRunComplete"->firstRunComplete()
+    "postLoginState"->postLogin.state
+    "environmentProfilesPresent","officialProfilePresent","mountingProfilePresent"->!noCheckStart
     "locationAccessUnavailable"->!permission;"environmentReadiness"->readinessStatus(WalkSessionReadinessRequirement.OFFICIAL_ENVIRONMENT)
     "mountingReadiness"->readinessStatus(WalkSessionReadinessRequirement.PHONE_MOUNTING);"startupDecision"->decision;"readinessBlockReason"->readiness.blockReason(decision)
     "confirmationPending"->confirm.confirmationPending();"startupConfirmed"->confirm.isStartupCapabilityConfirmed();"failureSpeech"->"위치 권한을 확인해 주세요.";else->null}},
@@ -447,7 +546,13 @@ class GuidanceReadyStartReplayTest {
     "beginCalibration"->{advanceCalibration(a[0] as NativePhoneMountingCheckRequest);Unit};"calibrationReady"->advanceCalibration(a[0] as NativePhoneMountingCheckRequest)
     "cancelCalibration","cancelCalibrationForLocationAccess"->{calibration.cancel();calibrationTimer?.let{r->timers.removeAll{it.second===r}};calibrationTimer=null;Unit}
     "retryPreparation"->{val r=a[0] as NativePhoneMountingCheckRequest;if(prepTimer==null){val t=Runnable{prepTimer=null;if(requestCurrent(r))native.continueIfReady()};prepTimer=t;timers+=now+2_000 to t};Unit}
-    "requestStartConfirmation"->{@Suppress("UNCHECKED_CAST") val current=a[0] as ()->Boolean; @Suppress("UNCHECKED_CAST") val accept=a[1] as ()->Unit; if(current())accept();Unit}
+    "requestStartConfirmation"->{
+     @Suppress("UNCHECKED_CAST") val current=a[0] as ()->Boolean
+     @Suppress("UNCHECKED_CAST") val accept=a[1] as ()->Unit
+     if(noCheckStart)acceptStartConfirmation={if(current())accept()} else if(current())accept()
+     Unit
+    }
+    "startPostLoginCheck"->{check(!noCheckStart){"Route startup must not start a device check"};Unit}
     "postStartup"->{@Suppress("UNCHECKED_CAST")ui+=(a[0] as ()->Unit);Unit};"completeStartupConfirmation"->{confirm.completeStartupCapabilityConfirmation(a[0] as WalkSafeStartupCapabilityDecision);Unit}
     "renderMain"->{workflow.renderMainUi();Unit};"clearStartupRetryRequirement"->{confirm.writeRetryRequired(false);Unit}
     "cancelPendingFeatureEntry"->{workflow.pendingNativeUiPage=null;Unit};else->null}},
@@ -457,7 +562,8 @@ class GuidanceReadyStartReplayTest {
    port<NativeGuidanceEntryController.Actions>{n,a->when(n){"renderMain"->{workflow.renderMainUi();Unit};"handOffDestinationStart"->{val d=a[0] as DestinationSearchResult
     workflow.handOffNativeDestinationStart(d,{}, {destinationHandOff+=it;onDestinationSelected?.invoke(it)?:true},{workflow.renderMainUi()},{navigationAdmitted()});Unit};else->null}})}
   val evidence=StartupCapabilityReadinessEvidence({decision},{"controlled-platform-v1"},{now})
-  val startup:StartupCapabilityCoordinator by lazy {StartupCapabilityCoordinator(port<StartupCapabilityEvaluation>{n,_->when(n){"probeDecision"->decision;else->null}},
+  val startup:StartupCapabilityCoordinator by lazy {StartupCapabilityCoordinator(port<StartupCapabilityEvaluation>{n,_->when(n){
+   "probeDecision"->probeDecision;"getCheckPassesFeatureGate"->postLogin.passesFeatureGate;else->null}},
    {evidence},{gateway.lifecycle},confirmation,port<StartupCapabilityUi>{n,_->when(n){"ready"->true
     "priority"->PriorityUserOnboardingDecision(PriorityUserSupportPriority.EQUAL_BLIND_AND_LOW_VISION,null,null,emptyList(),false)
     "officialReadiness"->readinessStatus(WalkSessionReadinessRequirement.OFFICIAL_ENVIRONMENT)

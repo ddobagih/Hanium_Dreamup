@@ -11,6 +11,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OfficialEnvironmentPreflightControllerTest {
+    @Test fun oldDuplicateCloseCannotConsumeSuccessorContinuation() {
+        val f = Fixture(cameraEnabled = true)
+        f.controller.startCamera(f.epoch)
+        f.controller.stopCamera(); f.barrier!!.run()
+        val old = f.closed!!; old(true)
+        f.controller.startCamera(f.epoch)
+        var next = 0
+        f.controller.stopCamera(onReleased = { next++ })
+        old(true)
+        assertTrue(f.controller.cameraCleanupPending)
+        assertEquals(0, next)
+        f.barrier!!.run(); f.closed!!(true)
+        assertEquals(1, next)
+    }
+
+    @Test fun clearAnalyzerExceptionRetainsUncertainResourcesAndBlocksReentry() {
+        val f = Fixture(cameraEnabled = true)
+        f.controller.startCamera(f.epoch); f.clearFailure = true
+        var continued = 0
+        f.controller.stopCamera(onReleased = { continued++ })
+        f.barrier?.run(); f.closed?.invoke(true)
+        assertTrue(f.blocked)
+        assertEquals(0, continued)
+        f.controller.stopCamera(onReleased = { continued++ })
+        assertEquals(0, continued)
+        assertFalse(f.controller.startCamera(f.epoch))
+    }
+    @Test fun optionalCameraCloseFailureKeepsConfirmedNavigationAndPhysicalBlock() {
+        val f = Fixture(cameraEnabled = true)
+        f.controller.startCamera(f.epoch)
+        f.activeWalk = true
+        var continued = 0
+        f.controller.stopCamera(onReleased = { continued++ })
+        f.barrier!!.run()
+        f.closed!!.invoke(false)
+        assertEquals(0, f.safetyStops)
+        assertTrue(f.blocked)
+        assertEquals(0, continued)
+        assertEquals("CAMERA_RELEASE_TIMED_OUT", f.evidence.cameraDiagnosticReason)
+        assertEquals(OfficialEnvironmentPreflightPhase.FAILED, f.controller.phase)
+    }
     @Test fun constructorStartsNoSourcesAndReadsNoFacts() {
         val f = Fixture()
         assertEquals(0, f.factReads)
@@ -196,6 +237,9 @@ class OfficialEnvironmentPreflightControllerTest {
         var unbinds = 0
         var blocked = false
         var cancelHandoffs = 0
+        var activeWalk = false
+        var safetyStops = 0
+        var clearFailure = false
         val controller = OfficialEnvironmentPreflightController(evidence, this, { cameraFactories++; this }, { gpsFactories++; this }, this, this,
             CameraPreflightStabilityGate(requiredCameraPasses, 2), { 1_000L }, OfficialEnvironmentPreflightController.Config(100L, 300L, 10_000L, 10_000L, 2_000L))
         override fun lifecycle(): OfficialEnvironmentPreflightLifecycleFacts { factReads++; return OfficialEnvironmentPreflightLifecycleFacts(epoch, WalkSessionState.READY, true) }
@@ -208,7 +252,7 @@ class OfficialEnvironmentPreflightControllerTest {
         override fun gpsOwner() = OfficialEnvironmentGpsOwner(1L, session)
         override fun nativeCheckRequested() = false
         override fun nativeGpsCheckCurrent(epoch: WalkRuntimeEpoch) = true
-        override fun walkRuntimeActive() = false
+        override fun walkRuntimeActive() = activeWalk
         override fun uiAlive() = true
         override fun uiReady() = true
         override fun removeUi(action: Runnable) { ui.remove(action) }
@@ -223,7 +267,7 @@ class OfficialEnvironmentPreflightControllerTest {
         override fun detachOwnedResources() = object : OfficialEnvironmentCameraResources {
             override val hasAnalysis = true
             override val hasCamera = true
-            override fun clearAnalyzer() {}
+            override fun clearAnalyzer() { if (clearFailure) error("clear failed") }
             override fun unbindOwned() { unbinds++ }
         }
         override fun moveLifecycleToCreatedIfInitialized() {}
@@ -246,7 +290,7 @@ class OfficialEnvironmentPreflightControllerTest {
         override fun refreshEnvironmentAndReadiness() { refreshes++ }
         override fun showStatus(title: String, detail: String) {}
         override fun cancelRuntimeCameraHandoff() { cancelHandoffs++ }
-        override fun enterSafetyStop(reason: String) { fail("not walking") }
+        override fun enterSafetyStop(reason: String) { safetyStops++ }
         override fun gpsTemporarilyUnavailableDiagnostic(generation: Long) {}
         override fun gpsSampleDiagnostic(sample: OfficialEnvironmentGpsSample, candidate: MeasuredEnvironmentEvidence, retainedRecentPass: Boolean, nowMs: Long) {}
     }

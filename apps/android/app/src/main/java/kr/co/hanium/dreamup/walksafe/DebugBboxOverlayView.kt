@@ -7,6 +7,11 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
+import kr.co.hanium.dreamup.walksafe.feedback.SelectedMeasuredWarning
+import kr.co.hanium.dreamup.walksafe.runtime.vision.advisory.GroupedSamLane
+import kr.co.hanium.dreamup.walksafe.runtime.vision.advisory.ProcessedSamOverlay
+import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningBox
+import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningHold
 
 /**
  * Debug-only overlay. [DebugOverlayBox.rectPx] must already be mapped into this View's pixel space;
@@ -19,6 +24,13 @@ class DebugBboxOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 4f
     }
+    private val samPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ProcessedSamOverlay.ORANGE_ARGB
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
+    // An orange border remains visible if the green warning has exactly the same bounds.
+    private val samWarningPaint = Paint(samPaint).apply { strokeWidth = 8f }
     private val bestPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xffffd54f.toInt()
         style = Paint.Style.STROKE
@@ -48,6 +60,11 @@ class DebugBboxOverlayView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val continuity = DebugOverlayContinuity()
+    // Unlike detector boxes, these are explicitly historical and have their own capture clock.
+    private val samContinuity by lazy {
+        DebugOverlayContinuity(maxSourceAgeMs = GroupedSamLane.MAX_CAPTURE_AGE_MS + 1)
+    }
+    private var recognitionWarning: RecognitionWarningHold? = null
     private val drawingRect = RectF()
     private val expireOverlay = Runnable { invalidate() }
     private var legacySequence = 0L
@@ -90,8 +107,33 @@ class DebugBboxOverlayView(context: Context) : View(context) {
         postInvalidateOnAnimation()
     }
 
+    internal fun updateRecognition(
+        boxes: List<DebugOverlayBox>, capturedAtMs: Long?,
+        samBoxes: List<DebugOverlayBox>, samCapturedAtMs: Long?,
+    ) {
+        val nowMs = SystemClock.elapsedRealtime()
+        fun update(layer: DebugOverlayContinuity, items: List<DebugOverlayBox>, captured: Long?) {
+            if (items.isEmpty() || captured == null) layer.clear()
+            else layer.update(items.map { it.toPresentationBox() }, captured, captured, nowMs, animate = false)
+        }
+        update(continuity, boxes, capturedAtMs)
+        update(samContinuity, samBoxes, samCapturedAtMs)
+        removeCallbacks(expireOverlay)
+        postInvalidateOnAnimation()
+    }
+
+    internal fun showRecognitionWarning(box: RecognitionWarningBox, ownerIsCurrent: () -> Boolean): Boolean {
+        val hold = recognitionWarning ?: RecognitionWarningHold().also { recognitionWarning = it }
+        if (!hold.admit(box, ownerIsCurrent)) return false
+        removeCallbacks(expireOverlay)
+        postInvalidateOnAnimation()
+        return true
+    }
+
     fun clear() {
         continuity.clear()
+        samContinuity.clear()
+        recognitionWarning?.clear()
         removeCallbacks(expireOverlay)
         postInvalidateOnAnimation()
     }
@@ -102,19 +144,45 @@ class DebugBboxOverlayView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
-        continuity.clear()
-        removeCallbacks(expireOverlay)
+        clear()
         super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val rendered = continuity.render(SystemClock.elapsedRealtime())
+        val nowMs = SystemClock.elapsedRealtime()
+        recognitionWarning?.let { warning ->
+            removeCallbacks(expireOverlay)
+            warning.paint(nowMs) { box ->
+                val bounds = box.rect
+                val rect = drawingRect
+                rect.set(bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height)
+                val isSam = box.model == SelectedMeasuredWarning.Model.FASTSAM
+                canvas.drawRect(rect, if (isSam) samWarningPaint else detectionPaint)
+                drawLabel(canvas, box.label, rect.left, if (isSam) rect.bottom else rect.top)
+            }?.let { postDelayed(expireOverlay, it) }
+            return
+        }
+        val rendered = continuity.render(nowMs)
+        val sam = samContinuity.render(nowMs)
+        drawBoxes(canvas, rendered)
+        drawBoxes(canvas, sam)
+        removeCallbacks(expireOverlay)
+        val primaryDelay = rendered.nextRedrawDelayMs
+        val samDelay = sam.nextRedrawDelayMs
+        val delayMs = if (primaryDelay != null && samDelay != null) minOf(primaryDelay, samDelay)
+            else primaryDelay ?: samDelay
+        if (delayMs == 0L) postInvalidateOnAnimation()
+        else if (delayMs != null) postDelayed(expireOverlay, delayMs)
+    }
+
+    private fun drawBoxes(canvas: Canvas, rendered: DebugOverlayContinuity.RenderedFrame) {
         for (presentation in rendered.boxes) {
             val box = presentation.box
             val rect = drawingRect
             rect.set(box.rect.left, box.rect.top, box.rect.right, box.rect.bottom)
             val paint = when {
+                ProcessedSamOverlay.isSam(box.className) -> samPaint
                 presentation.interpolated -> interpolatedPaint
                 presentation.stale -> heldPaint
                 box.best -> bestPaint
@@ -131,28 +199,19 @@ class DebugBboxOverlayView(context: Context) : View(context) {
             }
             drawLabel(canvas, label, rect.left, rect.top)
         }
-        removeCallbacks(expireOverlay)
-        rendered.nextRedrawDelayMs?.let { delayMs ->
-            if (delayMs == 0L) {
-                postInvalidateOnAnimation()
-            } else {
-                // Expire even when detector/camera callbacks stop arriving.
-                postDelayed(expireOverlay, delayMs)
-            }
-        }
     }
 
     private fun drawLabel(canvas: Canvas, label: String, left: Float, top: Float) {
         val safeLeft = left.coerceIn(0f, width.toFloat())
         val baseline = (top - LABEL_MARGIN).takeIf { it > textPaint.textSize } ?: (top + textPaint.textSize + LABEL_MARGIN)
         val textWidth = textPaint.measureText(label)
-        val background = RectF(
+        canvas.drawRect(
             safeLeft,
             baseline - textPaint.textSize - LABEL_PADDING,
             (safeLeft + textWidth + LABEL_PADDING * 2).coerceAtMost(width.toFloat()),
             baseline + LABEL_PADDING,
+            textBackgroundPaint,
         )
-        canvas.drawRect(background, textBackgroundPaint)
         canvas.drawText(label, safeLeft + LABEL_PADDING, baseline, textPaint)
     }
 

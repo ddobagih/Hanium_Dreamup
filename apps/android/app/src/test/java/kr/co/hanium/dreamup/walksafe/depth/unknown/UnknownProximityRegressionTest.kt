@@ -4,6 +4,9 @@ import java.util.BitSet
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
+import kr.co.hanium.dreamup.walksafe.feedback.FeedbackPolicyConfig
+import kr.co.hanium.dreamup.walksafe.feedback.PROXIMITY_WARNING_MESSAGE
+import kr.co.hanium.dreamup.walksafe.feedback.proximityFeedbackOutput
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.toFeedbackCandidate
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
@@ -24,8 +27,9 @@ class UnknownProximityRegressionTest {
     }
     private fun capture(t: FastSamFrameToken, mixed: Boolean = false, noise: Boolean = false,
                         crop: Boolean = false, full: Boolean = false, repeatedRaw: Boolean = false,
-                        dual: Boolean = false, sameLayer: Boolean = false): FrozenUnknownDepthCapture {
-        val mm = IntArray(10_000) { if (mixed || noise || dual) 8000 else 1000 }
+                        dual: Boolean = false, sameLayer: Boolean = false, depthMm: Int = 1000,
+                        capturedTravel: Vec3? = null): FrozenUnknownDepthCapture {
+        val mm = IntArray(10_000) { if (mixed || noise || dual) 8000 else depthMm }
         if (mixed) for (y in 20 until 80) for (x in 45 until 55) mm[y * 100 + x] = 1000
         if (noise) for (y in 22 until 78 step 2) for (x in 22 until 78 step 2) mm[y * 100 + x] = 1000
         if (dual) for (y in 20 until 80) {
@@ -39,7 +43,9 @@ class UnknownProximityRegressionTest {
             rawDepthTimestampNs = depthTime, rawConfidenceTimestampNs = depthTime,
             cameraImageTimestampNs = t.cpuImageTimestampNs, fullDepthTimestampNs = t.cpuImageTimestampNs,
             cameraPoseEvidence = CameraPoseEvidence(1, t.cameraTimestampNs / 1_000_000L, 0f, 0f, 0f, 0f, 0f, -1f,
-                CameraImageProjection(100, 100, 100f, 100f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f)))
+                CameraImageProjection(100, 100, 100f, 100f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f),
+                gravityUpInAnchor = Vec3(0f, 1f, 0f).takeIf { capturedTravel != null },
+                measuredTravelVelocityInAnchorMps = capturedTravel))
         return requireNotNull(FrozenUnknownDepthCapture.freeze(t, snapshot,
             doubleArrayOf(.01, 0.0, if (crop) .4 else 0.0, 0.0, .01, 0.0, 0.0, 0.0, 1.0), t.frameId))
     }
@@ -168,6 +174,83 @@ class UnknownProximityRegressionTest {
         val next = requireNotNull(admit(run(p, 5, mixed = true)))
         assertNull(queue.evaluateCandidates(next.outputs.mapNotNull { it.toFeedbackCandidate() }, true, now))
         assertNull(admit(result, result.token.capturedElapsedNs / 1_000_000L + 801L))
+    }
+
+    @Test fun firstDemoSideMeasurementIsIndependentOfDisplayAndKeepsFarDepth() {
+        val p = UnknownObjectDepthPipeline({ now }, maximumSourceAgeMs = 2_000L, frozenProximityOnly = true)
+        val sideMask = mask(3, 21)
+        val first = token(0)
+        val result = p.process(capture(first, depthMm = 2000), first, listOf(sideMask), now)
+        assertFalse(result.observations.single().walkingSelection!!.show)
+        assertFalse(result.objects.any { it.walkingObstacleCandidate })
+        val measured = result.independentWarningObjectsByMaskIndex.getValue(0)
+        assertTrue(measured.walkingObstacleCandidate)
+        assertNull(measured.userFacing.message)
+        assertNotNull(measured.riskDistanceM)
+
+        val next = token(1)
+        now = next.capturedElapsedNs / 1_000_000L + 50L
+        val far = p.process(capture(next, depthMm = 6000), next, listOf(sideMask), now)
+            .independentWarningObjectsByMaskIndex.getValue(0)
+        assertTrue(far.riskDistanceM!! > 2.5f)
+        val epoch = WalkRuntimeEpoch("fast-sam-side", 1)
+        val batch = UnknownObjectFeedbackPolicy(maximumSourceAgeMs = 2_000L, frozenProximityOnly = true)
+            .admit(listOf(far), next.frameId, next.cameraTimestampNs / 1_000_000L, next.capturedElapsedNs,
+                now, epoch, epoch, now)
+        assertNull(requireNotNull(batch).outputs.single().proximityFeedbackOutput(now))
+    }
+
+    @Test fun samVetoRequiresAWholeOutsideMaskAndMeasuredTravelAndKeepsDistance() {
+        val token = token(0)
+        val epoch = WalkRuntimeEpoch("sam-corridor", 1)
+        val diagonal = Vec3(.7071f, 0f, -.7071f)
+        val narrow = mask(46, 54)
+        for ((travel, mask, allowed) in listOf(
+            Triple(null, narrow, true),
+            Triple(Vec3(0f, 0f, -1f), narrow, true),
+            Triple(diagonal, narrow, false),
+            Triple(diagonal, mask(35, 78), true),
+        )) {
+            val result = UnknownObjectDepthPipeline({ now }, maximumSourceAgeMs = 2_000L, frozenProximityOnly = true)
+                .process(capture(token, depthMm = 2_000, capturedTravel = travel), token, listOf(mask), now)
+            val measured = result.independentWarningObjectsByMaskIndex.getValue(0)
+            assertEquals(2f, requireNotNull(measured.riskDistanceM), .15f)
+            val batch = UnknownObjectFeedbackPolicy(maximumSourceAgeMs = 2_000L, frozenProximityOnly = true)
+                .admit(listOf(measured), token.frameId, token.cameraTimestampNs / 1_000_000,
+                    token.capturedElapsedNs, now, epoch, epoch, now)
+            assertEquals("travel=$travel bounds=${measured.bboxNorm}", allowed,
+                requireNotNull(batch).outputs.single().proximityFeedbackOutput(now) != null)
+        }
+    }
+
+    @Test fun delayedFastSamMeasurementCanWarnUntilTwoSecondsFromItsOriginalCapture() {
+        val maximumAge = UnknownObjectFeedbackPolicy.liveSourceMaxAgeMs(noDeviceCheck = true)
+        val p = UnknownObjectDepthPipeline({ now }, maximumSourceAgeMs = maximumAge, frozenProximityOnly = true)
+        val admission = UnknownObjectFeedbackPolicy(maximumSourceAgeMs = maximumAge, frozenProximityOnly = true)
+        val epoch = WalkRuntimeEpoch("slow-fast-sam", 1)
+        val t = token(0)
+        val captured = t.capturedElapsedNs / 1_000_000L
+        now = captured + 1_400L
+        val result = p.process(capture(t, mixed = true), t, listOf(mask()), now)
+        fun batch(at: Long) = admission.admit(result.independentWarningObjectsByMaskIndex.values.toList(), t.frameId,
+            t.cameraTimestampNs / 1_000_000L, t.capturedElapsedNs, now, epoch, epoch, at)
+        val admitted = requireNotNull(batch(captured + 2_000L))
+        assertEquals(captured + 2_000L, admitted.validUntilElapsedRealtimeMs)
+        val measured = admitted.outputs.first { it.walkingObstacleCandidate }
+        assertEquals(captured, measured.sourceObservedAtElapsedRealtimeMs)
+        val warning = requireNotNull(measured.proximityFeedbackOutput(captured + 2_000L))
+        val queue = WalkSafeFeedbackPolicy(FeedbackPolicyConfig(maxObservationAgeMs = maximumAge), proximityOnly = true)
+        val action = requireNotNull(queue.evaluateCandidates(listOf(requireNotNull(warning.toFeedbackCandidate())),
+            true, captured + 2_000L))
+        assertEquals(PROXIMITY_WARNING_MESSAGE, action.message)
+        assertEquals(MessageLevel.WARNING, action.level)
+        assertEquals(captured + 2_000L, action.validUntilMs)
+        assertFalse(admitted.isFreshAt(captured + 2_001L))
+        assertNull(measured.proximityFeedbackOutput(captured + 2_001L))
+        assertNull(batch(captured + 2_001L))
+        val late = token(24)
+        now = late.capturedElapsedNs / 1_000_000L + 2_001L
+        assertEquals("source_frame_expired", p.process(capture(late), late, listOf(mask()), now).rejectionReason)
     }
 
     @Test fun partialCoverageRetainsDiagnosticsWithoutClaimingThreeMeterDisplayOrWholeMeasurements() {

@@ -227,12 +227,68 @@ class PrimaryDetectorExecutionOwnerTest {
         assertFalse(f.owner.observe().workInFlight)
     }
 
+    @Test fun finite2250msOwnsNativeWithoutBlockingButCannotPublishOldRisk() {
+        val f = Fixture()
+        val work = requireNotNull(f.owner.tryStartWork(0L))
+        val flight = requireNotNull(f.owner.beginNativeFlight(f.epoch, 0))
+        f.now = 2250L
+        flight.timeout.run() // even an early queued timer cannot classify source expiry as a hang
+        assertFalse("Finite native work must not block the execution owner", f.owner.nativeWorkBlocked())
+        assertNull(f.owner.beginNativeFlight(f.epoch, 0))
+        assertTrue(f.owner.observe().workInFlight)
+        var risk = 0
+        assertFalse(f.owner.publishNativeIfCurrent(flight) { risk++ })
+        assertEquals(0, risk)
+        assertTrue(f.stalls.isEmpty())
+        f.owner.completeNativeFlight(flight)
+        f.owner.finishWork(work, true, 2250L, true,
+            observation = { PrimaryCompletionObservation(false, null) },
+            onValidCompletion = { duration, stale -> assertEquals(2250L, duration); assertTrue(stale) })
+        assertFalse(f.owner.observe().workInFlight)
+        assertFalse(f.owner.nativeWorkBlocked())
+        val next = requireNotNull(f.owner.beginNativeFlight(f.epoch, 0))
+        assertTrue(f.owner.publishNativeIfCurrent(next) { risk++ })
+        assertEquals(1, risk)
+        flight.timeout.run()
+        assertFalse(f.owner.nativeWorkBlocked())
+    }
+
+    @Test fun hard30sRetiresAdmissionWithoutInventingPhysicalReleaseOrClosingNewWork() {
+        val f = Fixture(); val physical = CompletableFuture<Unit>(); val detector = Detector()
+        val load = PrimaryLoadedDetector(detector, true)
+        f.owner.retainPhysicalRelease(physical, detector)
+        f.owner.adoptLoadedOnNativeLane(f.owner.beginLoad(), load) { false }
+        f.owner.admitLoadedOnMain(f.owner.beginLoad(), load) { false }
+        val work = requireNotNull(f.owner.tryStartWork(0L))
+        val flight = requireNotNull(f.owner.beginNativeFlight(f.epoch, 0))
+        f.now = 29_999L; flight.timeout.run()
+        assertFalse(f.owner.nativeWorkBlocked()); assertEquals(0, detector.closes)
+        f.now = 30_000L; flight.timeout.run()
+        assertTrue(f.owner.nativeWorkBlocked()); assertEquals(1, f.stalls.size)
+        assertTrue(f.owner.fenceStalledIfCurrent(0) { true })
+        f.owner.closeAfterCalibrationDrains()
+        assertNull(f.owner.beginNativeFlight(f.epoch, f.owner.projection().frameGeneration))
+        assertFalse(f.owner.adoptLoadedOnNativeLane(f.owner.beginLoad(), PrimaryLoadedDetector(Detector(), true)) { false })
+        assertTrue(f.owner.observe().workInFlight); assertFalse(f.owner.closedFuture().isDone)
+        assertEquals(0, detector.closes)
+        // The physical worker, not the timer, reports completion and runs finally.
+        f.owner.completeNativeFlight(flight)
+        f.owner.finishWork(work, true, 30_000L, false,
+            observation = { PrimaryCompletionObservation(false, null) }, onValidCompletion = { _, _ -> fail("old risk") })
+        f.tuning.runNext(); f.lane.runNext()
+        assertEquals(1, detector.closes); assertFalse(f.owner.closedFuture().isDone)
+        physical.complete(Unit)
+        assertEquals(Unit, f.owner.closedFuture().getNow(null))
+        assertTrue(f.owner.nativeWorkBlocked())
+        assertNull(f.owner.beginNativeFlight(f.epoch, f.owner.projection().frameGeneration))
+    }
+
     @Test fun nativeFlightRetainsItsDeadlineAndExpiredTimeoutRequestsStopOnlyOnce() {
         val f = Fixture()
         val flight = requireNotNull(f.owner.beginNativeFlight(f.epoch, 4))
-        assertEquals(800L, flight.ticket.deadlineElapsedRealtimeMs)
-        assertEquals(800L, f.scheduler.posts.single().second)
-        f.now = 800L
+        assertEquals(30_000L, flight.ticket.deadlineElapsedRealtimeMs)
+        assertEquals(30_000L, f.scheduler.posts.single().second)
+        f.now = 30_000L
         f.scheduler.posts.single().first.run()
         f.owner.completeNativeFlight(flight)
         f.owner.requestNativeStall(flight)
@@ -704,7 +760,7 @@ class PrimaryDetectorExecutionOwnerTest {
     @Test fun oldCompletedFlightAndQueuedTimeoutCannotAffectTheNewWatchdogGeneration() {
         val f = Fixture(); f.queueMainDispatch = true
         val old = requireNotNull(f.owner.beginNativeFlight(f.epoch, 0))
-        f.now = 800L; f.owner.completeNativeFlight(old)
+        f.now = 30_000L; f.owner.completeNativeFlight(old)
         assertEquals(1, f.dispatched.size); assertTrue(f.owner.nativeWorkBlocked())
         val actual = CompletableFuture<VisionReleaseReceipt>(); val snapshot = retirement(actual)
         f.owner.quiesceForRuntimeError(snapshot); f.tuning.runNext(); f.lane.runNext()
@@ -720,7 +776,7 @@ class PrimaryDetectorExecutionOwnerTest {
         assertFalse(f.owner.publishNativeIfCurrent(old) { published += 100 })
         assertTrue(f.owner.publishNativeIfCurrent(fresh) { published++ })
         assertEquals(1, published)
-        f.now = 1_700L; fresh.timeout.run()
+        f.now = 30_900L; fresh.timeout.run()
         assertEquals(1, f.stalls.size); assertTrue(f.owner.nativeWorkBlocked())
         f.owner.requestNativeStall(old); f.owner.completeNativeFlight(old)
         assertEquals(1, f.stalls.size)

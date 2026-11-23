@@ -273,6 +273,7 @@ class RouteInitialConnectionRecoveryTest {
         val permission = PermissionSessionPolicy()
         val keys = mutableMapOf<String, SecretKey>()
         var stored: String? = null
+        var allowStoreWrite: () -> Boolean = { true }
         var transportCalls = 0
         var executedCalls = 0
         val destination = initialDestination?.point ?: RoutePoint(37.0009, 127.0, "목적지")
@@ -431,7 +432,11 @@ class RouteInitialConnectionRecoveryTest {
         fun runUi() { while (ui.isNotEmpty()) ui.removeAt(0).run() }
         fun store(): EncryptedRouteSnapshotStore = EncryptedRouteSnapshotStore(object : RouteSnapshotStorage {
             override fun read(): String? = stored
-            override fun write(envelope: String): Boolean { stored = envelope; return true }
+            override fun write(envelope: String): Boolean {
+                if (!allowStoreWrite()) return false
+                stored = envelope
+                return true
+            }
             override fun clear(): Boolean { stored = null; return true }
         }, VersionedLocalAead(AeadKeyPolicy("test.acquisition.v", 1, setOf(1)), object : LocalAeadKeyProvider {
             override fun getOrCreate(alias: String): SecretKey = keys.getOrPut(alias) { KeyGenerator.getInstance("AES").apply { init(256) }.generateKey() }

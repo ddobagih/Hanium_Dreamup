@@ -149,6 +149,9 @@ class AndroidStartupCapabilityProbe(
         currentGeneration: Int,
         notifyPending: Boolean = false,
     ) {
+        // The no-check product uses its real playback owner's init/voice callbacks instead of a
+        // synthetic file-synthesis qualification. This probe never asserts readiness in that mode.
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) return
         val currentKoreanTextToSpeechGeneration = offlineKoreanTextToSpeechProbeState.begin()
         val previousProbe = koreanTextToSpeechProbe
         koreanTextToSpeechProbe = null

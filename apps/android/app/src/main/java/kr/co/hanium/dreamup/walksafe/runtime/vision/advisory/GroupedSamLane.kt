@@ -50,12 +50,13 @@ internal class GroupedSamLane(private val nowNs: () -> Long, private val executo
 
     private fun fresh(capturedNs: Long) = nowNs() - capturedNs in 0L..MAX_AGE_NS
 
-    private companion object {
+    companion object {
+        const val MAX_CAPTURE_AGE_MS = 2_000L
         // Logical deadline; input caps also bound the synchronous donor grouping call.
-        const val MAX_AGE_NS = 800_000_000L
-        const val WORK_NS = 100_000_000L
-        val inFlight = AtomicBoolean(false)
-        val worker = Executors.newSingleThreadExecutor { work ->
+        private const val MAX_AGE_NS = MAX_CAPTURE_AGE_MS * 1_000_000L
+        private const val WORK_NS = 100_000_000L
+        private val inFlight = AtomicBoolean(false)
+        private val worker = Executors.newSingleThreadExecutor { work ->
             Thread(work, "E7-grouped-SAM-display").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
         }
     }

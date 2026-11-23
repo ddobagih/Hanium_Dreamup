@@ -201,8 +201,7 @@ internal class RouteCompassSession(
                 if (!trackerCurrent(latest)) return@Runnable
                 val fault = observations.first?.takeIf(trackerCurrent)
                 val hardFault = observations.third?.takeIf(trackerCurrent)
-                if (hardFault != null) {
-                    routeNavigator.invalidateDirectionClaim()
+                if (hardFault != null && routeNavigator.invalidateDirectionClaim(preserveMappedTurn = true)) {
                     cancelSpeech()
                 }
                 if (fault != null) {

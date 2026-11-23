@@ -4,6 +4,7 @@ internal data class RiskDeliveryRegistration(
     val owner: FeedbackDeliveryOwner,
     val engineGeneration: Long,
     val outputGeneration: Long,
+    val onSpeechStarted: ((Long) -> Unit)? = null,
 )
 
 internal data class AdvisoryDeliveryRegistration(
@@ -24,6 +25,7 @@ internal data class UtteranceRecord(
     val requiresExplicitTerminalCallback: Boolean = false,
     val started: Boolean = false,
     val watchdog: Runnable? = null,
+    val mappedTurn: Boolean = false,
 )
 
 /**

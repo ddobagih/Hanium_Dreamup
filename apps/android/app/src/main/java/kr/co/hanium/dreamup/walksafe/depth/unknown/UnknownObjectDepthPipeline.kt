@@ -26,7 +26,9 @@ data class UnknownDepthObservation(
     val proximityRegionId: String? = null,
     val proximityDistanceM: Float? = null,
     val proximityMask: BinaryImageMask? = null,
+    /** Whole observation evidence, not evidence from a selected proximity subregion. */
     val spatialEvidence: UnknownSpatialEvidence? = null,
+    val proximitySpatialEvidence: UnknownSpatialEvidence? = null,
 )
 
 data class UnknownDepthFrameResult(
@@ -38,6 +40,8 @@ data class UnknownDepthFrameResult(
     /** Same support was seen with reused depth. Only preserve already queued evidence for these
      * IDs with its original capture, epoch and deadline; never create a current metric output. */
     val retainedProximityRegionIds: Set<String> = emptySet(),
+    /** Fresh demo measurements for feedback only; never substitutes for the displayed mask or its distance. */
+    val independentWarningObjectsByMaskIndex: Map<Int, TrackedObjectDepth> = emptyMap(),
 ) {
     /** Delivery delay consumes a prediction's original lifetime; it never becomes a new observation. */
     fun forDisplayAt(nowElapsedRealtimeMs: Long): UnknownDepthFrameResult {
@@ -63,6 +67,7 @@ class UnknownObjectDepthPipeline(
     private val maximumSourceAgeMs: Long = 1_000L,
     // Evaluate the current candidate every frame. The shared feedback queue owns spoken cooldowns.
     messagePolicy: MessagePolicy = MessagePolicy(),
+    private val frozenProximityOnly: Boolean = false,
 ) {
     private var messagePolicy = messagePolicy.forFeedbackQueue()
     private var trackerGeneration = 0L
@@ -76,7 +81,8 @@ class UnknownObjectDepthPipeline(
     private val supportByTrack = mutableMapOf<String, RepresentativeSupport>()
     private data class ExtentHistory(val firstMs: Long, val lastMs: Long, val count: Int, val extent: ObservedMaskExtent)
     private val extentByTrack = mutableMapOf<String, ExtentHistory>()
-    private val proximityRegions = UnknownProximityRegions()
+    private val proximityRegions = if (frozenProximityOnly) UnknownProximityRegions(maximumSourceAgeMs)
+        else UnknownProximityRegions()
     private val travelDirection = UnknownTravelDirection()
     private var depthCaptureClock = DepthCaptureClock()
     private val unavailableMapper = LetterboxCoordinateMapper(
@@ -152,11 +158,12 @@ class UnknownObjectDepthPipeline(
         val captureTimes = depthCaptureClock.observe(capture.snapshot, capture.frameTimestampMs, capturedMs)
         // Reprojection retains Raw's original capture; it must not hide a current Full capture
         // after Raw's guidance allowance expires (or when its original capture is unknown).
+        val rawElapsedAgeLimitMs = if (frozenProximityOnly) maximumSourceAgeMs else DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS
         val preferFreshFull = capture.fullDepth != null && captureTimes.full != null &&
             captureTimes.raw?.let { raw ->
                 capture.frameTimestampMs - raw.frameTimestampMs in 0L..DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS &&
                     raw.capturedAtElapsedRealtimeMs?.let { receipt ->
-                        nowElapsedRealtimeMs - receipt in 0L..DepthAgeBudget.RISK_GUIDANCE_MAX_AGE_MS
+                        nowElapsedRealtimeMs - receipt in 0L..rawElapsedAgeLimitMs
                     } == true
             } != true
         val capturedMapper = capture.calibration?.let { CapturedDepthMapper(it) }
@@ -190,8 +197,10 @@ class UnknownObjectDepthPipeline(
                 full
             } else raw
         }
-        val spatialSupport = CapturedUnknownSpatialSupport(capture,
-            travelDirection.update(capture.motionContext.reliableCameraPoseEvidence()))
+        val cameraPose = capture.motionContext.reliableCameraPoseEvidence()
+        val spatialSupport = CapturedUnknownSpatialSupport(capture, travelDirection.update(cameraPose))
+        val warningFootprint = if (frozenProximityOnly && capture.snapshot.hasFreshMetricRawDepth)
+            cameraPose?.takeIf { it.timestampMs == capture.frameTimestampMs }?.let(MeasuredWalkingFootprint::from) else null
         val visible = prepared.indices.filter { !duplicateOfNamed(prepared[it], results[it], token, namedEvidence) }
         val indexed = visible.map { i ->
             val mask = prepared[i]
@@ -324,6 +333,53 @@ class UnknownObjectDepthPipeline(
         val candidateTrackIds = observations.filter {
             it.sourceDetectionIndex !in displayedRegions && selections[it.sourceDetectionIndex]?.warningCandidate == true
         }.mapNotNull { it.trackId }.toSet()
+        val independentWarnings = if (!frozenProximityOnly) emptyMap() else buildMap {
+            val wholeOutputs = objects.associateBy { it.trackId }
+            val floorByRegion = mutableMapOf<String, Boolean>()
+            for (observation in observations) {
+                if (observation.suppressionReason != null || !observation.depth.newDepthInformation) continue
+                val index = observation.sourceDetectionIndex
+                // Even an ambiguous mask can contain a real near layer. Prefer the nearest
+                // supported non-floor measurement without involving the corridor's display selection.
+                var nearest: TrackedObjectDepth? = null
+                var nearestFloor: TrackedObjectDepth? = null
+                for (region in regionsByIndex[index].orEmpty()) {
+                    val output = requireNotNull(regionOutputs[region.regionId])
+                    if (!output.isIndependentMeasurementAt(capture.frameTimestampMs, capturedMs)) continue
+                    val regionFloor = floorByRegion.getOrPut(region.regionId) {
+                        // Duplicate grouping keeps one representative's actual support and range.
+                        val owner = region.sample.index
+                        spatialSupport.confirmsFloorOnly(observations[owner].depth, prepared[owner].fullyCovered,
+                            region.sample.mask)
+                    }
+                    val distance = requireNotNull(output.riskDistanceM)
+                    if (regionFloor) {
+                        if (distance < (nearestFloor?.riskDistanceM ?: Float.POSITIVE_INFINITY)) nearestFloor = output
+                    } else if (distance < (nearest?.riskDistanceM ?: Float.POSITIVE_INFINITY)) {
+                        nearest = output
+                    }
+                }
+                val whole = if (nearest == null) {
+                    observation.trackId?.let(wholeOutputs::get)
+                        ?.takeIf { it.isIndependentMeasurementAt(capture.frameTimestampMs, capturedMs) }
+                        ?: independentWholeMaskOutput(capture, prepared[index], observation, captureTimes, completedMs)
+                            ?.takeIf { it.isIndependentMeasurementAt(capture.frameTimestampMs, capturedMs) }
+                } else null
+                val wholeFloor = whole != null &&
+                    spatialSupport.confirmsFloorOnly(observation.depth, prepared[index].fullyCovered)
+                // Keep a rejected floor measurement as measured so recognition fallback cannot
+                // announce it as depthless. A floor subregion cannot veto a different output.
+                val output = nearest ?: whole?.takeUnless { wholeFloor } ?: nearestFloor ?: whole ?: continue
+                val wholeRange = if (output === whole) observation.spatialEvidence?.nearestReliableRangeM else null
+                put(index, output.copy(walkingObstacleCandidate = true,
+                    confirmedFloorOnly = output === nearestFloor || (output === whole && wholeFloor),
+                    measuredSurfaceRangeM = if (output === whole) wholeRange else output.measuredSurfaceRangeM,
+                    rayDistanceM = wholeRange ?: output.rayDistanceM,
+                    outsideMeasuredWalkingCorridor = warningFootprint != null && output.source == DepthSource.ARCORE_RAW_DEPTH &&
+                        maskOutsideWalkingFootprint(capture, observation, prepared[index].geometry.bboxNorm, warningFootprint),
+                    userFacing = UserFacingDepth(null, MessageLevel.NONE, null)))
+            }
+        }
         val finishedMs = elapsedRealtimeMs()
         if (finishedMs < capturedMs || finishedMs - capturedMs > maximumSourceAgeMs) {
             tracker.predictOnly()
@@ -342,7 +398,7 @@ class UnknownObjectDepthPipeline(
             observation.copy(walkingSelection = selections[observation.sourceDetectionIndex],
                 proximityRegionId = region?.regionId, proximityDistanceM = region?.sample?.stats?.medianM,
                 proximityMask = region?.sample?.mask,
-                spatialEvidence = region?.let { regionSpatial[it.regionId] } ?: observation.spatialEvidence)
+                proximitySpatialEvidence = region?.let { regionSpatial[it.regionId] })
         }, proximityObjects = displayedRegions.map { (index, displayed) ->
             val region = warningRegions[index] ?: displayed
             val output = requireNotNull(regionOutputs[region.regionId])
@@ -353,7 +409,7 @@ class UnknownObjectDepthPipeline(
             output.depthAvailability == DepthAvailability.PREDICTED && observations.any { observation ->
                 observation.trackId == output.trackId && selections[observation.sourceDetectionIndex]?.show == true
             }
-        }.map { it.trackId })
+        }.map { it.trackId }, independentWarningObjectsByMaskIndex = independentWarnings)
         val consolidated = consolidateSurfaces(result, capture, spatialSupport)
         val finishedAtMs = elapsedRealtimeMs()
         if (finishedAtMs < capturedMs || finishedAtMs - capturedMs > maximumSourceAgeMs) {
@@ -489,27 +545,51 @@ class UnknownObjectDepthPipeline(
             imageQuarterTurns = imageQuarterTurns)
     }
 
+    private fun maskOutsideWalkingFootprint(capture: FrozenUnknownDepthCapture, observation: UnknownDepthObservation,
+        box: RectNorm, footprint: MeasuredWalkingFootprint,
+    ): Boolean {
+        val depth = observation.depth
+        if (depth.source != "ARCORE_RAW_DEPTH" || depth.status != MaskDepthEstimator.Status.KNOWN ||
+            depth.componentDepthConflict || depth.nearerLayers.isNotEmpty()) return false
+        val z = depth.axialDepthM?.toFloat()?.takeIf { it.isFinite() && it >= .2f } ?: return false
+        val corners = footprint.fullBoxCorners(box) ?: return false
+        val cells = depth.components.sumOf { it.maskPixels }
+        if (cells !in 8..4_096) return false
+        val support = CorridorRawSurface(requireNotNull(capture.snapshot.rawDepth),
+            requireNotNull(capture.snapshot.rawConfidence), z)
+        // Distance uses an eroded mask. Veto evidence must cover the un-eroded mapped mask.
+        for (component in depth.components) {
+            for (offset in 0 until component.maskPixels) support.observe(component.depthPixelIndexAt(offset))
+        }
+        return support.nearestSupportedDepth()?.let { footprint.excludes(corners, it) } == true
+    }
+
+    private fun independentWholeMaskOutput(
+        capture: FrozenUnknownDepthCapture, mask: Prepared, observation: UnknownDepthObservation,
+        captureTimes: DepthCaptureTimes, completedMs: Long,
+    ): TrackedObjectDepth? {
+        val depth = observation.depth
+        if (!mask.fullyCovered || depth.status != MaskDepthEstimator.Status.KNOWN || depth.axialDepthM == null) return null
+        val source = when (depth.source) {
+            "ARCORE_RAW_DEPTH" -> DepthSource.ARCORE_RAW_DEPTH
+            "ARCORE_FULL_DEPTH" -> DepthSource.ARCORE_FULL_DEPTH
+            else -> return null
+        }
+        val id = observation.trackId ?: "unknown-independent-${capture.token.frameId}-${mask.index}"
+        return independentSupportedOutput(capture, id, mask.geometry, source, depthStats(depth),
+            depth.euclideanRangeM?.toFloat(), captureTimes, completedMs)
+    }
+
+    private fun TrackedObjectDepth.isIndependentMeasurementAt(frameMs: Long, capturedMs: Long): Boolean =
+        depthObservedAtMs == frameMs && sourceObservedAtElapsedRealtimeMs == capturedMs &&
+            UnknownObjectFeedbackPolicy.hasMeasuredDistance(this, requireConfidence = false)
+
     private fun proximityOutput(capture: FrozenUnknownDepthCapture, region: UnknownProximityRegions.Observation,
                                 completedMs: Long): TrackedObjectDepth {
         val sample = region.sample
-        // An ephemeral measurement holder cannot inherit velocity, distance smoothing, or object identity.
-        val track = TrackState(region.regionId, UNNAMED_OBSTACLE_CLASS, capture.frameTimestampMs)
-        track.markSeen(sample.geometry, capture.frameTimestampMs, 3)
-        val freshness = (1f - (completedMs - capture.token.capturedElapsedNs / 1_000_000L).toFloat() /
-            maximumSourceAgeMs).coerceIn(0f, 1f)
-        val base = estimator.estimateSupportedMask(ObjectDepthInput(
-            frameId = capture.token.frameId, timestampMs = capture.frameTimestampMs,
-            geometry = sample.geometry, track = track,
-            mapper = CapturedDepthMapper(requireNotNull(if (sample.source == DepthSource.ARCORE_FULL_DEPTH)
-                capture.fullDepth?.calibration else capture.calibration)),
-            rawDepth = capture.snapshot.rawDepth, rawConfidence = capture.snapshot.rawConfidence,
-            fullDepth = capture.snapshot.fullDepth, rawDepthFreshnessQuality = capture.snapshot.rawDepthFreshnessQuality,
-            rayDistanceM = sample.rayDistanceM, requireIndependentDepthObservation = true,
-            depthCaptureTimes = depthCaptureClock.observe(capture.snapshot, capture.frameTimestampMs,
-                capture.token.capturedElapsedNs / 1_000_000L),
-            motionContext = capture.motionContext.copy(freshnessQuality = minOf(capture.motionContext.freshnessQuality, freshness),
-                cameraPoseEvidence = null),
-        ), sample.stats, source = sample.source)
+        val base = independentSupportedOutput(capture, region.regionId, sample.geometry, sample.source, sample.stats,
+            sample.rayDistanceM, depthCaptureClock.observe(capture.snapshot, capture.frameTimestampMs,
+                capture.token.capturedElapsedNs / 1_000_000L), completedMs)
         val confidence = base.confidence.copy(trackingQuality = when {
             region.count >= 3 && region.stableMs >= 700L -> 1f
             region.count >= 2 -> .55f
@@ -520,6 +600,26 @@ class UnknownObjectDepthPipeline(
             objectMotion = ObjectMotion.UNKNOWN, motionEstimate = ObjectMotionEstimate(), confidence = confidence,
             userFacing = messagePolicy.buildUserFacing(MetricDepthDecision(UNNAMED_OBSTACLE_CLASS,
                 sample.source, base.riskDistanceM, Trend.UNKNOWN, confidence.finalScore, region.regionId), capture.frameTimestampMs))
+    }
+
+    private fun independentSupportedOutput(
+        capture: FrozenUnknownDepthCapture, trackId: String, geometry: ObjectGeometry, source: DepthSource,
+        stats: DepthStats, rayDistanceM: Float?, captureTimes: DepthCaptureTimes, completedMs: Long,
+    ): TrackedObjectDepth {
+        // An ephemeral holder cannot inherit distance continuity, velocity, or object identity.
+        val track = TrackState(trackId, UNNAMED_OBSTACLE_CLASS, capture.frameTimestampMs)
+        track.markSeen(geometry, capture.frameTimestampMs, 3)
+        return estimator.estimateSupportedMask(ObjectDepthInput(
+            frameId = capture.token.frameId, timestampMs = capture.frameTimestampMs, geometry = geometry, track = track,
+            mapper = CapturedDepthMapper(requireNotNull(if (source == DepthSource.ARCORE_FULL_DEPTH)
+                capture.fullDepth?.calibration else capture.calibration)),
+            rawDepth = capture.snapshot.rawDepth, rawConfidence = capture.snapshot.rawConfidence,
+            fullDepth = capture.snapshot.fullDepth, rawDepthFreshnessQuality = capture.snapshot.rawDepthFreshnessQuality,
+            rayDistanceM = rayDistanceM, requireIndependentDepthObservation = true, depthCaptureTimes = captureTimes,
+            motionContext = capture.motionContext.copy(
+                freshnessQuality = minOf(capture.motionContext.freshnessQuality, inferenceFreshness(capture, completedMs)),
+                cameraPoseEvidence = null),
+        ), stats, source = source)
     }
 
     /** One suddenly shrunken segmentation must not suppress a previously larger tracked obstacle. */
@@ -558,6 +658,13 @@ class UnknownObjectDepthPipeline(
         return point
     }
 
+    // Demo proximity uses the captured depth quality. Inference delay is enforced by the
+    // original capture deadline above, rather than counted again as a sensor confidence loss.
+    private fun inferenceFreshness(capture: FrozenUnknownDepthCapture, nowMs: Long): Float =
+        if (frozenProximityOnly) 1f
+        else (1f - (nowMs - capture.token.capturedElapsedNs / 1_000_000L).toFloat() /
+            maximumSourceAgeMs).coerceIn(0f, 1f)
+
     private fun supported(capture: FrozenUnknownDepthCapture, geometry: ObjectGeometry, track: TrackState,
                           result: MaskDepthEstimator.Result, nowElapsedRealtimeMs: Long,
                           materialPoint: VisualMaterialPoint?): TrackedObjectDepth {
@@ -565,8 +672,7 @@ class UnknownObjectDepthPipeline(
         val spatial = spatialEvidence(capture, result)
         val hasIndependentSpatialSupport = spatial != null
         val stats = depthStats(result)
-        val freshness = (1f - (nowElapsedRealtimeMs - capture.token.capturedElapsedNs / 1_000_000L).toFloat() /
-            maximumSourceAgeMs).coerceIn(0f, 1f)
+        val freshness = inferenceFreshness(capture, nowElapsedRealtimeMs)
         return estimator.estimateSupportedMask(ObjectDepthInput(
             frameId = capture.token.frameId, timestampMs = capture.frameTimestampMs, geometry = geometry, track = track,
             mapper = CapturedDepthMapper(requireNotNull(calibrationFor(capture, result))), rawDepth = snapshot.rawDepth,

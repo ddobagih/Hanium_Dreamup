@@ -1,5 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.navigation
 
+import kr.co.hanium.dreamup.walksafe.BuildConfig
+import kr.co.hanium.dreamup.walksafe.feedback.NamedWarningProbe
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionFrameEvidence
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 import kr.co.hanium.dreamup.walksafe.AndroidRiskSelectionPolicy
@@ -7,11 +9,18 @@ import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.CurrentTrackedFrameObservation
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackBatch
+import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.FeedbackAction
 import kr.co.hanium.dreamup.walksafe.feedback.FeedbackCandidate
 import kr.co.hanium.dreamup.walksafe.feedback.FeedbackOutputEvaluationSnapshot
+import kr.co.hanium.dreamup.walksafe.feedback.FeedbackOutputRejection
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
+import kr.co.hanium.dreamup.walksafe.feedback.OBSTACLE_SPEECH_COOLDOWN_REASON
+import kr.co.hanium.dreamup.walksafe.feedback.SelectedMeasuredWarning
+import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
+import kr.co.hanium.dreamup.walksafe.feedback.proximityFeedbackOutput
+import kr.co.hanium.dreamup.walksafe.feedback.usesMeasuredProximity
 import kr.co.hanium.dreamup.walksafe.feedback.toFeedbackCandidate
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualTrackingConfig
 import kr.co.hanium.dreamup.walksafe.inference.WalkMateClassPolicy
@@ -27,10 +36,47 @@ internal data class TactileFrameFeedbackDispatch(
     /** Null only for callers constructing a dispatch without a policy evaluation. */
     val outputEvaluation: FeedbackOutputEvaluationSnapshot? = null,
     val distanceOutputsByDeliveryKey: Map<String, TrackedObjectDepth> = emptyMap(),
+    val measuredWarningTargets: List<SelectedMeasuredWarning> = emptyList(),
 )
 
 internal fun interface TactileFrameFeedbackActuator {
     fun emit(dispatch: TactileFrameFeedbackDispatch)
+}
+
+/** Debug-only output diagnostics shared by frame evaluation and asynchronous delivery. */
+internal object ObstacleOutputDiagnostics {
+    private val debugClone = BuildConfig.NO_DEVICE_CHECK && BuildConfig.DEBUG
+    @Volatile var sink: ((String) -> Unit)? = null
+    val enabled: Boolean get() = debugClone && sink != null
+    private const val MAX_TRACK_REASONS = 512
+    private const val MAX_LINES_PER_SECOND = 32
+    private const val DEDUP_MS = 5_000L
+    private data class Key(val model: String, val trackId: String, val stage: String, val reason: String)
+    private val lastLoggedAtMs = if (debugClone) linkedMapOf<Key, Long>() else null
+    private var windowStartMs = 0L
+    private var windowCount = 0
+
+    @Synchronized
+    fun record(output: TrackedObjectDepth?, stage: String, reason: String) {
+        if (output == null) return
+        val lastLogged = lastLoggedAtMs ?: return
+        val emit = sink ?: return
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (windowCount == 0 || nowMs - windowStartMs >= 1_000L) {
+            windowStartMs = nowMs
+            windowCount = 0
+        }
+        if (windowCount >= MAX_LINES_PER_SECOND) return
+        val model = if (output.className == UnknownObjectFeedbackPolicy.CLASS_NAME) "FastSAM" else "YOLO"
+        val key = Key(model, output.trackId, stage, reason)
+        val last = lastLogged[key]
+        if (last != null && nowMs - last < DEDUP_MS) return
+        lastLogged.remove(key)
+        if (lastLogged.size >= MAX_TRACK_REASONS) lastLogged.remove(lastLogged.keys.first())
+        lastLogged[key] = nowMs
+        windowCount++
+        emit("model=$model stage=$stage frame=${output.frameId} track=${output.trackId} reason=$reason")
+    }
 }
 
 /** Main supplies this only after admitting both producers against the current runtime context. */
@@ -46,6 +92,8 @@ internal class AndroidTactileFrameCoordinator(
     private val feedbackPolicy: WalkSafeFeedbackPolicy,
     private val feedbackActuator: TactileFrameFeedbackActuator,
 ) {
+    @Volatile internal var namedWarningProbe: NamedWarningProbe? = null
+
     private data class SourcedFeedbackCandidate(
         val output: TrackedObjectDepth,
         val feedback: FeedbackCandidate,
@@ -186,6 +234,9 @@ internal class AndroidTactileFrameCoordinator(
         val current = frame?.takeIf { it.observation.isFreshAt(nowElapsedRealtimeMs) }
         val evidence = current?.currentEvidence
         val detections = current?.observation?.trackedObservations.orEmpty().mapNotNull { it.geometry }
+        val origin = evidence?.visualFrameKey?.let { key ->
+            namedWarningProbe?.begin(key.frameId, key.capturedAtElapsedRealtimeMs)
+        }
         // An all-LOST observation still reaches the visual pipeline to invalidate its track state.
         val outputs = if (current != null) processDepth(current.observation, current.currentEvidence) else emptyList()
         val evaluatedGuidance = tactileRouteGuidance.apply(
@@ -215,7 +266,17 @@ internal class AndroidTactileFrameCoordinator(
             depthDetections = detections,
             depthProcessingAttempted = current != null && detections.isNotEmpty(),
             guidance = guidance,
-        )
+        ).also { prepared ->
+            if (origin != null) {
+                val depth = when {
+                    !prepared.depthProcessingAttempted -> 1
+                    guidance.outputs.none { it.validSampleCount > 0 } -> 2
+                    guidance.outputs.none { it.depthAvailability == kr.co.hanium.dreamup.walksafe.depth.DepthAvailability.MEASURED } -> 3
+                    else -> 4
+                }
+                prepared.namedCapture = origin.probe.finish(origin, depth)
+            }
+        }
     }
 
     private fun withObservationStatistics(
@@ -233,6 +294,9 @@ internal class AndroidTactileFrameCoordinator(
         )
     }
 
+    /** Production binds preview-correct screen geometry independently of the debug panel. */
+    var screenCenterAdmission: (TrackedObjectDepth) -> Boolean = { true }
+
     fun dispatchFeedback(
         frame: TactileSnapshotFrameResult,
         stale: Boolean,
@@ -241,34 +305,92 @@ internal class AndroidTactileFrameCoordinator(
         feedbackActuatorOverride: TactileFrameFeedbackActuator? = null,
         independentFreshOutputs: List<UnknownObjectFeedbackBatch> = emptyList(),
         warningContext: WarningRegionContext? = null,
+    ): TactileFrameFeedbackDispatch = dispatchReceiptFeedback(frame, stale, deviceGateAllowsAlerts,
+        nowMs, feedbackActuatorOverride, independentFreshOutputs, warningContext, null)
+
+    internal fun dispatchReceiptFeedback(
+        frame: TactileSnapshotFrameResult,
+        stale: Boolean,
+        deviceGateAllowsAlerts: Boolean,
+        nowMs: Long,
+        feedbackActuatorOverride: TactileFrameFeedbackActuator?,
+        independentFreshOutputs: List<UnknownObjectFeedbackBatch>,
+        warningContext: WarningRegionContext?,
+        proof: NamedWarningProbe.Receipt?,
     ): TactileFrameFeedbackDispatch {
         // Expired evidence cannot own a representative region or suppress another source.
         // Missing per-output capture leases remain fail-closed; dispatch time cannot create one.
         // Resolve same-capture state conflicts at dispatch time: per-output leases can expire
         // between frame composition and delivery, and a still-live warning must not disappear.
+        fun prioritized(outputs: List<TrackedObjectDepth>): List<TrackedObjectDepth> {
+            val projected = if (!feedbackPolicy.proximityOnly) outputs else outputs.mapNotNull { output ->
+                if (usesMeasuredProximity(output.className) && !screenCenterAdmission(output)) {
+                    ObstacleOutputDiagnostics.record(output, "output", "OUTSIDE_SCREEN_CENTER_BAND")
+                    return@mapNotNull null
+                }
+                val result = output.proximityFeedbackOutput(nowMs)
+                if (ObstacleOutputDiagnostics.enabled && result == null) {
+                    output.measuredProximityRejection(nowMs)?.let {
+                        ObstacleOutputDiagnostics.record(output, "output", it.name)
+                    }
+                }
+                result
+            }
+            if (ObstacleOutputDiagnostics.enabled) {
+                projected.forEach { output ->
+                    val message = output.userFacing.message
+                    if (message.isNullOrBlank()) {
+                        val reason = if (message == null) "NO_OUTPUT_MESSAGE" else FeedbackOutputRejection.BLANK_MESSAGE.name
+                        ObstacleOutputDiagnostics.record(output, "output", reason)
+                    }
+                }
+            }
+            return AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(projected)
+        }
         val currentOutputs = AndroidRiskSelectionPolicy.resolveConflictingStateFeedback(
             frame.guidance.outputs, nowElapsedRealtimeMs = nowMs,
         )
-        val currentObservedCandidates = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(currentOutputs).mapNotNull { output ->
+        if (ObstacleOutputDiagnostics.enabled && currentOutputs.size < frame.guidance.outputs.size) {
+            val retained = currentOutputs.mapTo(hashSetOf()) { it.trackId }
+            frame.guidance.outputs.forEach { output ->
+                if (output.trackId !in retained) {
+                    ObstacleOutputDiagnostics.record(output, "output", "CONFLICTING_STATE_COALESCED")
+                }
+            }
+        }
+        val currentObservedCandidates = prioritized(currentOutputs).mapNotNull { output ->
             output.toFeedbackCandidate(stale = stale)
                 ?.let { SourcedFeedbackCandidate(output, it) }
         }
         val currentCandidates = currentObservedCandidates.filter { nowMs <= it.feedback.validUntilMs }
-        val independentCandidates = independentFreshOutputs.filter { it.isFreshAt(nowMs) }.flatMap { batch ->
-            AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(batch.outputs).mapNotNull { output ->
-                output.toFeedbackCandidate()
+        val independentObservedCandidates = independentFreshOutputs.flatMap { batch ->
+            val batchFresh = batch.isFreshAt(nowMs)
+            prioritized(batch.outputs).mapNotNull { output ->
+                output.toFeedbackCandidate(stale = !batchFresh)
                     ?.let { it.copy(validUntilMs = minOf(it.validUntilMs, batch.validUntilElapsedRealtimeMs)) }
-                    ?.takeIf { nowMs <= it.validUntilMs }
                     ?.let { SourcedFeedbackCandidate(output, it, batch) }
             }
         }
-        val independentObservedCandidates = independentFreshOutputs.flatMap { batch ->
-            AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(batch.outputs).mapNotNull { output ->
-                output.toFeedbackCandidate(stale = !batch.isFreshAt(nowMs))
-                    ?.let { it.copy(validUntilMs = minOf(it.validUntilMs, batch.validUntilElapsedRealtimeMs)) }
-            }
+        val independentCandidates = independentObservedCandidates.filter {
+            !it.feedback.stale && nowMs <= it.feedback.validUntilMs
         }
         recordWarningObservation(currentCandidates, warningContext, stale || !deviceGateAllowsAlerts, nowMs)
+        // A speech claim may merge overlapping objects or be cooling down. Display the
+        // independently eligible evidence from both models before either decision.
+        val warningTargets = if (feedbackPolicy.proximityOnly && deviceGateAllowsAlerts) buildList {
+            fun addTargets(candidates: List<SourcedFeedbackCandidate>) {
+                for (candidate in candidates) {
+                    val untilMs = feedbackPolicy.measuredWarningDisplayDeadline(candidate.feedback, nowMs) ?: continue
+                    val output = candidate.output
+                    val model = if (candidate.independentBatch == null) SelectedMeasuredWarning.Model.YOLO
+                        else SelectedMeasuredWarning.Model.FASTSAM
+                    add(SelectedMeasuredWarning(model, output.frameId, output.trackId, output.bboxNorm,
+                        requireNotNull(candidate.feedback.observedAtElapsedRealtimeMs), untilMs))
+                }
+            }
+            addTargets(currentCandidates)
+            addTargets(independentCandidates)
+        } else emptyList()
         // A callback must not claim a reservation between representative selection and its
         // cancellation. Policy entry points synchronize on this same reentrant monitor.
         val dispatch = synchronized(feedbackPolicy) {
@@ -285,9 +407,35 @@ internal class AndroidTactileFrameCoordinator(
             }
             val candidates = selected.map { it.feedback }
                 .sortedWith(compareByDescending<FeedbackCandidate> { it.level.ordinal }.thenByDescending { it.confidence })
-            val action = feedbackPolicy.evaluateCandidates(candidates, deviceGateAllowsAlerts, nowMs,
-                observedCandidates = currentObservedCandidates.map { it.feedback } + independentObservedCandidates)
-            TactileFrameFeedbackDispatch(
+            val observed = currentObservedCandidates.map { it.feedback } + independentObservedCandidates.map { it.feedback }
+            val probe = proof?.capture?.origin?.probe
+            val action = if (probe == null) {
+                feedbackPolicy.evaluateCandidates(candidates, deviceGateAllowsAlerts, nowMs, observedCandidates = observed)
+            } else feedbackPolicy.evaluateObservedCandidates(candidates, deviceGateAllowsAlerts, nowMs, observed) { owner, candidate ->
+                // Delivery keys are reused across captures. Bind the diagnostic probe to
+                // the exact reservation, not to a later frame with the same key.
+                val exact = selected.singleOrNull { it.feedback === candidate }
+                if (exact != null && proof != null && exact.independentBatch == null &&
+                    exact.output.frameId == proof.capture.origin.frameId &&
+                    exact.output.source.metric && candidate.level >= MessageLevel.CAUTION
+                ) probe.reserve(proof, owner, candidate.level.ordinal)
+            }
+            val evaluation = feedbackPolicy.lastOutputEvaluation()
+            if (probe != null) {
+                var reasons = 0
+                evaluation?.frameRejection?.let { reasons = reasons or (1 shl it.ordinal) }
+                evaluation?.rejectionsByTrack?.values?.forEach { entries ->
+                    entries.forEach { reasons = reasons or (1 shl it.ordinal) }
+                }
+                probe.policy(proof, when {
+                    action != null && action.deliveryOwner?.namedWarningProbe === probe -> 4
+                    action != null -> 5
+                    reasons != 0 -> 2
+                    candidates.isEmpty() -> 1
+                    else -> 3
+                }, reasons)
+            }
+            val dispatch = TactileFrameFeedbackDispatch(
                 activeRiskTrackIds = feedbackPolicy.activeRiskTrackIds(
                     candidates = candidates,
                     deviceGateAllowsAlerts = deviceGateAllowsAlerts,
@@ -301,11 +449,43 @@ internal class AndroidTactileFrameCoordinator(
                 deviceGateAllowsAlerts = deviceGateAllowsAlerts,
                 action = action,
                 policyEvaluatedAtMs = nowMs,
-                outputEvaluation = feedbackPolicy.lastOutputEvaluation(),
+                outputEvaluation = evaluation,
                 distanceOutputsByDeliveryKey = selected.filter { !it.feedback.stale }.associate {
                     it.feedback.deliveryKey to it.output.copy(sourceValidUntilElapsedRealtimeMs = it.feedback.validUntilMs)
                 },
+                measuredWarningTargets = warningTargets,
             )
+            if (ObstacleOutputDiagnostics.enabled) {
+                // The immutable snapshot is from this dispatch, not a later frame on the UI thread.
+                val reasons = dispatch.outputEvaluation?.rejectionsByTrack.orEmpty()
+                fun logPolicyReasons(candidate: SourcedFeedbackCandidate) {
+                    reasons[candidate.feedback.trackId]?.forEach { reason ->
+                        ObstacleOutputDiagnostics.record(candidate.output, "output", reason.name)
+                    }
+                }
+                currentObservedCandidates.forEach { logPolicyReasons(it) }
+                independentObservedCandidates.forEach { logPolicyReasons(it) }
+                val speechCoolingDown = !feedbackPolicy.obstacleSpeechAllowed(nowMs)
+                val actionKey = dispatch.action?.deliveryKey
+                fun logUnselected(candidate: SourcedFeedbackCandidate) {
+                    val feedback = candidate.feedback
+                    if (reasons.containsKey(feedback.trackId)) return
+                    val key = feedback.deliveryKey
+                    if (key == actionKey) return
+                    val reason = when {
+                        feedback.trackId in suppressedTrackIds -> "WARNING_REGION_COALESCED"
+                        key !in dispatch.activeFeedbackDeliveryKeys -> "OUTPUT_NOT_ACTIVE"
+                        speechCoolingDown && feedback.alertableLevel -> OBSTACLE_SPEECH_COOLDOWN_REASON
+                        actionKey != null -> "ANOTHER_DELIVERY_SELECTED"
+                        // The snapshot does not expose pending reservations or queue eligibility.
+                        else -> "NO_DELIVERY_SELECTED"
+                    }
+                    ObstacleOutputDiagnostics.record(candidate.output, "output", reason)
+                }
+                currentCandidates.forEach { logUnselected(it) }
+                independentCandidates.forEach { logUnselected(it) }
+            }
+            dispatch
         }
         (feedbackActuatorOverride ?: feedbackActuator).emit(dispatch)
         return dispatch

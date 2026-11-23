@@ -16,17 +16,20 @@ internal data class CalibratedUnknownPoint(
 }
 
 /** Bounded pose history. A compass course is never treated as an anchor-space direction. */
-internal class UnknownTravelDirection {
+internal class UnknownTravelDirection(private val denseCameraHistory: Boolean = false) {
     private val history = ArrayDeque<CameraPoseEvidence>()
     fun reset() = history.clear()
 
     fun update(pose: CameraPoseEvidence?): Vec3? {
         if (pose == null || pose.gravityUpInAnchor == null) { reset(); return null }
         val previous = history.lastOrNull()
+        if (previous != null && previous.referenceId == pose.referenceId && previous.timestampMs == pose.timestampMs) return null
         if (previous != null && (previous.referenceId != pose.referenceId ||
-                pose.timestampMs <= previous.timestampMs || pose.timestampMs - previous.timestampMs > 1_500L)) reset()
+                pose.timestampMs < previous.timestampMs || pose.timestampMs - previous.timestampMs > 1_500L)) reset()
         history.addLast(pose)
-        while (history.size > 8 || history.first().timestampMs < pose.timestampMs - 1_500L) history.removeFirst()
+        val windowMs = if (denseCameraHistory) 700L else 1_500L
+        val capacity = if (denseCameraHistory) 48 else 8
+        while (history.size > capacity || history.first().timestampMs < pose.timestampMs - windowMs) history.removeFirst()
         val first = history.first()
         val elapsed = pose.timestampMs - first.timestampMs
         if (history.size < 3 || elapsed < 400L) return null
@@ -36,14 +39,26 @@ internal class UnknownTravelDirection {
             val delta = Vec3(b.positionX - a.positionX, b.positionY - a.positionY, b.positionZ - a.positionZ)
             return delta - up * delta.dot(up)
         }
-        val displacements = history.toList().zipWithNext().map { (a, b) ->
-            val distance = horizontal(a, b).norm()
-            if (!distance.isFinite() || distance * 1_000f / (b.timestampMs - a.timestampMs) > 3.5f) return null
-            distance
+        var path = 0f
+        var last = first
+        var recent = first
+        for (next in history) {
+            if (next === first) continue
+            val distance = horizontal(last, next).norm()
+            if (!distance.isFinite() || distance * 1_000f / (next.timestampMs - last.timestampMs) > 3.5f) return null
+            path += distance
+            if (pose.timestampMs - next.timestampMs >= 180L) recent = next
+            last = next
         }
         val net = horizontal(first, pose)
-        val path = displacements.sum()
-        if (path <= 0f || net.norm() / path < .80f) return null
+        val length = net.norm()
+        if (path <= 0f || length / path < .80f) return null
+        if (denseCameraHistory) {
+            val latest = horizontal(recent, pose)
+            val latestLength = latest.norm()
+            val speed = latestLength * 1_000f / (pose.timestampMs - recent.timestampMs)
+            if (speed !in .20f..3.0f || latest.dot(net) < .985f * latestLength * length) return null
+        }
         return (net * (1_000f / elapsed)).takeIf { it.norm() in .20f..3.0f }
     }
 }
@@ -157,6 +172,36 @@ internal class CapturedUnknownSpatialSupport(
         return exclusion.copy(nearestReliableRangeM = measured.nearestReliableRangeM)
     }
 
+    /** Floor veto uses un-eroded cells of this exact mask (or its measured subregion).
+     * Robust interior coverage is deliberately not used as ground proof: it shrinks narrow masks
+     * and can reject genuine raised cells as range outliers. */
+    fun confirmsFloorOnly(result: MaskDepthEstimator.Result, fullyCovered: Boolean,
+                          regionMask: BinaryImageMask? = null): Boolean {
+        val camera = pose ?: return false
+        if (!fullyCovered || result.source != "ARCORE_RAW_DEPTH" || !result.newDepthInformation ||
+            !capture.snapshot.hasFreshMetricRawDepth || result.depthTimestampNs != capture.snapshot.rawDepthTimestampNs ||
+            camera.horizontalPlaneCandidates.none {
+                it.referenceId == camera.referenceId && it.captureTimestampMs == capture.frameTimestampMs
+            }) return false
+        val projector = projector(result.source) ?: return false
+        var covered = 0
+        var strong = 0
+        val samples = mutableListOf<UnknownSpatialSample>()
+        for (component in result.components) for (offset in 0 until component.maskPixels) {
+            val cell = component.depthPixelIndexAt(offset)
+            val point = projector.point(cell, minimumConfidence = .50f)
+            if (regionMask != null && (point?.let { regionMask.contains(it.imageX, it.imageY) }
+                    ?: projector.imagePoint(cell)?.let { regionMask.contains(it.first, it.second) }) != true) continue
+            covered++
+            if (point == null) continue
+            if (point.confidence >= .75f) strong++
+            samples += point.spatial()
+        }
+        if (strong < 8 || strong < covered * .90) return false
+        return UnknownSpatialRelevance.confirmsFloorOnly(samples, UnknownSpatialContext(
+            camera, camera.gravityUpInAnchor, capture.frameTimestampMs, true, true, travelVelocity), scene)
+    }
+
     private fun projector(source: String): Projector? = projectors.getOrPut(source) {
         val camera = pose ?: return@getOrPut null
         val full = source == "ARCORE_FULL_DEPTH"
@@ -195,13 +240,13 @@ internal class CapturedUnknownSpatialSupport(
             return x to y
         }
 
-        fun point(index: Int): CalibratedUnknownPoint? {
+        fun point(index: Int, minimumConfidence: Float = .55f): CalibratedUnknownPoint? {
             val image = imageCoordinates(index) ?: return null
             val z = (depth.millimeters[index].toInt() and 0xffff) / 1_000f
             if (z !in .10f..15f) return null
             // Full has no per-pixel confidence. It can establish range, not the strong floor/side veto.
             val quality = if (full) .60f else ((confidence?.values?.get(index)?.toInt() ?: return null) and 0xff) / 255f
-            if (quality < .55f) return null
+            if (quality < minimumConfidence) return null
             val point = pose.objectCenterInAnchor(Point2((image.first / calibration.imageWidth).toFloat(),
                 (image.second / calibration.imageHeight).toFloat()), z) ?: return null
             return CalibratedUnknownPoint(image.first.toInt(), image.second.toInt(), point, quality)

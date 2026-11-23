@@ -446,6 +446,11 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
         expectedBinding: PostLoginDeviceCheckBinding?,
         previousCapability: Boolean?,
     ): Boolean? {
+        // Direct API support remains only support across benign lifecycle changes. Output frames,
+        // activation evaluators and their freshness are independently retired by the caller.
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) return previousCapability.takeIf {
+            reason in setOf("app_paused", "first_run_stage_changed", "new_walk") && device.onboardingMayEnterWalk
+        }
         // API support is not foreground authority. The walk gate checks foreground and the
         // published onboarding snapshot separately; that publication follows a stage change.
         val complete = device.onboardingMayEnterWalk

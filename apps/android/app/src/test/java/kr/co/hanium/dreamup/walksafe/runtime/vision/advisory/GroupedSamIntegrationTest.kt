@@ -14,6 +14,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GroupedSamIntegrationTest {
+    @Test fun processedRowsProduceBoundedOrangeBoxesWithoutDepthAndRetireAtOriginalDeadline() {
+        val f = Fixture()
+        val display = requireNotNull(GroupedSamAdapter.display(GroupedSamInput(f.frozen, f.masks, emptyList())) { true })
+        val source = requireNotNull(display.source)
+        assertEquals(f.token.frameId, source.frameId)
+        val boxes = ProcessedSamOverlay.boxes(display, source.capturedAtMs) { id, rect ->
+            assertEquals(source.frameId, id); rect
+        }
+        assertEquals(1, boxes.size)
+        assertTrue(boxes.single().rect.width > 0f)
+        assertTrue(boxes.single().label.contains("경고 아님"))
+        assertNull(display.rows.single().surfaceRangeM)
+        assertEquals(0xffff9800.toInt(), ProcessedSamOverlay.ORANGE_ARGB)
+        assertTrue(ProcessedSamOverlay.isSam(ProcessedSamOverlay.CLASS_NAME))
+        assertEquals(1, ProcessedSamOverlay.boxes(display, source.capturedAtMs + 2_000) { _, rect -> rect }.size)
+        assertTrue(ProcessedSamOverlay.boxes(display, source.capturedAtMs + 2_001) { _, rect -> rect }.isEmpty())
+        assertTrue(ProcessedSamOverlay.boxes(display, source.capturedAtMs) { _,_ -> null }.isEmpty())
+        assertTrue(ProcessedSamOverlay.boxes(display.copy(source=null), source.capturedAtMs) { _,rect -> rect }.isEmpty())
+        val upright = GroupedSamDisplay(1, listOf(GroupedSamRow(SamBox(20,10,40,30), listOf(0),emptyList(),null)),
+            GroupedSamSource(1,1000,100,80,1))
+        val inverse = ProcessedSamOverlay.boxes(upright,1000) { _,rect -> rect }.single().rect
+        assertEquals(.1f,inverse.x,.0001f); assertEquals(.5f,inverse.y,.0001f)
+        assertEquals(.2f,inverse.width,.0001f); assertEquals(.25f,inverse.height,.0001f)
+    }
+
     @Test fun exactReceiptAndTokenJoinInEitherOrderAndOnlyOnce() {
         val f = Fixture()
         for (namedFirst in listOf(true, false)) {
@@ -67,7 +92,11 @@ class GroupedSamIntegrationTest {
         assertNull(lane.display(7, f.token.cameraTimestampNs - 1))
         assertNull(lane.display(8, f.token.cameraTimestampNs))
         current = false; assertNull(lane.display(7, f.token.cameraTimestampNs))
-        current = true; now += 800_000_001L
+        current = true; now += 1_400_000_000L
+        offer(); pending.removeFirst().run()
+        now = f.token.capturedElapsedNs + 2_000_000_000L
+        assertNotNull(lane.display(7, f.token.cameraTimestampNs))
+        now++
         assertNull(lane.display(7, f.token.cameraTimestampNs))
         offer(); assertTrue(pending.isEmpty())
     }

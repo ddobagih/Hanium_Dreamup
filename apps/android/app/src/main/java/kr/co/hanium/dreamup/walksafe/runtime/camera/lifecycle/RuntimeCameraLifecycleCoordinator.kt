@@ -58,6 +58,10 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
         val requestGeneration = ++arCoreAvailabilityRequestGeneration
         val lifecycleGeneration = admission.feedbackGeneration()
         val availability = platform.availability()
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && availability != ArCoreApk.Availability.SUPPORTED_INSTALLED) {
+            continueDepthSessionStart(availability)
+            return
+        }
         if (shouldRecheckArCoreAvailability(availability)) {
             requestArCoreAvailabilityRecheck(requestGeneration, lifecycleGeneration)
             return
@@ -138,6 +142,11 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
             arOwner.observe().session != null ||
             arOwner.observe().purpose != nonePurpose
         ) return
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && availability != ArCoreApk.Availability.SUPPORTED_INSTALLED) {
+            admission.arCoreSupported = false
+            requestCameraFallbackStart(CameraFallbackStartReason.ARCORE_AVAILABILITY_UNSUPPORTED, availability)
+            return
+        }
         val gate = resolveArCoreStartGate(availability)
         if (
             gate == ArCoreStartGate.READY &&
@@ -220,7 +229,8 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
                 WalkSafeStartupRequirement.METRIC_DISTANCE
         if (automaticallyContinueMetricOnlyDowngrade) {
             readiness.confirmDecision(distanceLimitedDecision)
-        } else if (walkBeforeChange.state == WalkSessionState.ACTIVE) {
+        } else if (walkBeforeChange.state == WalkSessionState.ACTIVE &&
+            !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) {
             readiness.enterForegroundRecheckAndCancelOutputs(
                 reason = "runtime_mode_changed_to_distance_limited",
             )
@@ -279,7 +289,7 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
         synchronized(frameStateLock) {
             frames.clearReportFrameCapture()
         }
-        if (!admission.detectorAvailable()) {
+        if (!admission.detectorAvailable() && !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) {
             fallback().rejectRequest()
             continueAfterCameraFallbackFailure(
                 "대체 장애물 탐지기를 사용할 수 없습니다.",

@@ -87,6 +87,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         val voiceActionContentDescription: String,
         val deviceProgressMessage: String? = null,
         val wakeProbeRequired: Boolean = false,
+        val startupVerificationPending: Boolean = false,
         val wakeProbeListening: Boolean = false,
     )
 
@@ -185,26 +186,26 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
 
     override fun renderGuidanceActions(presentation: DestinationGuidancePresentation, activityForeground: Boolean) = with(panels.destination) {
         val resume = presentation.resumeAction
-        val active = presentation.stage in setOf(kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceDisplayStage.ACTIVE,
-            kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceDisplayStage.PARTIALLY_AVAILABLE)
+        val active = resume == DestinationGuidanceResumeAction.NONE &&
+            presentation.stage in setOf(kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceDisplayStage.ACTIVE,
+                kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceDisplayStage.PARTIALLY_AVAILABLE)
         show(nativeGuidanceVoiceButton, true)
         show(nativeGuidancePauseButton, active || resume != DestinationGuidanceResumeAction.NONE)
-        nativeGuidancePauseButton.text = if (active) "일시정지" else "안내 재개"
+        nativeGuidancePauseButton.text = when {
+            active -> "일시정지"
+            resume == DestinationGuidanceResumeAction.RECHECK -> "보행 재개 상태 다시 확인"
+            resume == DestinationGuidanceResumeAction.NOTICE -> "안전 제한 안내 확인"
+            resume == DestinationGuidanceResumeAction.CONFIRM -> "보행 안내 재개 확인"
+            else -> "안내 재개"
+        }
         nativeGuidancePauseButton.contentDescription = nativeGuidancePauseButton.text
         nativeGuidancePauseButton.isEnabled = activityForeground && resume !in setOf(DestinationGuidanceResumeAction.PREPARING, DestinationGuidanceResumeAction.PENDING)
         show(guidanceTouchGuardButton, active || resume != DestinationGuidanceResumeAction.NONE)
-        val available = presentation.retryAvailable || resume != DestinationGuidanceResumeAction.NONE
-        show(nativeGuidanceRetryButton, available && !active && resume == DestinationGuidanceResumeAction.NONE)
-        nativeGuidanceRetryButton.isEnabled = available && activityForeground &&
-            resume !in setOf(DestinationGuidanceResumeAction.PREPARING, DestinationGuidanceResumeAction.PENDING)
-        val retryLabel = when (resume) {
-            DestinationGuidanceResumeAction.PREPARING -> "재개 준비 중"
-            DestinationGuidanceResumeAction.NOTICE -> "안전 제한 안내 확인"
-            DestinationGuidanceResumeAction.CONFIRM -> "보행 안내 재개 확인"
-            DestinationGuidanceResumeAction.PENDING -> "재개 확인 중"
-            DestinationGuidanceResumeAction.NONE -> "다시 시도"
-        }
-        if (nativeGuidanceRetryButton.text?.toString() != retryLabel) nativeGuidanceRetryButton.text = retryLabel
+        show(nativeGuidanceRetryButton, presentation.retryAvailable && !active && resume == DestinationGuidanceResumeAction.NONE)
+        nativeGuidanceRetryButton.isEnabled = presentation.retryAvailable && activityForeground &&
+            resume == DestinationGuidanceResumeAction.NONE
+        nativeGuidanceRetryButton.text = "다시 시도"
+        nativeGuidanceRetryButton.contentDescription = nativeGuidanceRetryButton.text
         val label = "안내 종료"
         if (nativeGuidanceCancelButton.text?.toString() != label) nativeGuidanceCancelButton.text = label
         if (nativeGuidanceCancelButton.contentDescription?.toString() != label) {
@@ -312,6 +313,29 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         }
     }
 
+    /** Read-only accessible status, not a renamed or disabled start-check button. */
+    fun renderStartupVerification(waiting: Boolean) {
+        with(panels.onboarding) {
+            if (!waiting) {
+                if (postLoginDeviceCheckLiveStatusText.contentDescription?.toString() == "기기 점검을 확인하고 있습니다")
+                    postLoginDeviceCheckLiveStatusText.contentDescription = postLoginDeviceCheckLiveStatusText.text
+                return
+            }
+            show(startupMetricPreflightButton, false)
+            startupMetricPreflightButton.isEnabled = false
+            with(postLoginDeviceCheckLiveStatusText) {
+                if (text.toString() != "기기 점검을 확인하고 있습니다")
+                    setText("기기 점검을 확인하고 있습니다", android.widget.TextView.BufferType.NORMAL)
+                contentDescription = text
+                setTextColor(0xff666666.toInt())
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                visibility = View.VISIBLE
+            }
+        }
+    }
+
     /** Main has already captured messages; this phase neither runs probes nor grants permissions. */
     fun renderPreviewReadiness(facts: PreviewFacts, readiness: ReadinessPreviewFacts) = with(panels) {
         with(onboarding) {
@@ -346,6 +370,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
             voiceDataInstallButton.text = readiness.voiceActionLabel
             voiceDataInstallButton.contentDescription = readiness.voiceActionContentDescription
             if (readiness.needsKoreanVoice) startupMetricPreflightButton.isEnabled = false
+            renderStartupVerification(facts.deviceScreen && readiness.startupVerificationPending)
             show(postLoginDeviceCheckSettingsButton, facts.deviceScreen && readiness.deviceFailed &&
                 postLoginDeviceCheckSettingsButton.visibility == View.VISIBLE)
             // DeviceCheckPresenter owns probe eligibility and its preparing/listening text.

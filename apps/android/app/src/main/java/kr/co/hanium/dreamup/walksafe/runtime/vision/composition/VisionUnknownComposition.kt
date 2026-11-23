@@ -41,6 +41,7 @@ internal class VisionUnknownComposition<S : Any>(
     private val groupedSamPanel: () -> GroupedSamPanel? = { null },
     private val diagnostics: () -> RecognitionStageDiagnostics = { RecognitionStageDiagnostics.NONE },
     private val causal: () -> CausalVisionTrace? = { null },
+    private val warningLog: ((String) -> Unit)? = null,
 ) {
     val services: Lazy<UnknownRuntimeServiceOwner> = lazy {
         UnknownRuntimeServiceOwner(
@@ -48,11 +49,19 @@ internal class VisionUnknownComposition<S : Any>(
             factory = AndroidUnknownRuntimeFactory(context, activity, primary().nativeLane),
             authority = authority(),
             clock = clock(),
-            deviceTuningExecutor = primary().tuningLane,
+            deviceTuningExecutor = java.util.concurrent.Executor { task ->
+                if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                    java.util.concurrent.CompletableFuture.runAsync(task)
+                else primary().tuningLane.execute(task)
+            },
             mainDispatcher = onMain,
             invalidateObservations = invalidateObservations,
             // Capturing the Lazy, rather than a receiver method reference, keeps the original cycle cold.
-            onResult = { capture.value.consumeUnknownObjectResult(it) },
+            onResult = { result ->
+                val nonMetric = result.attachment as? kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment
+                if (nonMetric != null) nonMetric.deliver(result)
+                else capture.value.consumeUnknownObjectResult(result)
+            },
             onDiscard = { token, reason -> capture.value.handleUnknownFrameDiscard(token, reason) },
             onEvent = ::onServiceEvent,
         )
@@ -70,6 +79,7 @@ internal class VisionUnknownComposition<S : Any>(
             causal = causal(),
             distanceCut = distanceCut(),
             groupedSamPanel = groupedSamPanel,
+            warningLog = warningLog,
             detectionInFlight = { primary().projection().workInFlight },
         )
     }

@@ -4,7 +4,13 @@ import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.depth.sameAssociationClass
 
-/** Call with outputs from this current frame only; a class label alone never binds a distance. */
-internal fun hasRepresentedDetection(detection: DetectionCandidate, current: List<TrackedObjectDepth>): Boolean =
-    current.any { output -> output.bboxNorm == detection.bboxNorm &&
-        sameAssociationClass(output.className, detection.className) }
+/** The index must be unique within its producing frame. Never infer it from a box or class. */
+internal fun boundRecognitionOutput(
+    outputs: List<TrackedObjectDepth>,
+    frameId: Long,
+    timestampMs: Long,
+    sourceIndex: Int,
+    candidate: DetectionCandidate,
+): TrackedObjectDepth? = outputs.singleOrNull {
+    it.frameId == frameId && it.timestampMs == timestampMs && it.sourceDetectionIndex == sourceIndex
+}?.takeIf { sameAssociationClass(it.className, candidate.className) }

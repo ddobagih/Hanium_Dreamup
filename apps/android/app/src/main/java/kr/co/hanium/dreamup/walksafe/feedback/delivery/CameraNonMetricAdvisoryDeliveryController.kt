@@ -36,12 +36,29 @@ internal class CameraNonMetricAdvisoryDeliveryController(
         fallbackGeneration: Int,
         lifecycleGeneration: Int,
     ) {
-        if (!stillDeliverable(action, epoch, fallbackGeneration, lifecycleGeneration)) {
+        dispatchVisual(action, policy, { nowMs ->
+            authority.ownerCurrent(epoch, fallbackGeneration, lifecycleGeneration, nowMs)
+        }, recordDelivered)
+    }
+
+    internal fun dispatchVisual(
+        action: NonMetricObstacleAdvisoryAction,
+        policy: AndroidNonMetricObstacleAdvisoryPolicy,
+        ownerCurrent: (Long) -> Boolean,
+        recordDelivered: (NonMetricObstacleAdvisoryAction, Long) -> Unit,
+        additionalStartCheck: ((Long) -> Boolean)? = null,
+    ) {
+        fun stillDeliverable(): Boolean {
+            val nowMs = elapsedRealtimeMs()
+            return nowMs <= action.validUntilMs && authority.newOutputAllowed(nowMs) &&
+                ownerCurrent(nowMs) && additionalStartCheck?.invoke(nowMs) != false
+        }
+        if (!stillDeliverable()) {
             policy.rejectDelivery(action)
             return
         }
         if (!policy.claimDelivery(action)) return
-        if (!stillDeliverable(action, epoch, fallbackGeneration, lifecycleGeneration) ||
+        if (!stillDeliverable() ||
             !policy.isDeliveryCurrent(action)) {
             policy.rejectDelivery(action)
             return
@@ -49,15 +66,13 @@ internal class CameraNonMetricAdvisoryDeliveryController(
         val accepted = speech.speak(
             action.message, action.validUntilMs,
             current = {
-                stillDeliverable(action, epoch, fallbackGeneration, lifecycleGeneration) &&
+                stillDeliverable() &&
                     policy.isDeliveryCurrent(action)
             },
             delivered = {
                 onUiThread {
                     val nowMs = elapsedRealtimeMs()
-                    val confirmed = complete(action, nowMs) {
-                        authority.ownerCurrent(epoch, fallbackGeneration, lifecycleGeneration, nowMs)
-                    }
+                    val confirmed = completeVisual(action, nowMs, policy) { ownerCurrent(nowMs) }
                     if (confirmed) recordDelivered(action, nowMs)
                 }
             },
@@ -68,7 +83,12 @@ internal class CameraNonMetricAdvisoryDeliveryController(
 
     /** A real DONE may follow start expiry/source loss; only its still-current owner acknowledges it. */
     fun complete(action: NonMetricObstacleAdvisoryAction, nowMs: Long, ownerCurrent: () -> Boolean): Boolean =
-        synchronized(mountingLock()) {
+        completeVisual(action, nowMs, policy, ownerCurrent)
+
+    private fun completeVisual(
+        action: NonMetricObstacleAdvisoryAction, nowMs: Long,
+        policy: AndroidNonMetricObstacleAdvisoryPolicy, ownerCurrent: () -> Boolean,
+    ): Boolean = synchronized(mountingLock()) {
             if (!ownerCurrent() || !authority.mountingAllowed()) {
                 policy.rejectDelivery(action)
                 false
@@ -76,11 +96,4 @@ internal class CameraNonMetricAdvisoryDeliveryController(
                 policy.confirmDelivery(action, nowMs)
             }
         }
-
-    private fun stillDeliverable(action: NonMetricObstacleAdvisoryAction, epoch: WalkRuntimeEpoch,
-        fallbackGeneration: Int, lifecycleGeneration: Int): Boolean {
-        val nowMs = elapsedRealtimeMs()
-        return nowMs <= action.validUntilMs && authority.newOutputAllowed(nowMs) &&
-            authority.ownerCurrent(epoch, fallbackGeneration, lifecycleGeneration, nowMs)
-    }
 }

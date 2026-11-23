@@ -254,7 +254,7 @@ class RawCollectionRuntimeCoordinator private constructor(
         val session: GatewayFieldSession,
         val sessionInstanceId: String,
         val sessionGeneration: Long,
-        val deviceAttemptGeneration: Long,
+        val runtimeSourceGeneration: Long,
         val consentSession: IntegratedConsentSession,
         val confirmation: IntegratedConsentConfirmation,
         /** The segment's own (original) walk id; the post-walk upload never rewrites it (16-17 #13). */
@@ -809,7 +809,7 @@ class RawCollectionRuntimeCoordinator private constructor(
             session = admission.session,
             sessionInstanceId = admission.session.lease.instanceId,
             sessionGeneration = initialContext.sessionGeneration,
-            deviceAttemptGeneration = initialContext.deviceCheck.attemptGeneration,
+            runtimeSourceGeneration = runtimeSourceGeneration(initialContext),
             consentSession = initialContext.consentSession,
             confirmation = admission.confirmation,
             segmentWalkSessionId = localManifest.walkSessionId,
@@ -1350,10 +1350,10 @@ class RawCollectionRuntimeCoordinator private constructor(
             currentSession.sessionScope != GatewaySessionScope.GENERAL ||
             !currentSession.isBackendAccountDeviceBound ||
             !currentSession.isUsableFor(currentSession.actorId) ||
-            !deviceCheck.passesFeatureGate ||
+            (!kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && (!deviceCheck.passesFeatureGate ||
             deviceCheck.actorId != currentSession.actorId ||
             deviceCheck.sessionGeneration != sessionGeneration ||
-            deviceCheck.attemptGeneration <= 0L
+            deviceCheck.attemptGeneration <= 0L))
         ) return null
         val accountGeneration = currentSession.backendAccountGeneration ?: return null
         return runCatching {
@@ -1365,6 +1365,10 @@ class RawCollectionRuntimeCoordinator private constructor(
         }.getOrNull()
     }
 
+    private fun runtimeSourceGeneration(context: RawCollectionRuntimeContext): Long =
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) context.sessionGeneration
+        else context.deviceCheck.attemptGeneration
+
     private fun isLeaseCurrent(
         expected: UploadLease,
         context: RawCollectionRuntimeContext,
@@ -1375,7 +1379,7 @@ class RawCollectionRuntimeCoordinator private constructor(
             admission.session === expected.session &&
             admission.session.lease.instanceId == expected.sessionInstanceId &&
             context.sessionGeneration == expected.sessionGeneration &&
-            context.deviceCheck.attemptGeneration == expected.deviceAttemptGeneration &&
+            runtimeSourceGeneration(context) == expected.runtimeSourceGeneration &&
             context.consentSession === expected.consentSession &&
             admission.confirmation == expected.confirmation &&
             // The runtime walk id is not compared: after the walk it may move on (ENDED -> READY);
@@ -1402,7 +1406,7 @@ class RawCollectionRuntimeCoordinator private constructor(
             session === expected.session &&
             session.lease.instanceId == expected.sessionInstanceId &&
             context.sessionGeneration == expected.sessionGeneration &&
-            context.deviceCheck.attemptGeneration == expected.deviceAttemptGeneration &&
+            runtimeSourceGeneration(context) == expected.runtimeSourceGeneration &&
             context.consentSession === expected.consentSession &&
             confirmation == expected.confirmation &&
             // The runtime walk id is not compared: after the walk it may move on (ENDED -> READY);

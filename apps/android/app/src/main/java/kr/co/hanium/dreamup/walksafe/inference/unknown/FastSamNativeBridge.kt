@@ -41,7 +41,8 @@ object FastSamNativeBridge {
 
     internal fun requireProcess(sdk: Int, process: String?, packageName: String, allowFixture: Boolean) {
         require(sdk >= 31) { "vision_android_api_unsupported" }
-        require(process == packageName + VisionRuntimeProtocol.PROCESS_SUFFIX ||
+        require(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && process == packageName ||
+            process == packageName + VisionRuntimeProtocol.PROCESS_SUFFIX ||
             allowFixture && process == packageName + ":fixture_runtime") { "fastsam_native_child_process_required" }
     }
 

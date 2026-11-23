@@ -33,6 +33,10 @@ internal class AndroidRuntimeArPlatform(
                 provider.enableRawPairClockSequence()
             }
         }
+        if (BuildConfig.DEBUG && BuildConfig.NO_DEVICE_CHECK &&
+            activity().intent?.getBooleanExtra("walkmate.e7.live_depth_debug", false) == true) {
+            provider.enableRawPairDiagnostics()
+        }
     }
     override fun configureDepth(provider: ArCoreFrameProvider) = provider.configureDepthMode()
     override fun closeSession(session: Session) = session.close()

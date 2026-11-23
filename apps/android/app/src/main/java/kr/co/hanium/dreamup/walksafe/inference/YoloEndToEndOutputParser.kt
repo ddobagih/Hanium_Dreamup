@@ -54,6 +54,7 @@ class YoloEndToEndOutputParser(
                 className = className,
                 detectionConfidence = score,
                 bboxNorm = bbox,
+                rawYoloClassId = classId,
             )
         }
     }

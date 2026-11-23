@@ -50,6 +50,8 @@ data class WalkSessionReadinessPlan(
     val mode: WalkSessionMode,
     val checkEntryPermissions: Boolean = false,
 ) {
+    /** Route-only is a capability plan, never proof that optional perception is ready. */
+    val obstacleGuidanceRequired: Boolean get() = !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK
     val requiredRequirements: Set<WalkSessionReadinessRequirement> = buildSet {
         add(WalkSessionReadinessRequirement.FIRST_RUN_ONBOARDING)
         when (action) {
@@ -87,14 +89,16 @@ data class WalkSessionReadinessPlan(
     private fun MutableSet<WalkSessionReadinessRequirement>.addWalkRuntimeRequirements() {
         if (checkEntryPermissions) add(WalkSessionReadinessRequirement.PERMISSIONS)
         add(WalkSessionReadinessRequirement.PRIORITY_USER_ONBOARDING)
-        add(WalkSessionReadinessRequirement.OFFICIAL_ENVIRONMENT)
-        add(WalkSessionReadinessRequirement.PHONE_MOUNTING)
-        add(WalkSessionReadinessRequirement.CAMERA)
+        if (obstacleGuidanceRequired) {
+            add(WalkSessionReadinessRequirement.OFFICIAL_ENVIRONMENT)
+            add(WalkSessionReadinessRequirement.PHONE_MOUNTING)
+            add(WalkSessionReadinessRequirement.CAMERA)
+            add(WalkSessionReadinessRequirement.MODEL)
+        }
         add(WalkSessionReadinessRequirement.LOCATION)
-        add(WalkSessionReadinessRequirement.MODEL)
         add(WalkSessionReadinessRequirement.GATEWAY)
         add(WalkSessionReadinessRequirement.DEVICE_RESOURCES)
-        if (mode != WalkSessionMode.DISTANCE_LIMITED) {
+        if (obstacleGuidanceRequired && mode != WalkSessionMode.DISTANCE_LIMITED) {
             add(WalkSessionReadinessRequirement.METRIC_DISTANCE)
         }
     }

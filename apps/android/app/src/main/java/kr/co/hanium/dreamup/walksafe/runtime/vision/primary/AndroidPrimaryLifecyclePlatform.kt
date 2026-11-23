@@ -20,7 +20,11 @@ internal class AndroidPrimaryLifecyclePlatform(
     constructor(context: () -> Context) : this(context,
         { config, current -> AndroidJointRuntimeLoader.restore(context(), config, current) },
         { config, options ->
-            if (config == null) TfliteAndroidFrameDetector.createWithStatus(context(), options,
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) TfliteAndroidFrameDetector.createWithStatusLocal(context(),
+                requireNotNull(config) { "Direct runtime requires its validated model configuration" }
+                    .copy(fallbackModelKey = null, customTactile = null, cocoGeneral = null), options,
+                YuvPreprocessingStrategy.FUSED_YUV_TO_TENSOR)
+            else if (config == null) TfliteAndroidFrameDetector.createWithStatus(context(), options,
                 YuvPreprocessingStrategy.FUSED_YUV_TO_TENSOR)
             else TfliteAndroidFrameDetector.createWithStatus(context(),
                 config.copy(fallbackModelKey = null, customTactile = null, cocoGeneral = null), options,
@@ -34,7 +38,7 @@ internal class AndroidPrimaryLifecyclePlatform(
         releaseFence.ensureConfirmed()
         // Explicit rechecks must reach the isolated checker without retrying a previous GPU load
         // in the parent process. Ordinary/final application still restores the measured choice.
-        val joint = if (allowComparison) null else restoreJoint(config, current)
+        val joint = if (allowComparison || kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) null else restoreJoint(config, current)
         if (joint != null) {
             joint.load.detector?.let { synchronized(prepared) {
                 prepared[it] = PreparedSetting(joint.choice.candidate.primary, joint.choice.candidate.primaryIntervalMs)
@@ -58,7 +62,8 @@ internal class AndroidPrimaryLifecyclePlatform(
         releaseFence.requireCleanResult(load)
         load.detector?.let { synchronized(prepared) { prepared[it] = PreparedSetting(candidate, null) } }
         return if (load.detectorAvailable && load.configLoaded && !load.fallbackUsed)
-            load.copy(reason = SAFE_CPU_PREPARATION_REASON) else load
+            load.copy(reason = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                "DirectRuntimeCpuInitialized" else SAFE_CPU_PREPARATION_REASON) else load
     }
 
     override fun prepareMeasuredChoice(config: TwoModelRuntimeConfig, choice: ValidatedJointRuntimeChoice,

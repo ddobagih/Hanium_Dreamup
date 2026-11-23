@@ -178,6 +178,22 @@ internal class DeviceCheckPresenter(
     }
 
     companion object {
+        /** Fixed categories only: never expose persistence contents or exception text. */
+        fun authorityBlockMessage(reason: kr.co.hanium.dreamup.walksafe.device.DeviceCheckTraceReason): String? = when (reason) {
+            kr.co.hanium.dreamup.walksafe.device.DeviceCheckTraceReason.NONE -> null
+            kr.co.hanium.dreamup.walksafe.device.DeviceCheckTraceReason.NATIVE_RELEASE_PENDING ->
+                "이전 인식 프로세스의 종료를 아직 확인하지 못했습니다. 잠시 뒤 기기 점검 시작을 눌러 다시 확인해 주세요."
+            kr.co.hanium.dreamup.walksafe.device.DeviceCheckTraceReason.STORAGE_UNCERTAIN,
+            kr.co.hanium.dreamup.walksafe.device.DeviceCheckTraceReason.JOURNAL_PENDING ->
+                "점검 기록의 저장 완료를 아직 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+            kr.co.hanium.dreamup.walksafe.device.DeviceCheckTraceReason.READ_FAILED,
+            kr.co.hanium.dreamup.walksafe.device.DeviceCheckTraceReason.RECONCILE_FAILED ->
+                "저장된 점검 기록을 읽지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+            kr.co.hanium.dreamup.walksafe.device.DeviceCheckTraceReason.SCHEMA_BLOCKED ->
+                "저장된 점검 기록의 유효성을 확인하지 못했습니다. 점검을 시작할 수 없습니다."
+            else -> "현재 계정과 기기의 점검 상태를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+        }
+
         private fun Boolean?.toDeviceCheckSignal(): PostLoginDeviceCheckSignal = when (this) {
             true -> PostLoginDeviceCheckSignal.READY
             false -> PostLoginDeviceCheckSignal.UNAVAILABLE

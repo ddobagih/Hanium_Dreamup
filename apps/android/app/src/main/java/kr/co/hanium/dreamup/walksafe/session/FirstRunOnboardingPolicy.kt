@@ -598,7 +598,10 @@ object FirstRunOnboardingPolicy {
         expectedEpoch = expectedEpoch,
         expectedRevision = expectedRevision,
         expectedStage = FirstRunOnboardingStage.JIT_PERMISSION_OBSERVATION,
-        nextStage = FirstRunOnboardingStage.DEVICE_CHECK,
+        nextStage = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+            if (FirstRunOnboardingStage.FP004_TRAINING in snapshot.completedReceiptHashes)
+                FirstRunOnboardingStage.COMPLETE else FirstRunOnboardingStage.FP004_TRAINING
+            else FirstRunOnboardingStage.DEVICE_CHECK,
     )
 
     fun recordEmailDeviceCheckPassed(

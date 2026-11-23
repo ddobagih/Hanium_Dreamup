@@ -27,6 +27,12 @@ internal class WalkRuntimeCameraAdmissionController(
             return
         }
         if (admission.cameraReleaseBlocked()) {
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) {
+                // Keep the physical camera barrier closed; route/voice have separate authority.
+                startWalkSessionRuntimeWithoutCamera()
+                effects.completeResumeActivation(expectedEpoch)
+                return
+            }
             effects.cancelHandoff()
             effects.safetyStop("camera_release_timed_out")
             return

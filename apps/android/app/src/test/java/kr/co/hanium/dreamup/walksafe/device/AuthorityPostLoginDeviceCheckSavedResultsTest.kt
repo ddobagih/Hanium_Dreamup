@@ -13,6 +13,31 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Real authority/cache/worker with explicit metadata-only proof fixtures; no native claim. */
 class AuthorityPostLoginDeviceCheckSavedResultsTest {
+    @Test fun missingInvalidAndFailedReadsEndWaitingWithoutManufacturingPass() {
+        for (text in listOf<String?>(null, "invalid")) SettlementFixture(initialRead = false).use { f ->
+            f.io.text = text
+            f.saved.refresh(f.resultBinding()).toCompletableFuture().get(2, TimeUnit.SECONDS)
+            assertFalse(f.saved.startupVerificationPending())
+            assertNull(f.saved.historical())
+            assertNull(f.saved.restore(f.resultBinding()))
+            assertEquals(0, f.io.writes.get())
+        }
+    }
+    @Test fun startupReadIsPendingBeforeMetadataAndUntilTheRealAsyncReadSettles() {
+        SettlementFixture(initialRead = false).use { f ->
+            fun pending(): Boolean = f.saved.startupVerificationPending()
+            assertEquals("No start CTA before the authority read", true, pending())
+            val gate = f.io.holdNextRead()
+            val read = f.saved.refresh(f.resultBinding()).toCompletableFuture()
+            assertTrue(gate.entered.await(2, TimeUnit.SECONDS))
+            assertEquals(true, pending())
+            gate.release.countDown()
+            read.get(2, TimeUnit.SECONDS)
+            assertEquals(false, pending())
+            assertEquals(0, f.io.writes.get())
+        }
+    }
+
     @Test fun aTimedOutReconciliationHandsOffItsCanonicalFenceWithoutLeavingTheOldPending() {
         CanonicalHandoffFixture().use { h ->
             val (_, next) = h.handoff()
@@ -977,7 +1002,7 @@ class AuthorityPostLoginDeviceCheckSavedResultsTest {
         }
     }
 
-    private class Fixture(limited: Boolean = false) : AutoCloseable {
+    internal class Fixture(limited: Boolean = false, initialRead: Boolean = true) : AutoCloseable {
         val base = DeviceCheckAuthorityCoreTest.Fixture()
         private val pair = base.pair()
         val result = if (limited) base.full.copy(state = PostLoginDeviceCheckState.LIMITED,
@@ -1000,7 +1025,7 @@ class AuthorityPostLoginDeviceCheckSavedResultsTest {
             val frozen = requireNotNull(base.core.freezeSuccess(pair.attempt, 1100, result, base.choice, pair.proof))
             assertTrue(base.core.commitSuccess(UUID.randomUUID().toString(), frozen) is DeviceCheckAuthorityOutcome.Committed)
             saved.bindSession(actor, session)
-            saved.refresh(resultBinding()).toCompletableFuture().get(2, TimeUnit.SECONDS)
+            if (initialRead) saved.refresh(resultBinding()).toCompletableFuture().get(2, TimeUnit.SECONDS)
         }
         fun checkBinding() = PostLoginDeviceCheckBinding(actor, session, generation)
         fun snapshot() = PostLoginDeviceCheckSnapshot(result.state, actor, session, generation,

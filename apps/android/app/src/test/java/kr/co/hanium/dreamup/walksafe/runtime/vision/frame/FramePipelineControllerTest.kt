@@ -12,6 +12,11 @@ import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
 import kr.co.hanium.dreamup.walksafe.device.DeviceGateState
 import kr.co.hanium.dreamup.walksafe.feedback.TactileDotReferenceDeliveryOwner
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_RECOGNITION_WARNING_MESSAGE
+import kr.co.hanium.dreamup.walksafe.feedback.FeedbackAction
+import kr.co.hanium.dreamup.walksafe.feedback.FeedbackPolicyConfig
+import kr.co.hanium.dreamup.walksafe.feedback.PROXIMITY_WARNING_MESSAGE
 import kr.co.hanium.dreamup.walksafe.feedback.delivery.FeedbackRejectionProducerScope
 import kr.co.hanium.dreamup.walksafe.inference.tracking.*
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
@@ -149,6 +154,161 @@ class FramePipelineControllerTest {
         assertNull(display.items.single().distanceM)
     }
 
+    @Test fun guidanceUsesExactCapturedFullDepthEvenWithoutTrackedGeometry() {
+        for (reject in listOf(false, true)) {
+            val f = Fixture().apply {
+                recognitionGeneration = 1L; frame.tracking = true; rejectTactile = reject
+            }
+            f.publishNamedDetection(withFullDepth = true)
+            f.draw(); f.drainUi()
+            val display = requireNotNull(f.recognitionDisplay)
+            val item = display.items.single()
+            assertNotNull(item.rect)
+            assertEquals(2f, requireNotNull(item.distanceM), .01f)
+            assertTrue(item.label(100_000L).contains("촬영 당시 거리(Full 추정) 2.00m · 현재 경고 판단 아님"))
+            assertEquals(100_700L, item.distanceUntilMs)
+            assertTrue(item.label(100_701L).contains("거리 미확인"))
+            assertTrue(f.dispatched?.guidance?.outputs.orEmpty().isEmpty())
+            assertEquals(!reject, f.trace.contains("dispatch"))
+        }
+    }
+
+    @Test fun exactYoloCaptureCanWarnAtTwoSecondsWithoutOpticalFlowOrFreshReportEvidence() {
+        val f = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            metadataStaleReason = "source_age>800ms"
+            publishNamedDetection(capturedAt = 98_000L, withFullDepth = true, wallAge = 2_000L)
+        }
+        f.draw()
+        val output = requireNotNull(f.dispatched).guidance.outputs.single()
+        assertEquals(2f, requireNotNull(output.riskDistanceM), .01f)
+        assertEquals(98_000L, output.sourceObservedAtElapsedRealtimeMs)
+        assertEquals(100_000L, output.sourceValidUntilElapsedRealtimeMs)
+        assertFalse(f.dispatchedStale)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, f.dispatchedAction?.message)
+        assertNull(f.report?.automaticOutput)
+        assertTrue(f.warningEvents.any { "index=0 class=person" in it && "reason=PROXIMITY_CANDIDATE" in it })
+
+        val expired = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            publishNamedDetection(capturedAt = 97_999L, withFullDepth = true, wallAge = 2_001L)
+        }
+        expired.draw()
+        assertTrue(requireNotNull(expired.dispatched).guidance.outputs.isEmpty())
+        assertNull(expired.dispatchedAction)
+        assertTrue(expired.warningEvents.any { "index=0 class=person" in it && "reason=CAPTURE_EXPIRED" in it })
+    }
+
+    @Test fun exactYoloKeepsCentralWarningsUnlessTheMeasuredBoxClearsTheWalkingCorridor() {
+        org.junit.Assume.assumeTrue(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+        val ahead = Vec3(0f, 0f, 1f)
+        val diagonal = Vec3(.7071f, 0f, .7071f)
+        val narrow = RectNorm(.43f, .2f, .14f, .5f)
+        val protrudes = RectNorm(.35f, .2f, .43f, .5f)
+        for ((travel, box, allowed) in listOf(
+            Triple(null, narrow, true), Triple(ahead, narrow, true),
+            Triple(diagonal, narrow, false), Triple(diagonal, protrudes, true),
+        )) {
+            val f = Fixture(exactCaptureProximity = true).apply {
+                frame.tracking = true
+                publishNamedDetection(box = box, withRawDepth = true, measuredTravel = travel)
+            }
+            f.draw()
+            assertEquals("travel=$travel box=$box", allowed, f.dispatchedAction?.message == PROXIMITY_WARNING_MESSAGE)
+            assertEquals(!allowed, f.warningEvents.any { "reason=OUTSIDE_MEASURED_WALKING_CORRIDOR" in it })
+        }
+    }
+
+    @Test fun yoloDepthFromAnotherGeometryAndUnmeasuredObjectsCannotJoinWarnings() {
+        val foreign = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            publishNamedDetection(geometryVersion = 1L, withFullDepth = true)
+        }
+        foreign.draw()
+        assertTrue(requireNotNull(foreign.dispatched).guidance.outputs.isEmpty())
+        assertTrue(foreign.warningEvents.any { "reason=CAPTURE_IDENTITY_MISMATCH" in it })
+        val missing = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            publishNamedDetection(withFullDepth = false)
+        }
+        missing.draw()
+        assertTrue(requireNotNull(missing.dispatched).guidance.outputs.isEmpty())
+        assertTrue(missing.warningEvents.any { "reason=DEPTH_MAPPER_UNAVAILABLE" in it })
+    }
+
+    @Test fun unmeasuredTrackUsesItsOwnOriginalGeometryAndLiveMeasurementTakesPriority() {
+        val f = Fixture()
+        f.publishNamedDetection(withFullDepth = true)
+        val snapshot = f.synthesis.detectionSnapshot
+        val evidence = requireNotNull(snapshot.frameEvidence)
+        val source = VisualFrameKey(7L, evidence.frameId, 890_000_000L, 99_900L, 0L)
+        val target = VisualFrameKey(7L, f.frame.timeNs, 999_000_000L, 100_000L, 0L)
+        val origin = evidence.copy(visualFrameKey = source)
+        val owned = snapshot.copy(frameEvidence = origin)
+        val original = owned.detections.single()
+        val tracked = original.copy(bboxNorm = original.bboxNorm.copy(x = .4f))
+        val currentKey = target.frameId
+        val transform = requireNotNull(FrozenImageToDepthTransform.create(currentKey,
+            listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f)))
+        val currentEvidence = origin.copy(frameId = currentKey, frameTimestampMs = 1_000L,
+            depthSnapshot = DepthFrameSnapshot(currentKey, null, null, null, cameraImageTimestampNs = target.cameraTimestampNs),
+            depthMapper = FrozenImageToTextureCoordinateMapper(currentKey, transform, ImageSize(100, 100)),
+            tactileContext = origin.tactileContext.copy(captureFrameId = currentKey), visualFrameKey = target)
+        val tracking = VisualTrackingResult(source, target, listOf(VisualTrackingObservation(
+            sourceIndex = 0, detectorSourceKey = source, trackedTargetKey = target, status = VisualTrackingStatus.TRACKED,
+            geometry = tracked, trackingQuality = .8f, failure = null, translationNorm = Point2(.3f, 0f),
+            originalFeatureCount = 8, survivingFeatureCount = 8, residualPx = 0f, polygonConstrained = false,
+        )), VisualTrackingMetrics(0L, 1, 0L, false, 2, 0))
+        val current = requireNotNull(CurrentTrackedFrameEvidence.fromTrackingResult(owned, tracking, currentEvidence, 100_000L))
+        val frozen = f.tactile.prepareFrozen(owned, 7_000L, 1_000L, 100_000L) { capture, detections ->
+            f.synthesis.processFrozenDepth(owned, capture, detections, 4, f.epoch)
+        }.frame
+        val historical = frozen.guidance.outputs.single()
+        val live = historical.copy(frameId = currentKey, timestampMs = 1_000L, bboxNorm = tracked.bboxNorm,
+            depthObservedAtMs = 1_000L, sourceObservedAtElapsedRealtimeMs = 100_000L, riskDistanceM = 1.5f)
+        fun display(output: TrackedObjectDepth) = ArFrameGeometryFreezer({ 100_000L }, { ImageSize(2, 2) }, { "" })
+            .recognitionFrame(f.frame, owned, frozen, current, listOf(output), 2, 2, 99_900L, true).items.single()
+        val fallback = display(live.copy(depthAvailability = DepthAvailability.UNAVAILABLE, riskDistanceM = null))
+        assertEquals(.2f, requireNotNull(fallback.rect).x, .001f)
+        assertTrue(fallback.label(100_000L).contains("촬영 당시"))
+        val preferred = display(live)
+        assertEquals(.8f, requireNotNull(preferred.rect).x, .001f)
+        assertTrue(preferred.label(100_000L).contains("판단 거리(Full 추정) 1.50m"))
+        assertFalse(preferred.label(100_000L).contains("촬영 당시"))
+    }
+
+    @Test fun peripheralRecognitionWithoutReliableDistanceNeverReservesSpeech() {
+        val f = Fixture()
+        f.publishNamedDetection(withFullDepth = true)
+        val original = f.synthesis.detectionSnapshot
+        val evidence = requireNotNull(original.frameEvidence)
+        val availableDepth = f.tactile.prepareFrozen(original, 7_000L, 1_000L, 100_000L) { capture, detections ->
+            f.synthesis.processFrozenDepth(original, capture, detections, 4, f.epoch)
+        }.frame.guidance.outputs.single()
+        val visual = DepthlessVisualObstacleAdvisory()
+        val lease = Any()
+        fun observe(at: Long, age: Long = 100L, measured: Boolean = false, confidence: Float = .9f) :
+            kr.co.hanium.dreamup.walksafe.feedback.NonMetricObstacleAdvisoryAction? {
+            val id = at * 1_000_000L
+            val now = at + age
+            val current = now * 1_000_000L
+            val snapshot = original.copy(detections = listOf(DetectionCandidate("chair", confidence, RectNorm(.01f, .01f, .1f, .1f))),
+                identity = AndroidDetectionSnapshotFrameIdentity(id, at), capturedAtElapsedRealtimeMs = at,
+                frameEvidence = evidence.copy(frameId = id, frameTimestampMs = at))
+            val depth = availableDepth.copy(frameId = current, timestampMs = now, depthObservedAtMs = now,
+                sourceDetectionIndex = 0, sourceObservedAtElapsedRealtimeMs = now,
+                sourceValidUntilElapsedRealtimeMs = now + 800L, riskDistanceM = if (measured) 5f else null,
+                confidence = availableDepth.confidence.copy(hardGate = 0f))
+            return visual.observe(FramePresentationScope(4, f.epoch, lease, 2L, now, current, true),
+                0L, snapshot, listOf(depth), now)
+        }
+        // Supersedes the previous recognition-only speech contract: no distance means no warning.
+        assertNull(observe(1_000, age = 1_400L, confidence = .30f))
+        assertNull(observe(1_000))
+        assertNull(observe(2_000, measured = true))
+        assertNull(observe(3_000, age = 2_001))
+    }
+
     @Test fun missingSnapshotDeliversWaitingFrameWithoutClaimingEmptyDetection() {
         val f = Fixture(); f.recognitionGeneration = 1L; f.frame.tracking = true
         f.draw(); f.drainUi()
@@ -240,12 +400,16 @@ class FramePipelineControllerTest {
         assertEquals(0, other.gateTextReads)
     }
 
-    private class Fixture {
+    private class Fixture(private val exactCaptureProximity: Boolean = false) {
         val trace = mutableListOf<String>(); val ui = ArrayDeque<() -> Unit>()
         val epoch = WalkRuntimeEpoch("walk", 7L); val lease = Any(); val receipt = Any(); val lock = Any()
         var current = true; var metric = true; var visual = true; var startup = true; var epochPresent = true
         var cameraVisible = false; var reportAllowed = true; var onMetric: () -> Unit = {}; var onSource: () -> Unit = {}; var onReport: () -> Unit = {}
         val displayCounters = mutableListOf<RecognitionStageReason>()
+        val warningEvents = mutableListOf<String>()
+        var metadataStaleReason: String? = null
+        var dispatchedStale = false
+        var dispatchedAction: FeedbackAction? = null
         val displaySink = RecognitionStageDiagnostics { _, reason -> displayCounters += reason }
         var recognitionGeneration: Long? = null
         var recognitionDisplay: kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame? = null
@@ -308,7 +472,10 @@ class FramePipelineControllerTest {
                 trackingStartedMs: Long, hasGray: Boolean, trackingBudgetNs: () -> Long) { if (snapshot.cameraImageTimestampNs == null) frameTimestampNs(); trace += "tracking" }
             override fun requestEarlyDetection(atElapsedRealtimeMs: Long) { trace += "early" }
         }
-        val coordinator = AndroidTactileFrameCoordinator(AndroidTactileRouteGuidance(), WalkSafeFeedbackPolicy(), TactileFrameFeedbackActuator {})
+        val coordinator = AndroidTactileFrameCoordinator(AndroidTactileRouteGuidance(),
+            if (exactCaptureProximity) WalkSafeFeedbackPolicy(
+                FeedbackPolicyConfig(maxObservationAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS), proximityOnly = true,
+            ) else WalkSafeFeedbackPolicy(), TactileFrameFeedbackActuator {})
         val tactile = object : FrameTactileResultPeer<Any, Any, Any> {
             override fun coordinator(): AndroidTactileFrameCoordinator { trace += "coordinator"; return this@Fixture.coordinator }
             override fun prepareFrozen(snapshot: DetectionSnapshot, wallClockMs: Long, frameTimestampMs: Long, decisionElapsedMs: Long,
@@ -344,12 +511,20 @@ class FramePipelineControllerTest {
             override fun dispatchFeedback(receipt: Any, frame: TactileSnapshotFrameResult, stale: Boolean, deviceGateAllowsAlerts: Boolean,
                 nowMs: Long, actuator: TactileFrameFeedbackActuator, independentOutputs: List<UnknownObjectFeedbackBatch>, warningContext: WarningRegionContext?) {
                 dispatched = frame; dispatchedReceipt = receipt; trace += "dispatch"
+                dispatchedStale = stale
+                if (exactCaptureProximity) dispatchedAction = coordinator().dispatchFeedback(
+                    frame, stale, deviceGateAllowsAlerts, nowMs, independentFreshOutputs = independentOutputs,
+                    warningContext = warningContext).action
             }
         }
         val risk = object : FrameRiskOutputPeer<Any> {
             override fun freshIndependentOutputs(nowElapsedMs: Long) = emptyList<UnknownObjectFeedbackBatch>()
             override fun deviceGate(bestOutput: TrackedObjectDepth?, staleReason: String?, arGeneration: Long,
-                qualitativeOutput: TrackedObjectDepth?, qualitativeRuntimeReady: Boolean): DeviceGateState { trace += "gate"; return DeviceGateState() }
+                qualitativeOutput: TrackedObjectDepth?, qualitativeRuntimeReady: Boolean): DeviceGateState {
+                trace += "gate"
+                return if (exactCaptureProximity) DeviceGateState(true, true, true, true, true, true,
+                    freshDepthObject = bestOutput != null, staleReason = staleReason) else DeviceGateState()
+            }
             override fun currentAlertsAllowed() = true
             override fun gateText(gate: DeviceGateState): String { gateTextReads++; return "gate" }
             override fun qualitativeAlertsAllowed(nowElapsedMs: Long) = true
@@ -364,7 +539,7 @@ class FramePipelineControllerTest {
             override fun buildCaptureEntry(audit: FrameCaptureAudit): MetadataCaptureLogEntry {
                 this@Fixture.audit = audit; trace += "entry"
                 return MetadataCaptureLogEntry(frameTimestampMs = audit.timestampMs, detectorFrameTimestampMs = null, detectorAgeMs = null,
-                    detectionCount = 0, detectionsUsedForDepth = false, staleReason = null, topDetectionClassName = null,
+                    detectionCount = 0, detectionsUsedForDepth = false, staleReason = metadataStaleReason, topDetectionClassName = null,
                     topDetectionConfidence = null, topDetectionBbox = null, bestDepthClassName = null, bestDepthSource = null,
                     bestDepthMedianM = null, bestDepthValidSampleCount = null, bestDepthValidSampleRatio = null, bestDepthBbox = null)
             }
@@ -457,19 +632,42 @@ class FramePipelineControllerTest {
             override fun motionContext(capturedElapsedMs: Long): MotionContext { error("No tracked source") }
             override fun navigationActive() = false
             override fun tmapOnRoute() = false
-        }, tactile, risk, recording, { presentation }, publication, { "none" }, clock, displaySink)
+        }, tactile, risk, recording, { presentation }, publication, { "none" }, clock, displaySink,
+            exactCaptureProximity = exactCaptureProximity, warningLog = { warningEvents.add(it) })
         fun draw() = pipeline.draw()
         fun publishNamedDetection(capturedAt: Long = 99_900L, geometryVersion: Long = 0L,
             box: RectNorm = RectNorm(.1f, .1f, .4f, .5f), empty: Boolean = false,
+            withFullDepth: Boolean = false, wallAge: Long = 100L,
+            withRawDepth: Boolean = false, measuredTravel: Vec3? = null,
         ) {
             val frameId = 900_000_000L
-            val evidence = DetectionFrameEvidence(frameId, 900L, DepthFrameSnapshot(frameId, null, null, null), null,
+            val cameraImageId = 890_000_000L
+            val pairedDepth = withFullDepth || withRawDepth
+            val depth = DepthFrameSnapshot(frameId,
+                if (withRawDepth) DepthImage16(100, 100, IntArray(10_000) { 2_000 }) else null,
+                if (withRawDepth) ConfidenceImage8(100, 100, ByteArray(10_000) { -1 }) else null,
+                if (withFullDepth) DepthImage16(100, 100, IntArray(10_000) { 2_000 }) else null,
+                rawDepthTimestampNs = cameraImageId.takeIf { withRawDepth },
+                rawConfidenceTimestampNs = cameraImageId.takeIf { withRawDepth },
+                fullDepthTimestampNs = cameraImageId.takeIf { withFullDepth },
+                cameraImageTimestampNs = cameraImageId.takeIf { pairedDepth },
+                cameraPoseEvidence = if (withRawDepth) CameraPoseEvidence(
+                    1L, 900L, 0f, 0f, 0f, 0f, 0f, 1f,
+                    CameraImageProjection(100, 100, 100f, 100f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f),
+                    gravityUpInAnchor = Vec3(0f, 1f, 0f), measuredTravelVelocityInAnchorMps = measuredTravel,
+                ) else null)
+            val mapper = if (pairedDepth) {
+                val transform = requireNotNull(FrozenImageToDepthTransform.create(frameId,
+                    listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f)))
+                FrozenImageToTextureCoordinateMapper(frameId, transform, ImageSize(100, 100))
+            } else null
+            val evidence = DetectionFrameEvidence(frameId, 900L, depth, mapper,
                 TactileProjectionContext(frameId, null, null, null, null, null, null, null, capturedAt),
                 MotionContext(), false, false, geometryVersion = geometryVersion)
             check(synthesis.publishSourceSnapshot(DetectionSnapshot.empty().copy(
                 detections = if (empty) emptyList() else listOf(DetectionCandidate("person", .9f, box)),
                 identity = AndroidDetectionSnapshotFrameIdentity(frameId, 900L),
-                capturedAtMs = 6900L, completedAtMs = 6950L, imageWidth = 2, imageHeight = 2,
+                capturedAtMs = 7_000L - wallAge, completedAtMs = 6_950L, imageWidth = 2, imageHeight = 2,
                 frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAt), null, null))
         }
         fun drainUi() { var count = 0; while (ui.isNotEmpty()) { check(count++ < 10); ui.removeFirst().invoke() } }

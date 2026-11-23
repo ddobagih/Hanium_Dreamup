@@ -6,7 +6,7 @@ HERE=Path(__file__).resolve().parent
 
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
- p=argparse.ArgumentParser();p.add_argument('--archive',type=Path,required=True);p.add_argument('--upstream',type=Path,required=True);p.add_argument('--ndk',type=Path,required=True);p.add_argument('--cmake-bin',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--archive',type=Path,required=True);p.add_argument('--upstream',type=Path,required=True);p.add_argument('--ndk',type=Path,required=True);p.add_argument('--cmake-bin',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--abi',choices=['arm64-v8a','x86_64'],default='arm64-v8a');a=p.parse_args()
  a.output.mkdir(parents=True,exist_ok=True)
  assert sha(a.archive)==TAR_SHA,'Official pinned archive SHA256 mismatch'
  verified_files=0
@@ -40,12 +40,12 @@ extern "C" size_t whisper_full_get_segment_text_length(struct whisper_context * 
  cpp.write_bytes(text.encode())
  (a.output/'upstream-length-and-nul.patch').write_text(''.join(difflib.unified_diff(original.decode().splitlines(True),text.splitlines(True),fromfile='pinned/src/whisper.cpp',tofile='length-safe/src/whisper.cpp')),encoding='utf8')
  commands=[
- [str(a.cmake_bin/'cmake.exe'),'-G','Ninja','-S',str(HERE),'-B',str(a.output/'native'),'-DCMAKE_MAKE_PROGRAM='+str(a.cmake_bin/'ninja.exe'),'-DCMAKE_TOOLCHAIN_FILE='+str(a.ndk/'build/cmake/android.toolchain.cmake'),'-DANDROID_ABI=arm64-v8a','-DANDROID_PLATFORM=android-26','-DCMAKE_BUILD_TYPE=Release','-DWHISPER_CPP_ROOT='+str(a.upstream),'-DGGML_NATIVE=OFF'],
+ [str(a.cmake_bin/'cmake.exe'),'-G','Ninja','-S',str(HERE),'-B',str(a.output/'native'),'-DCMAKE_MAKE_PROGRAM='+str(a.cmake_bin/'ninja.exe'),'-DCMAKE_TOOLCHAIN_FILE='+str(a.ndk/'build/cmake/android.toolchain.cmake'),'-DANDROID_ABI='+a.abi,'-DANDROID_PLATFORM=android-26','-DCMAKE_BUILD_TYPE=Release','-DWHISPER_CPP_ROOT='+str(a.upstream),'-DGGML_NATIVE=OFF'] + (['-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON','-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384,-z,common-page-size=16384'] + ['-DGGML_'+feature+'=OFF' for feature in ['SSE42','AVX','AVX2','AVX_VNNI','AVX512','AVX512_VBMI','AVX512_VNNI','AVX512_BF16','FMA','F16C','BMI2','AMX_TILE','AMX_INT8','AMX_BF16']] if a.abi=='x86_64' else []),
  [str(a.cmake_bin/'cmake.exe'),'--build',str(a.output/'native'),'--target','wakeprobe','-j','2']]
  for index,cmd in enumerate(commands):
   with (a.output/('native-'+str(index)+'.log')).open('wb') as log:ret=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
   assert ret.returncode==0, 'Native build failed: '+str(index)
  lib=a.output/'native/libwakeprobe.so';assert lib.is_file()
- record={'whisper_revision':REV,'official_commit_tar_sha256':sha(a.archive),'verified_upstream_files':verified_files,'upstream_cpp_before':hashlib.sha256(original).hexdigest(),'upstream_cpp_after':sha(cpp),'bridge_sha256':sha(HERE/'wakeprobe.cpp'),'commands':commands,'library':str(lib),'library_sha256':sha(lib),'length_accessor':'full std::string bytes including NUL','token_text_change':'length-aware append only; no decoder/inference/model changes'}
+ record={'abi':a.abi,'cmake_sha256':sha(HERE/'CMakeLists.txt'),'builder_sha256':sha(HERE/'build_verified_native.py'),'whisper_revision':REV,'official_commit_tar_sha256':sha(a.archive),'verified_upstream_files':verified_files,'upstream_cpp_before':hashlib.sha256(original).hexdigest(),'upstream_cpp_after':sha(cpp),'bridge_sha256':sha(HERE/'wakeprobe.cpp'),'commands':commands,'library':str(lib),'library_sha256':sha(lib),'length_accessor':'full std::string bytes including NUL','token_text_change':'length-aware append only; no decoder/inference/model changes'}
  (a.output/'native-provenance.json').write_text(json.dumps(record,indent=2));print(json.dumps(record,indent=2))
 if __name__=='__main__':main()

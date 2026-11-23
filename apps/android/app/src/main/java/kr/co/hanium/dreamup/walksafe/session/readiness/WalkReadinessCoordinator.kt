@@ -27,9 +27,16 @@ internal class WalkReadinessCoordinator(
         val captureStartedAt = clock()
         var effectiveDecision = capability.reusableOrRefresh(decision, captureStartedAt)
         effectiveDecision = producers.features.prepareDetector(effectiveDecision, action, producers.firstRun::isComplete)
+        val admitted = lifecycle().snapshot()
+        val mode = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK &&
+            admitted.epoch == epoch && admitted.state == WalkSessionState.ACTIVE && admitted.readiness != null) {
+            // Optional capability discovery/recovery does not silently widen an existing route.
+            // Live required producers and all ordinary perception/depth proofs remain independent.
+            admitted.mode
+        } else effectiveDecision.effectiveWalkSessionMode()
         val plan = WalkSessionReadinessPlan(
             action = action,
-            mode = effectiveDecision.effectiveWalkSessionMode(),
+            mode = mode,
             checkEntryPermissions = checkEntryPermissions,
         )
         resources.retryFailedMonitoring()

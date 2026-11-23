@@ -36,8 +36,11 @@ internal class WalkReadinessBlockController(
         if (!sources.gatewayReadyForCurrentActor()) {
             return "게이트웨이 로그인을 확인한 뒤 보행 안내를 시작할 수 있습니다."
         }
-        sources.officialEnvironmentBlockReason()?.let { return it }
-        sources.phoneMountingBlockReason()?.let { return it }
+        val perceptionRequired = !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK
+        if (perceptionRequired) {
+            sources.officialEnvironmentBlockReason()?.let { return it }
+            sources.phoneMountingBlockReason()?.let { return it }
+        }
         val action = if (
             sources.walkState() == WalkSessionState.PAUSED
         ) {
@@ -52,10 +55,10 @@ internal class WalkReadinessBlockController(
         // S03-6: both approved modes need camera obstacle guidance and precise location
         // (FP-017-DETAIL-01). Block here so a start or resume never becomes a safety stop.
         // S14-33-F1/FP-039: a model that failed its sample inference starts neither hazard detection nor a walk.
-        if (sources.runningDetectorBlocksEntry()) {
+        if (perceptionRequired && sources.runningDetectorBlocksEntry()) {
             return kr.co.hanium.dreamup.walksafe.device.RunningDetectorReadiness.WALK_BLOCK_NOTICE_KO
         }
-        if (!sources.cameraEnabled()) {
+        if (perceptionRequired && !sources.cameraEnabled()) {
             if (sources.detectorLoadAttempted() && !sources.detectorAvailable()) {
                 // The model failed to load in this process; the device re-check reloads it.
                 return "장애물 탐지 모델을 불러오지 못해 보행 안내를 시작하지 않습니다. " +

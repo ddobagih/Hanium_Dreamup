@@ -511,6 +511,17 @@ class PrimaryDetectorLifecycleControllerTest {
         assertTrue(runCatching { f.lifecycle.fixedFixturePerformanceCheck() }.exceptionOrNull() is RejectedExecutionException)
         assertTrue(f.lifecycle.metadata().fixedFixtureRunning); assertEquals(1, f.statuses.size)
     }
+    @Test fun noCheckExpiryWithdrawsEvidenceWithoutRetiringPhysicalModelOrSources() {
+        val f = Fixture(); f.install(f.nativeDetector())
+        f.lifecycle.runtimeFailure(DetectorValidOutputExpired(), 0, f.epoch)
+        assertTrue(f.execution.projection().available)
+        assertFalse(f.execution.projection().closing)
+        assertEquals(0, f.supervisor.consecutiveFailures)
+        assertTrue(f.lifecycle.metadata().statusText.contains("transient_output_unavailable"))
+        assertFalse(f.events.contains("stop-camera"))
+        assertFalse(f.events.contains("stop-depth"))
+    }
+
     @Test fun runtimeStaleFailureReadsNoConfigOrClockAndDoesNotChangeSupervisorStreak() {
         val f = Fixture(); f.authorized = false; f.lifecycle.runtimeFailure(IllegalStateException(), 0, f.epoch)
         assertEquals(listOf("current"), f.events); assertEquals(0, f.clockReads); assertEquals(0, f.supervisor.consecutiveFailures)

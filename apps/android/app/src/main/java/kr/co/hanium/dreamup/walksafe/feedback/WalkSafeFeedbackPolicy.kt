@@ -6,11 +6,15 @@ import kr.co.hanium.dreamup.walksafe.depth.DepthAgeBudget
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.MessagePolicyConfig
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
+import kr.co.hanium.dreamup.walksafe.depth.isControlledEmulatorPolicyInput
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicReference
 
 private const val EMERGENCY_STOP_TTC_MS = 300L
 private const val EMERGENCY_STOP_DISTANCE_M = 0.9f
+internal const val PROXIMITY_WARNING_MESSAGE = "주변에 장애물이 있습니다. 주변을 확인하세요."
+private const val OBSTACLE_SPEECH_COOLDOWN_MS = 3_000L
+internal const val OBSTACLE_SPEECH_COOLDOWN_REASON = "SPEECH_COOLDOWN_3000_MS"
 
 data class FeedbackPolicyConfig(
     val perTrackIntervalMs: Long = 2_500L,
@@ -94,6 +98,7 @@ class FeedbackDeliveryOwner internal constructor(
     val replacesDeliveryOwner: FeedbackDeliveryOwner?,
     private val reason: String,
 ) {
+    @Volatile internal var namedWarningProbe: NamedWarningProbe? = null
     private enum class State { RESERVED, CLAIMED, ADMITTED, RETIRED }
     private val state = AtomicReference(State.RESERVED)
 
@@ -159,6 +164,7 @@ data class FeedbackAction(
  */
 class WalkSafeFeedbackPolicy(
     private val config: FeedbackPolicyConfig = FeedbackPolicyConfig(),
+    internal val proximityOnly: Boolean = false,
 ) {
     private enum class DeliveryState {
         RESERVED,
@@ -223,6 +229,16 @@ class WalkSafeFeedbackPolicy(
     private var lastGlobalEmitAt: Long? = null
     private var lastGlobalDeliveredLevel: MessageLevel? = null
     private var lastRiskEmitAt: Long? = null
+    private var lastObstacleSpeechStartedAtMs: Long? = null
+
+    @Synchronized
+    internal fun noteObstacleSpeechStarted(nowMs: Long) {
+        if (proximityOnly) lastObstacleSpeechStartedAtMs = maxOf(lastObstacleSpeechStartedAtMs ?: nowMs, nowMs)
+    }
+
+    @Synchronized
+    internal fun obstacleSpeechAllowed(nowMs: Long): Boolean =
+        !proximityOnly || lastObstacleSpeechStartedAtMs?.let { nowMs - it >= OBSTACLE_SPEECH_COOLDOWN_MS } != false
     private var lastCandidateSeenAt: Long? = null
     private var consecutiveSafeFrames = 0
     private val outputRejectionCounts = mutableMapOf<FeedbackOutputRejection, Long>()
@@ -248,6 +264,15 @@ class WalkSafeFeedbackPolicy(
         nowMs: Long,
         /** Pre-admission observations are diagnostic only; they never join the output queue. */
         observedCandidates: List<FeedbackCandidate> = candidates,
+    ): FeedbackAction? = evaluateObservedCandidates(candidates, deviceGateAllowsAlerts, nowMs, observedCandidates, null)
+
+    @Synchronized
+    internal fun evaluateObservedCandidates(
+        candidates: List<FeedbackCandidate>,
+        deviceGateAllowsAlerts: Boolean,
+        nowMs: Long,
+        observedCandidates: List<FeedbackCandidate>,
+        onReserved: ((FeedbackDeliveryOwner, FeedbackCandidate) -> Unit)?,
     ): FeedbackAction? {
         reconcileAdmittedRiskReplacement()
         pendingRiskReplacement?.let { proposal ->
@@ -315,6 +340,7 @@ class WalkSafeFeedbackPolicy(
         val lastTrackAt = lastTrackEmitAt[candidate.trackId]
         val validUntilMs = minOf(observationDeadlineMs(candidate), finiteDeadline(nowMs, config.pendingQueueTtlMs))
         val reason = when {
+            candidate.source.isControlledEmulatorPolicyInput() -> "EMULATOR_CONTROLLED_NOT_MEASURED"
             candidate.source == DepthSource.POLYGON_TREND_PSEUDO_DEPTH -> "fresh_qualitative_depth_caution"
             candidate.level == MessageLevel.INFO -> "fresh_metric_path_guidance"
             else -> "fresh_metric_depth_alert"
@@ -346,6 +372,7 @@ class WalkSafeFeedbackPolicy(
             pendingDeliverySnapshots[key] = snapshot
             applyReservedCooldowns(key, snapshot)
         }
+        onReserved?.invoke(owner, candidate)
         return FeedbackAction(
             trackId = candidate.trackId,
             message = candidate.message,
@@ -364,6 +391,7 @@ class WalkSafeFeedbackPolicy(
         lastGlobalAt: Long?,
         replacingWorsenedRisk: Boolean = false,
     ): Boolean {
+        if (proximityOnly && candidate.alertableLevel) return obstacleSpeechAllowed(nowMs)
         val trackRateLimited = lastTrackAt != null && nowMs - lastTrackAt < config.perTrackIntervalMs
         val sameLevelWorsening = replacingWorsenedRisk || (trackRateLimited && isSameLevelRiskWorsening(candidate, nowMs))
         if (lastGlobalAt != null && nowMs - lastGlobalAt < config.globalIntervalMs &&
@@ -510,7 +538,8 @@ class WalkSafeFeedbackPolicy(
     }
 
     private fun isStable(candidate: FeedbackCandidate): Boolean =
-        candidate.trackAgeFrames >= config.minStableFrames && candidate.trackStableMs >= config.minStableMs
+        (proximityOnly && candidate.message == PROXIMITY_WARNING_MESSAGE && candidate.source.metric) ||
+            (candidate.trackAgeFrames >= config.minStableFrames && candidate.trackStableMs >= config.minStableMs)
 
     private fun hasEmergencyStopEvidence(candidate: FeedbackCandidate): Boolean =
         candidate.level == MessageLevel.STOP &&
@@ -897,6 +926,15 @@ class WalkSafeFeedbackPolicy(
     private fun activeQueryCandidates(candidates: List<FeedbackCandidate>, nowMs: Long): List<FeedbackCandidate> =
         eligibleCandidates(candidates.filter { isFreshAt(it, nowMs) })
 
+    /** Observation eligibility for display only; this does not reserve or rate-limit speech. */
+    internal fun measuredWarningDisplayDeadline(candidate: FeedbackCandidate, nowMs: Long): Long? {
+        if (!proximityOnly || candidate.level != MessageLevel.WARNING ||
+            candidate.message != PROXIMITY_WARNING_MESSAGE || !candidate.source.metric ||
+            !isFreshAt(candidate, nowMs) || outputRejection(candidate) != null || !isStable(candidate)
+        ) return null
+        return observationDeadlineMs(candidate)
+    }
+
     private fun isFreshAt(candidate: FeedbackCandidate, nowMs: Long): Boolean {
         if (candidate.stale || nowMs !in 0L until Long.MAX_VALUE ||
             candidate.validUntilMs !in nowMs until Long.MAX_VALUE
@@ -939,13 +977,20 @@ class WalkSafeFeedbackPolicy(
     /** The output gate itself; thresholds are unchanged, only the reason is now named. */
     internal fun outputRejection(candidate: FeedbackCandidate): FeedbackOutputRejection? = when {
         candidate.message.isBlank() -> FeedbackOutputRejection.BLANK_MESSAGE
+        // Demo obstacle speech never falls back to qualitative/depthless evidence.
+        proximityOnly && candidate.alertableLevel && (!candidate.source.metric ||
+            candidate.riskDistanceM?.let { it.isFinite() && it > 0f } != true) -> FeedbackOutputRejection.NON_METRIC_SOURCE
+        proximityOnly && candidate.alertableLevel &&
+            (!candidate.confidence.isFinite() || candidate.confidence < 0.3f) -> FeedbackOutputRejection.CONFIDENCE_BELOW_OUTPUT
         candidate.source == DepthSource.POLYGON_TREND_PSEUDO_DEPTH -> if (
             candidate.level == MessageLevel.CAUTION &&
             candidate.confidence.isFinite() && candidate.confidence > 0f &&
             candidate.riskDistanceM == null && candidate.approachTimeMs == null &&
             candidate.validUntilMs != Long.MAX_VALUE
         ) null else FeedbackOutputRejection.NON_METRIC_SOURCE
-        !candidate.source.metric -> FeedbackOutputRejection.NON_METRIC_SOURCE
+        proximityOnly && candidate.source.metric && candidate.message == PROXIMITY_WARNING_MESSAGE &&
+            candidate.level == MessageLevel.WARNING -> null
+        !candidate.source.metric && !candidate.source.isControlledEmulatorPolicyInput() -> FeedbackOutputRejection.NON_METRIC_SOURCE
         !(candidate.confidence >= config.minConfidence) -> FeedbackOutputRejection.CONFIDENCE_BELOW_OUTPUT
         !(candidate.alertableLevel || candidate.level == MessageLevel.INFO) -> FeedbackOutputRejection.LEVEL_NOT_OUTPUT
         else -> null

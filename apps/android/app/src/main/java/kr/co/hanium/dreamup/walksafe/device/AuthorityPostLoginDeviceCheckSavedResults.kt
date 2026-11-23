@@ -43,6 +43,7 @@ internal class AuthorityPostLoginDeviceCheckSavedResults(
     private var reading: ReadRequest? = null
     private var binding: DeviceCheckAuthorityBinding? = null
     private var confirmedRead: DeviceCheckAuthorityBinding? = null
+    private var startupReadSettled = false
     private var resultActor: String? = null
     private var boundActor: String? = null
     private var boundSession: Long? = null
@@ -59,7 +60,7 @@ internal class AuthorityPostLoginDeviceCheckSavedResults(
         val oldAttempt = synchronized(lock) {
             if (boundActor == actorId && boundSession == sessionGeneration) return
             boundActor = actorId; boundSession = sessionGeneration; displayed = null
-            binding = null; confirmedRead = null; resultActor = null; reading = null
+            binding = null; confirmedRead = null; resultActor = null; reading = null; startupReadSettled = false
             attempt?.takeIf { it.binding.actorId != actorId || it.binding.sessionGeneration != sessionGeneration }
         }
         oldAttempt?.let { attemptCancelled(it.binding, "session_changed") }
@@ -111,7 +112,7 @@ internal class AuthorityPostLoginDeviceCheckSavedResults(
                     return CompletableFuture.completedFuture(cached)
                 }
                 if (settlement == null && cached is DeviceCheckAuthorityRead.Blocked &&
-                    cached.reason !in setOf("storage_read_failed", "not_loaded", "binding_not_loaded", "native_recovery_write_failed")) {
+                    cached.reason !in setOf("storage_read_failed", "not_loaded", "binding_not_loaded", "native_recovery_write_failed", "native_recovery_required")) {
                     emit(flow, DeviceCheckTraceStage.AUTHORITY_READ, DeviceCheckTraceOutcome.BLOCKED, readReason(cached), session)
                     return CompletableFuture.completedFuture(cached)
                 }
@@ -157,6 +158,7 @@ internal class AuthorityPostLoginDeviceCheckSavedResults(
                     val selected = current.reading === requested
                     if (selected) {
                         current.reading = null
+                        current.startupReadSettled = true
                         if (completed is DeviceCheckAuthorityRead.Ready || completed is DeviceCheckAuthorityRead.NeedsCheck)
                             current.confirmedRead = requested.binding
                     }
@@ -204,7 +206,14 @@ internal class AuthorityPostLoginDeviceCheckSavedResults(
         return read.bundleRef.takeIf { expected.actorId == synchronized(lock) { resultActor } }
     }
 
+    /** Presentation only; neither a release observation nor permission to start a check. */
+    fun blockingReason(): DeviceCheckTraceReason = readReason(currentRead())
+
     fun historical(): DeviceCheckAuthorityRead.Ready? = currentRead() as? DeviceCheckAuthorityRead.Ready
+    override fun startupVerificationPending(): Boolean = synchronized(lock) {
+        boundActor != null && boundSession != null &&
+            (!startupReadSettled || reading != null || displayed == null && currentRead() is DeviceCheckAuthorityRead.Ready)
+    }
     override fun candidatePresent() = historical() != null
     override fun mayBeginAttempt(): Boolean {
         val captured = synchronized(lock) {

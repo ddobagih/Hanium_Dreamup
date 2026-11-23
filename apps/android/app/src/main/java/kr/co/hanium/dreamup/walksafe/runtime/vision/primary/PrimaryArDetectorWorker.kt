@@ -95,6 +95,8 @@ internal interface PrimaryDetectorTimingEffects {
     fun observe(epoch: WalkRuntimeEpoch, capturedAtElapsedRealtimeMs: Long,
         observedAtElapsedRealtimeMs: Long, inferenceLatencyMs: Long): Boolean
     fun failure(error: RuntimeException, generation: Int, epoch: WalkRuntimeEpoch)
+    /** Evidence withdrawal, never a native/configuration failure or model replacement. */
+    fun outputUnavailable(generation: Int, epoch: WalkRuntimeEpoch) {}
 }
 
 internal data class PrimaryCompletedInference(
@@ -223,7 +225,8 @@ internal class PrimaryArDetectorWorker<L>(
                 onNativeOutput = { output ->
                     supervisor.onDetectorOutput(DetectorWorkClaim(work.generation, work.epoch, work.ticket),
                         output.result, work.capturedAtElapsedRealtimeMs, output.completedAtElapsedRealtimeMs)
-                        .action == DetectorRuntimeFailureAction.SAFE_STOP
+                        .let { if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) !it.freshOutputAccepted
+                            else it.action == DetectorRuntimeFailureAction.SAFE_STOP }
                 }, onRuntimeFailure = { timing.failure(it, work.generation, work.epoch) })
             val observed = prepared.observe()
             if (observed.detectorSucceeded) {
@@ -238,7 +241,9 @@ internal class PrimaryArDetectorWorker<L>(
             }
             if (observed.detectorOutputExpired) {
                 note(work, RecognitionStageReason.DISPLAY_FINAL_EXPIRED)
-                timing.failure(DetectorValidOutputExpired(), work.generation, work.epoch)
+                if (!kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                    timing.failure(DetectorValidOutputExpired(), work.generation, work.epoch)
+                else timing.outputUnavailable(work.generation, work.epoch)
                 return
             }
             prepared.preferReportedInferenceDuration()

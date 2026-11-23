@@ -68,7 +68,36 @@ internal interface CameraFallbackImageAccess {
     fun hasImage(): Boolean
     fun <T> inspectLuma(block: (ByteBuffer?, Int?, Int?) -> T): T
     fun copyOwnedFrame(): OwnedYuvFrame?
+    fun captureBoxProjection(): CameraFallbackBoxProjection? = null
     fun close()
+}
+
+/** App-delivered leases supplement, never replace, SDK FIFO and physical camera close. */
+internal class CameraImageCloseBarrier {
+    private val lock = Any()
+    private var outstanding = 0L
+    private var uncertain = false
+    val drained: Boolean get() = synchronized(lock) { outstanding == 0L && !uncertain }
+    fun acquire(): Lease = synchronized(lock) {
+        if (outstanding == Long.MAX_VALUE) uncertain = true else outstanding++
+        Lease()
+    }
+    inner class Lease internal constructor() {
+        private val terminal = AtomicBoolean(false)
+        private val closeClaim = AtomicBoolean(false)
+        fun complete(closed: Boolean) {
+            if (!terminal.compareAndSet(false, true)) return
+            synchronized(lock) {
+                if (!closed) uncertain = true
+                if (outstanding > 0L) outstanding-- else uncertain = true
+            }
+        }
+        fun close(action: () -> Unit) {
+            if (!closeClaim.compareAndSet(false, true)) return
+            var closed = false
+            try { action(); closed = true } finally { complete(closed) }
+        }
+    }
 }
 
 /** This handle is synchronous and expires on return; it never exposes an Image or ImageProxy. */
@@ -80,6 +109,8 @@ internal class CameraFallbackFrameCapture(image: CameraFallbackImageAccess) {
     val height = image.height
 
     fun hasImage(): Boolean = image?.hasImage() == true
+
+    fun captureBoxProjection() = image?.captureBoxProjection()
 
     fun <T> inspectLuma(block: (ByteBuffer?, Int?, Int?) -> T): T {
         return requireNotNull(image) { "camera_fallback_capture_closed" }.inspectLuma(block)
@@ -93,8 +124,8 @@ internal class CameraFallbackFrameCapture(image: CameraFallbackImageAccess) {
 
     internal fun close() {
         val current = image ?: return
-        current.close()
         image = null
+        current.close()
     }
 }
 
@@ -213,11 +244,12 @@ internal class CameraFallbackController(
             (!requireRunning || running)
 
     fun consumeImage(image: CameraFallbackImageAccess, lease: CameraFallbackLease) {
-        val capture = CameraFallbackFrameCapture(image)
+        var capture: CameraFallbackFrameCapture? = null
         try {
+            capture = CameraFallbackFrameCapture(image)
             onFrame(capture, lease)
         } finally {
-            capture.close()
+            if (capture != null) capture.close() else image.close()
         }
     }
 
@@ -234,9 +266,10 @@ internal class CameraFallbackController(
     /** Official camera preflight shares the same native slot; detach before its existing cleanup. */
     fun detachOwnedResources(): CameraFallbackResources? = resources.also { resources = null }
 
-    fun bindPreflightCamera(provider: ProcessCameraProvider, analysis: ImageAnalysis) {
+    fun bindPreflightCamera(provider: ProcessCameraProvider, analysis: ImageAnalysis,
+        images: CameraImageCloseBarrier = CameraImageCloseBarrier()) {
         val native = source as? CameraXFallbackSource ?: error("camera_fallback_native_source_required")
-        native.bindPreflight(provider, analysis) { resources = it }
+        native.bindPreflight(provider, analysis, images) { resources = it }
     }
 
     fun stop(
@@ -356,6 +389,7 @@ private class CameraXFallbackResources(
     private val analysis: ImageAnalysis,
     private val preview: Preview?,
     private val closed: (Camera?, (Boolean) -> Unit) -> Unit,
+    private val images: CameraImageCloseBarrier,
 ) : CameraFallbackResources {
     override val hasCamera get() = camera != null
     override val hasAnalysis = true
@@ -365,7 +399,9 @@ private class CameraXFallbackResources(
         runCatching { provider.unbind(analysis) }
         preview?.let { runCatching { provider.unbind(it) } }
     }
-    override fun awaitClosed(onComplete: (Boolean) -> Unit) { closed(camera, onComplete) }
+    override fun awaitClosed(onComplete: (Boolean) -> Unit) {
+        closed(camera) { cameraClosed -> onComplete(cameraClosed && images.drained) }
+    }
 }
 
 private class CameraXFallbackSource(
@@ -394,24 +430,29 @@ private class CameraXFallbackSource(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                 val preview = Preview.Builder().setResolutionSelector(resolution).setTargetRotation(rotation()).build()
                 preview.setSurfaceProvider(surfaceProvider())
-                analysis.setAnalyzer(detectorExecutor) { proxy -> onImage(ImageProxyFallbackAccess(proxy)) }
+                val images = CameraImageCloseBarrier()
+                analysis.setAnalyzer(detectorExecutor) { proxy ->
+                    val image = ImageProxyFallbackAccess(proxy, images.acquire())
+                    try { if (isCurrent()) onImage(image) } finally { image.close() }
+                }
                 val camera = provider.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-                onBound(CameraXFallbackResources(provider, camera, analysis, preview, awaitClosed))
+                onBound(CameraXFallbackResources(provider, camera, analysis, preview, awaitClosed, images))
             } catch (failure: Exception) { onFailure(failure) }
         }, mainExecutor)
     }
 
-    fun bindPreflight(provider: ProcessCameraProvider, analysis: ImageAnalysis,
+    fun bindPreflight(provider: ProcessCameraProvider, analysis: ImageAnalysis, images: CameraImageCloseBarrier,
         onPrepared: (CameraFallbackResources) -> Unit,
     ) {
-        val resources = CameraXFallbackResources(provider, null, analysis, null, awaitClosed)
+        val resources = CameraXFallbackResources(provider, null, analysis, null, awaitClosed, images)
         onPrepared(resources)
         resources.camera = provider.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
     }
 }
 
 @androidx.annotation.OptIn(markerClass = [androidx.camera.core.ExperimentalGetImage::class])
-private class ImageProxyFallbackAccess(private val proxy: ImageProxy) : CameraFallbackImageAccess {
+private class ImageProxyFallbackAccess(private val proxy: ImageProxy,
+    private val lease: CameraImageCloseBarrier.Lease) : CameraFallbackImageAccess {
     override val timestampNs get() = proxy.imageInfo.timestamp
     override val quarterTurns get() = (proxy.imageInfo.rotationDegrees / 90) % 4
     override val width get() = proxy.cropRect.width()
@@ -433,6 +474,13 @@ private class ImageProxyFallbackAccess(private val proxy: ImageProxy) : CameraFa
         if (!hasImage()) return null
         return OwnedYuvFrame.copyOf(requireNotNull(image), proxy.cropRect)
     }
-    override fun close() { proxy.close(); image = null }
+    override fun captureBoxProjection(): CameraFallbackBoxProjection? {
+        val pixels = image ?: return null
+        if (pixels.width != proxy.width || pixels.height != proxy.height) return null
+        return CameraFallbackBoxProjection.capture(proxy.imageInfo.sensorToBufferTransformMatrix, pixels.width, pixels.height)
+    }
+    override fun close() {
+        lease.close { try { proxy.close() } finally { image = null } }
+    }
 }
 

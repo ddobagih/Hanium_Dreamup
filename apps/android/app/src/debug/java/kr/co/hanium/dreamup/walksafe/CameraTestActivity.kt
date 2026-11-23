@@ -1,5 +1,8 @@
 package kr.co.hanium.dreamup.walksafe
 
+import android.view.View
+import android.view.Surface
+
 import kr.co.hanium.dreamup.walksafe.depth.FrozenImageToTextureCoordinateMapper
 import android.Manifest
 import android.app.Activity
@@ -213,6 +216,20 @@ internal fun deferCameraRuntimeUntilAuxiliaryReleased(
 /** Local debug camera and hazard feedback; no account, route, walk lease or report is opened. */
 class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private lateinit var preview: CameraPreviewLayout
+    private lateinit var cameraXPreview: androidx.camera.view.PreviewView
+    private var cameraXFallback: kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackController? = null
+    private var cameraXEpoch: kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch? = null
+    private var cameraXRelease: CompletableFuture<Unit>? = null
+    @Volatile private var cameraXSamFence: FastSamRuntimeService.AdmissionFence? = null
+    private var cameraXSamPresentedToken: FastSamFrameToken? = null
+    private var cameraXPrimaryPresentedAt = -1L
+    private var cameraXSwitchRelease: CompletableFuture<Void>? = null
+    private val cameraXModelScheduler = kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXModelScheduler()
+    private val cameraXUnknown = CameraUnknownRuntime<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment>(
+        { epoch -> createCameraXUnknownService(epoch) }, { action -> feedbackHandler.post { action() } },
+        { if (::unknownStatus.isInitialized && cameraXEpoch != null)
+            unknownStatus.text = "FastSAM · ${cameraXUnknownStatus()} · 실제 초기화 상태 · 거리 미지원" })
+    private fun cameraXUnknownStatus(): String = cameraXUnknown.status.name
     private lateinit var surface: GLSurfaceView
     private lateinit var boxes: DebugBboxOverlayView
     private lateinit var unknownBoxes: DebugBboxOverlayView
@@ -251,7 +268,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         create = ::createUnknownService,
         dispatch = { action -> runOnUiThread { action() } },
         changed = ::showUnknownRuntimeStatus,
-        requiresTransferredPair = true,
+        requiresTransferredPair = !BuildConfig.NO_DEVICE_CHECK,
     )
     private val auxiliaryStartup = CameraAuxiliaryStartupCoordinator()
     private var auxiliaryRetryRequested = false
@@ -283,7 +300,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         val depth: FrozenUnknownDepthCapture, val trackingScope: CameraUnknownMaterialPointScope,
         val imageQuarterTurns: Int, val trackingFlight: CameraUnknownMaterialPointFlight,
         val feedbackPolicy: UnknownObjectFeedbackPolicy,
-        val runtimeChoice: ValidatedJointRuntimeChoice, val primaryModel: TfliteAndroidFrameDetector)
+        val runtimeChoice: ValidatedJointRuntimeChoice?, val primaryModel: TfliteAndroidFrameDetector)
     private lateinit var status: TextView
     private val worker = Executors.newSingleThreadExecutor()
     private val cameraWorker = Executors.newSingleThreadExecutor { task -> Thread(task, "WalkSafeCameraSetup") }
@@ -342,6 +359,15 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private val previewRequests = CameraPreviewGeometry.Requests()
     @Volatile private var previewViewport: CameraPreviewGeometry.Viewport? = null
     private var lastFrame = 0L
+    private var directEntrySession: kr.co.hanium.dreamup.walksafe.network.GatewayFieldSession? = null
+    private var directEntryGatewayGeneration = 0L
+    private fun directCameraSessionCurrent(): Boolean {
+        val expected = directEntrySession ?: return false
+        val current = GatewaySessionProcessCoordinator.snapshot()
+        return current.generation == directEntryGatewayGeneration && current.session === expected &&
+            !current.storageBlocked && !current.deletionRecoveryOnly && expected.isUsableFor(expected.actorId) &&
+            expected.verificationState == kr.co.hanium.dreamup.walksafe.network.GatewaySessionVerificationState.VERIFIED
+    }
     @Volatile private var lastNoticeMs = 0L
     private val firstInferenceLog = CameraFirstInferenceTimingLog() // Accessed only by worker.
     private val unknownGeometryGeneration = AtomicLong()
@@ -351,6 +377,11 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BuildConfig.NO_DEVICE_CHECK) {
+            val current = GatewaySessionProcessCoordinator.snapshot()
+            directEntrySession = current.session
+            directEntryGatewayGeneration = current.generation
+        }
         val ticketId = intent.getStringExtra(VisionPairTransfers.EXTRA_TICKET)
         entryTransfer = ticketId?.let { VisionPairTransfers.forApp(applicationContext).pending(it) }
         entryTransfer?.let { ticket ->
@@ -392,7 +423,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 text = "카메라 다시 연결"
                 setOnClickListener {
                     startCamera()
-                    if (detector != null) {
+                    if (cameraXEpoch != null) {
+                        cameraXUnknown.resume()
+                        cameraXUnknown.retry()
+                    } else if (detector != null) {
                         auxiliaryRetryRequested = true
                         resumeUnknownAfterPrimaryLiveAttempt()
                     }
@@ -410,6 +444,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                     invalidateUnknownGeometry()
                 }
                 addView(surface, FrameLayout.LayoutParams(-1, -1))
+                cameraXPreview = androidx.camera.view.PreviewView(this@CameraTestActivity).apply {
+                    visibility = View.GONE
+                }
+                addView(cameraXPreview, FrameLayout.LayoutParams(-1, -1))
                 addView(boxes, FrameLayout.LayoutParams(-1, -1))
                 addView(unknownBoxes, FrameLayout.LayoutParams(-1, -1))
             }
@@ -420,6 +458,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
 
     /** Only the already-warmed pair may enter this screen; historical settings cannot OPEN models. */
     private fun prepareCameraDetector() {
+        if (BuildConfig.NO_DEVICE_CHECK) {
+            prepareDirectCameraDetector()
+            return
+        }
         val prepared = cameraPair
         if (prepared != null) {
             if (!cameraPairCurrent()) {
@@ -538,6 +580,8 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun cameraPairCurrent(): Boolean {
+        if (BuildConfig.NO_DEVICE_CHECK) return directCameraSessionCurrent() && foreground && !isDestroyed && !isFinishing &&
+            detector?.isRuntimeAdmissionCurrent() == true && preparedCameraGeneration == generation
         val pair = cameraPair ?: return false
         val consumer = cameraConsumer ?: return false
         return pair.proof.isCurrent() && consumer.permits() && detector === pair.load.detector &&
@@ -559,13 +603,59 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         }
     }
 
-    private fun createUnknownService(epoch: Long): FastSamRuntimeService<UnknownCapture> =
-        error("A camera auxiliary requires the verified transferred pair")
+    private fun createUnknownService(epoch: Long): FastSamRuntimeService<UnknownCapture> {
+        check(BuildConfig.NO_DEVICE_CHECK) { "A camera auxiliary requires the verified transferred pair" }
+        check(directCameraSessionCurrent()) { "Camera account session retired" }
+        auxiliaryPacing.begin(epoch)
+        return FastSamRuntimeService(applicationContext, epoch, FastSamRuntimeOptions(
+            FastSamRuntimeOptions.Backend.CPU, 2, false, SystemClock.elapsedRealtimeNanos() + 60_000_000_000L,
+            800L, false, false, false), unknownListener(epoch, null))
+    }
 
-    private fun unknownListener(epoch: Long, choice: ValidatedJointRuntimeChoice): FastSamRuntimeService.Listener<UnknownCapture> {
-        val selected = choice.candidate.auxiliary
+    private fun prepareDirectCameraDetector() {
+        if (!foreground || isDestroyed || isFinishing || !directCameraSessionCurrent()) return
+        detector?.takeIf { it.isRuntimeAdmissionCurrent() }?.let { preparedCameraGeneration = generation; return }
+        if (!pairPreparationPending.compareAndSet(false, true)) return
+        val epoch = generation
+        val request = primaryRuntimeAuthority.beginPreparation()
+        worker.execute {
+            val loaded = runCatching {
+                val config = TwoModelRuntimeConfig.load(applicationContext)
+                TfliteAndroidFrameDetector.createWithStatusLocal(applicationContext,
+                    config.copy(fallbackModelKey = null, customTactile = null, cocoGeneral = null),
+                    kr.co.hanium.dreamup.walksafe.inference.ModelRuntimeOptions(delegate = "cpu", numThreads = 2,
+                        fallbackToCpu = false, gpuPrecisionLossAllowed = false, gpuSerializationCacheEnabled = false),
+                    kr.co.hanium.dreamup.walksafe.inference.YuvPreprocessingStrategy.FUSED_YUV_TO_TENSOR)
+            }
+            runOnUiThread {
+                pairPreparationPending.set(false)
+                val model = loaded.getOrNull()?.detector
+                val accepted = model != null && loaded.getOrNull()?.detectorAvailable == true &&
+                    model.isRuntimeAdmissionCurrent() && primaryRuntimeAuthority.publish(request,
+                        { foreground && !isDestroyed && !isFinishing && generation == epoch && directCameraSessionCurrent() }) {
+                        detector = model
+                        preparedCameraGeneration = epoch
+                        primaryCandidate = RuntimeCandidate(kr.co.hanium.dreamup.walksafe.inference.RuntimeBackend.CPU, 2)
+                        auxiliaryCandidate = primaryCandidate
+                        primarySetting = "직접 초기화 CPU · 성능 측정 아님"
+                        auxiliarySetting = "직접 초기화 CPU · 성능 측정 아님"
+                    }
+                if (accepted) {
+                    status.text = "실제 인식 모델 초기화 완료 · 기기 점검 없음"
+                    if (session != null && cameraXEpoch == null) unknownRuntime.resume()
+                } else {
+                    if (model != null) worker.execute { closePrimaryNative(model) }
+                    if (foreground && generation == epoch) status.text = "인식 모델 초기화 실패 · 다시 연결해 주세요"
+                }
+            }
+        }
+    }
+
+    private fun unknownListener(epoch: Long, choice: ValidatedJointRuntimeChoice?): FastSamRuntimeService.Listener<UnknownCapture> {
+        val selected = choice?.candidate?.auxiliary ?: RuntimeCandidate(kr.co.hanium.dreamup.walksafe.inference.RuntimeBackend.CPU, 2)
         return object : FastSamRuntimeService.Listener<UnknownCapture> {
                 override fun onResult(result: FastSamResult<UnknownCapture>) {
+                    if (BuildConfig.NO_DEVICE_CHECK && !unknownRuntime.accepts(epoch)) return
                     if (jointChoice !== choice) return
                     if (result.runtime.fallbackUsed || result.runtime.actualBackend.name != selected.backend.name ||
                         result.runtime.numThreads != selected.numThreads) {
@@ -583,6 +673,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                     }
                 }
                 override fun onError(error: Throwable) {
+                    if (BuildConfig.NO_DEVICE_CHECK && (!foreground || unknownRuntime.service?.sessionEpoch != epoch)) return
                     auxiliaryPacing.cancelService(epoch)
                     Log.e("WalkSafeCameraTest", "FastSAM failed", error)
                     unknownMaterialPoints.invalidate(epoch)
@@ -603,7 +694,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             }
     }
 
-    private fun invalidateJointRuntime(expected: ValidatedJointRuntimeChoice, reason: String) {
+    private fun invalidateJointRuntime(expected: ValidatedJointRuntimeChoice?, reason: String) {
         if (!primaryRuntimeAuthority.invalidateIf({ jointChoice === expected }) {
             unknownGeometryGeneration.incrementAndGet()
             jointChoice = null
@@ -615,7 +706,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 enqueue = { action -> worker.execute { action() } },
                 physicalReleases = retiredPrimaryReleases,
                 retire = {
-                    try { AndroidJointRuntimeChoiceStore(applicationContext).invalidateIfMatches(expected) }
+                    try { if (expected != null) AndroidJointRuntimeChoiceStore(applicationContext).invalidateIfMatches(expected) }
                     catch (error: Throwable) {
                         // Preference failure is not native release evidence. Always continue close.
                         Log.e("WalkSafeCameraTest", "Runtime invalidation failed", error)
@@ -652,6 +743,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         }
         val state = unknownRuntime.status
         val choice = jointChoice ?: run {
+            if (BuildConfig.NO_DEVICE_CHECK) {
+                unknownStatus.setTextIfChanged("FastSAM · ${unknownRuntime.status} · 실제 초기화 상태 · 거리 근거는 별도")
+                return
+            }
             unknownStatus.setTextIfChanged("기기 점검 필요 · 추가 인식을 중지했습니다.")
             return
         }
@@ -679,6 +774,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     override fun onResume() {
         super.onResume()
         foreground = true
+        if (BuildConfig.NO_DEVICE_CHECK) unknownRuntime.service?.let { auxiliaryPacing.begin(it.sessionEpoch) }
         auxiliaryStartup.begin(generation)
         prepareCameraDetector()
         startCamera()
@@ -686,7 +782,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun resumeUnknownAfterPrimaryLiveAttempt() {
-        if (jointChoice == null) return
+        if (jointChoice == null && !BuildConfig.NO_DEVICE_CHECK) return
         if (!foreground || isDestroyed || isFinishing || session == null || detector == null ||
             preparedCameraGeneration != generation ||
             !auxiliaryStartup.mayStart(generation, busy.get())
@@ -699,6 +795,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun startCamera() {
+        if (BuildConfig.NO_DEVICE_CHECK && !directCameraSessionCurrent()) return
         if (!foreground || isDestroyed || isFinishing) return
         if (runtimeHandoff == null) {
             runtimeHandoff = CameraRuntimeHandoff.begin()
@@ -712,12 +809,21 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             status.text = "이전 카메라 해제가 확인되지 않아 다시 연결할 수 없습니다. 화면을 종료해 주세요."
             return
         }
+        if (cameraXFallback?.state?.cleanupPending == true || cameraXFallback?.state?.releaseBlocked == true) {
+            status.text = "이전 CameraX 카메라 실제 종료 확인 중 · 새 카메라를 겹쳐 열지 않습니다."
+            return
+        }
         if (!foreground || isDestroyed || isFinishing || startingCamera || closingCamera || session != null) return
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
             return
         }
+        if (BuildConfig.NO_DEVICE_CHECK && cameraXFallback?.state?.running == true) return
         try {
+            if (BuildConfig.NO_DEVICE_CHECK && ArCoreApk.getInstance().checkAvailability(applicationContext) != ArCoreApk.Availability.SUPPORTED_INSTALLED) {
+                startCameraXWithoutAr()
+                return
+            }
             if (ArCoreApk.getInstance().requestInstall(this, !installRequested) ==
                 ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
                 installRequested = true
@@ -745,8 +851,12 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                     val current = foreground && !isDestroyed && !isFinishing && generation == startGeneration
                     if (value == null || !current) {
                         releasePreparedCamera(owned, ownedSource, sessionEpoch, retry = value != null && !current)
-                        if (value == null && current)
-                            status.text = "카메라 시작 실패: ${prepared.exceptionOrNull()?.javaClass?.simpleName}"
+                        if (value == null && current) {
+                            status.text = "AR 사용 불가 · 카메라 대체 경로 준비 중"
+                            if (BuildConfig.NO_DEVICE_CHECK) cameraNativeRelease.whenComplete { _, error ->
+                                feedbackHandler.post { if (error == null && foreground && generation == startGeneration && directCameraSessionCurrent()) startCameraXWithoutAr() }
+                            }
+                        }
                         return@runOnUiThread
                     }
                     try {
@@ -799,8 +909,151 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             }
         } catch (error: Exception) {
             startingCamera = false
-            status.text = "카메라 시작 실패: ${error.javaClass.simpleName}\n카메라를 사용하는 다른 앱과 AR 서비스 설치 상태를 확인하세요."
+            if (BuildConfig.NO_DEVICE_CHECK && session == null) startCameraXWithoutAr()
+            else status.text = "카메라 시작 실패: ${error.javaClass.simpleName}\n카메라를 사용하는 다른 앱과 AR 서비스 설치 상태를 확인하세요."
         }
+    }
+
+    /** Same camera and real models, but no AR session, measured distance or risk receipt. */
+    private fun startCameraXWithoutAr() {
+        if (!BuildConfig.NO_DEVICE_CHECK || !foreground || !directCameraSessionCurrent() || isDestroyed || isFinishing ||
+            session != null || cameraXFallback?.state?.cleanupPending == true || cameraXFallback?.state?.releaseBlocked == true) return
+        // The earlier AR auxiliary must physically release before this non-metric owner starts.
+        val oldAuxiliary = unknownRuntime.service
+        if (oldAuxiliary != null && !oldAuxiliary.stats().nativeReleaseConfirmed) {
+            val receipt = oldAuxiliary.releasedFuture()
+            if (cameraXSwitchRelease !== receipt) {
+                cameraXSwitchRelease = receipt
+                unknownRuntime.pauseAndRelease()
+                receipt.whenComplete { _, error -> feedbackHandler.post {
+                    if (cameraXSwitchRelease === receipt) {
+                        cameraXSwitchRelease = null
+                        if (error == null && foreground && directCameraSessionCurrent()) startCameraXWithoutAr()
+                        else if (foreground) status.text = "이전 SAM 모델 실제 종료 미확인 · 대체 모델을 중복 생성하지 않습니다."
+                    }
+                } }
+            }
+            return
+        }
+        val epoch = cameraXEpoch ?: kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch(
+            "camera-test-${nextCameraSessionEpoch.incrementAndGet()}", generation.toLong()).also { cameraXEpoch = it }
+        val controller = cameraXFallback ?: kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackController.android(
+            context = { this }, surfaceProvider = { cameraXPreview.surfaceProvider }, detectorExecutor = worker,
+            mainExecutor = mainExecutor, releaseHandler = feedbackHandler,
+            awaitClosed = { camera, completed ->
+                val started = SystemClock.elapsedRealtime()
+                lateinit var poll: Runnable
+                poll = Runnable {
+                    val closed = camera == null || camera.cameraInfo.cameraState.value?.type == androidx.camera.core.CameraState.Type.CLOSED
+                    if (closed) completed(true)
+                    else if (SystemClock.elapsedRealtime() - started >= 5_000L) completed(false)
+                    else feedbackHandler.postDelayed(poll, 50L)
+                }
+                feedbackHandler.post(poll)
+            }, ownerIsCurrent = { expected -> cameraXEpoch == expected && foreground && !isDestroyed && !isFinishing && directCameraSessionCurrent() },
+            sourceMayBind = { foreground && directCameraSessionCurrent() && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED },
+            onEvent = { event ->
+                if (event is kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackEvent.Bound) {
+                    cameraXSamFence?.retire(); cameraXSamFence = FastSamRuntimeService.AdmissionFence()
+                    cameraXPreview.visibility = View.VISIBLE; surface.visibility = View.GONE
+                    status.text = "CameraX 실제 영상 · AR 미지원 · 거리 미확인 · 객체 모델 초기화 중"
+                    feedbackStatus.text = "거리 근거 없음 · 측정 거리 위험 안내 미지원"
+                    prepareDirectCameraDetector()
+                    cameraXUnknown.resume()
+                } else if (event is kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackEvent.Stopped) {
+                    cameraXSamFence?.retire(); cameraXSamFence = null
+                    cameraXPreview.visibility = View.GONE
+                } else if (event is kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackEvent.BindFailed) {
+                    status.text = "CameraX 연결 실패 · 실제 카메라를 사용할 수 없습니다."
+                }
+            }, onFrame = { capture, lease ->
+                try { analyzeCameraXTestFrame(capture, lease) }
+                catch (_: RuntimeException) { feedbackHandler.post { if (foreground && cameraXEpoch == lease.epoch)
+                    status.text = "CameraX 입력 처리 실패 · 완료된 인식으로 표시하지 않습니다." } }
+            },
+            callbackOwnerLive = { foreground && !isDestroyed && !isFinishing && directCameraSessionCurrent() },
+        ).also { cameraXFallback = it }
+        if (controller.state.running) return
+        val physical = CompletableFuture<Unit>()
+        cameraXRelease = physical
+        cameraNativeReleases[nextCameraSessionEpoch.incrementAndGet()] = physical
+        controller.moveTo(androidx.lifecycle.Lifecycle.State.RESUMED)
+        controller.request(kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackStartReason.ARCORE_SESSION_INCOMPATIBLE,
+            ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE)
+        controller.start(epoch) { Surface.ROTATION_0 }
+    }
+
+    private fun createCameraXUnknownService(epoch: Long): FastSamRuntimeService<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment> {
+        check(BuildConfig.NO_DEVICE_CHECK && directCameraSessionCurrent())
+        return FastSamRuntimeService(applicationContext, epoch, FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU,
+            2, false, SystemClock.elapsedRealtimeNanos() + 60_000_000_000L, 800L, false, false, false),
+            object : FastSamRuntimeService.Listener<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment> {
+                override fun onCompletedCapture(result: FastSamResult<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment>) {
+                    (result.attachment as? kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment)?.deliver(result)
+                }
+                override fun onResult(result: FastSamResult<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment>) {
+                    (result.attachment as? kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment)?.deliver(result)
+                }
+                override fun onError(error: Throwable) { cameraXUnknown.failed(epoch) }
+            })
+    }
+
+    private fun analyzeCameraXTestFrame(capture: kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackFrameCapture,
+        lease: kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackLease) {
+        val ownerGeneration = generation
+        fun current() = foreground && !isDestroyed && !isFinishing && generation == ownerGeneration && directCameraSessionCurrent() &&
+            cameraXFallback?.isCurrent(lease, requireRunning = true) == true
+        if (!current()) return
+        val model = detector
+        val sam = cameraXUnknown.service
+        val fence = cameraXSamFence
+        val primaryReady = model != null && preparedCameraGeneration == ownerGeneration && model.isRuntimeAdmissionCurrent()
+        val samReady = sam?.isReady == true && fence != null && sam.stats().let { !it.pending && !it.inflight && !it.copying && !it.stopping }
+        when (cameraXModelScheduler.select(primaryReady, samReady)) {
+            kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXModelScheduler.Model.SAM -> {
+                kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment.submit(capture, requireNotNull(sam),
+                    { current() && cameraXSamFence === fence && cameraXUnknown.service === sam }, SystemClock::elapsedRealtimeNanos,
+                    { action -> feedbackHandler.post { action() } }, requireNotNull(fence)) { result ->
+                    val ageMs = (SystemClock.elapsedRealtimeNanos() - result.token.capturedElapsedNs) / 1_000_000L
+                    unknownStatus.text = "SAM 완료 캡처 ${result.masks.size}개 · 표시 시 ${ageMs}ms 경과 영상 · 미추적 · 거리 미확인 · 현재 위험 아님"
+                    val token = result.token
+                    cameraXSamPresentedToken = token
+                    feedbackHandler.postDelayed({ if (current() && cameraXSamPresentedToken === token)
+                        unknownStatus.text = "SAM 새 결과 대기 · 거리 미지원" }, (5_001L - ageMs).coerceAtLeast(1L))
+                }
+            }
+            kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXModelScheduler.Model.PRIMARY -> {
+                val at = SystemClock.elapsedRealtime()
+                val input = capture.copyOwnedInputAndClose() ?: return
+                if (!current() || detector !== model) return
+                val result = requireNotNull(model).detectOriented(input.cameraFrame, input.imageTimestampNs / 1_000_000L, input.imageQuarterTurns)
+                if (!result.inferenceCompleted || !current() || detector !== model) return
+                val names = result.detections.take(12).joinToString(", ") { it.className }
+                feedbackHandler.post {
+                    if (current() && detector === model && SystemClock.elapsedRealtime() - at in 0L..800L) {
+                        cameraXPrimaryPresentedAt = at
+                        status.text = "YOLO 실제 인식 ${result.detections.size}개 · 미추적 · 거리 미확인\n$names"
+                        feedbackHandler.postDelayed({ if (current() && cameraXPrimaryPresentedAt == at)
+                            status.text = "YOLO 새 결과 대기 · CameraX 실제 영상 · 거리 미지원" }, 801L)
+                    }
+                }
+            }
+            null -> Unit
+        }
+    }
+
+    private fun stopCameraXTest() {
+        cameraXSamFence?.retire(); cameraXSamFence = null
+        cameraXSamPresentedToken = null; cameraXPrimaryPresentedAt = -1L
+        cameraXUnknown.pauseAndRelease()
+        val stoppedEpoch = cameraXEpoch
+        cameraXEpoch = null
+        val physical = cameraXRelease
+        cameraXRelease = null
+        cameraXFallback?.stop(stoppedEpoch, false,
+            onReleased = { physical?.complete(Unit)
+                if (physical != null && foreground && !isDestroyed && !isFinishing && directCameraSessionCurrent()) startCamera() },
+            onReleaseFailed = { physical?.completeExceptionally(IllegalStateException("CameraX release unproven")) })
     }
 
     private fun awaitPreviousRuntimeHandoff() {
@@ -961,6 +1214,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onPause() {
         foreground = false
+        stopCameraXTest()
         ++handoffWaitSerial
         waitingHandoff = null
         generation++
@@ -997,6 +1251,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onDestroy() {
         stopFeedback()
+        cameraXUnknown.destroy()
         foreground = false
         ++handoffWaitSerial
         waitingHandoff = null
@@ -1025,7 +1280,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         val auxiliaryStop = CompletableFuture<Unit>()
         try { unknownRuntime.destroy(); auxiliaryStop.complete(Unit) }
         catch (error: Throwable) { auxiliaryStop.completeExceptionally(error) }
-        val auxiliaryReleases = unknownRuntime.retainedReleaseReceipts().toList() + auxiliaryStop
+        val auxiliaryReleases = unknownRuntime.retainedReleaseReceipts().toList() + cameraXUnknown.retainedReleaseReceipts().toList() + auxiliaryStop
         primaryRuntimeAuthority.invalidateIf({ true }) { jointChoice = null }
         val closingEpoch = generation
         val closeQueuedNs = System.nanoTime()
@@ -1131,7 +1386,8 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             lastFrame = frame.timestamp
             val model = detector?.takeIf { preparedCameraGeneration == epoch }
                 ?: run { recordCameraLoad(frame.timestamp); return }
-            val choice = jointChoice ?: return
+            val choice = jointChoice
+            if (choice == null && !BuildConfig.NO_DEVICE_CHECK) return
             if (!cameraPairCurrent()) return
             if (!busy.compareAndSet(false, true)) { recordCameraLoad(frame.timestamp); return }
             val capturedMs = SystemClock.elapsedRealtime()
@@ -1192,8 +1448,8 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         if (jointChoice !== choice || detector !== model) return@execute
                         val runtime = result.timing.modelRuntime
                         if (runtime == null || runtime.fallbackUsed ||
-                            runtime.activeDelegate != choice.candidate.primary.backend.delegate ||
-                            runtime.numThreads != choice.candidate.primary.numThreads) {
+                            runtime.activeDelegate != (choice?.candidate?.primary?.backend?.delegate ?: "cpu") ||
+                            runtime.numThreads != (choice?.candidate?.primary?.numThreads ?: 2)) {
                             invalidateJointRuntime(choice, "primary_runtime_mismatch")
                             return@execute
                         }
@@ -1394,7 +1650,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun showError(epoch: Int, message: String) = runOnUiThread {
-        if (foreground && epoch == generation && jointChoice != null && detector != null) {
+        if (foreground && epoch == generation && (BuildConfig.NO_DEVICE_CHECK || jointChoice != null) && detector != null) {
             status.text = message
             objectPresentation.clear()
             primaryUiPresentation.clear()
@@ -1433,7 +1689,8 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun feedbackLive(epoch: Int): Boolean =
-        foreground && epoch == generation && !isDestroyed && !isFinishing
+        foreground && epoch == generation && !isDestroyed && !isFinishing &&
+            (!BuildConfig.NO_DEVICE_CHECK || directCameraSessionCurrent())
 
     private val feedbackTick = object : Runnable {
         override fun run() {
@@ -1576,7 +1833,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private fun unknownTrackingLive(scope: CameraUnknownMaterialPointScope): Boolean =
         scope.accepts && foreground && scope.cameraEpoch == generation &&
             scope.geometryGeneration == unknownGeometryGeneration.get() && unknownRuntime.accepts(scope.serviceEpoch) &&
-            jointChoice != null && detector != null
+            (if (BuildConfig.NO_DEVICE_CHECK) directCameraSessionCurrent() else jointChoice != null) && detector != null
 
     private fun unknownCaptureLive(capture: UnknownCapture): Boolean =
         unknownTrackingLive(capture.trackingScope) && jointChoice === capture.runtimeChoice && detector === capture.primaryModel

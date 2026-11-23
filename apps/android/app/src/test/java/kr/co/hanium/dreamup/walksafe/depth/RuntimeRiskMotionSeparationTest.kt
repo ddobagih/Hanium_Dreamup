@@ -3,6 +3,7 @@ package kr.co.hanium.dreamup.walksafe.depth
 import kr.co.hanium.dreamup.walksafe.AndroidRiskSelectionPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.WalkSafeFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.toFeedbackCandidate
+import kr.co.hanium.dreamup.walksafe.feedback.proximityFeedbackOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,6 +12,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RuntimeRiskMotionSeparationTest {
+    @Test
+    fun measuredProximityCanWarnImmediatelyAndSharesAStartBasedCooldownAcrossObjects() {
+        val policy = WalkSafeFeedbackPolicy(proximityOnly = true)
+        fun measurement(at: Long, mm: Int) =
+            observe(ObjectDepthRuntimePipeline(), at, raw = false, mm = mm, pose = false)
+        val near = measurement(1_000L, 2_500)
+        assertEquals(1, near.trackAgeFrames)
+        assertNull(measurement(1_000L, 2_501).proximityFeedbackOutput(1_000L))
+        assertNull(near.proximityFeedbackOutput(1_801L))
+        val first = requireNotNull(near.proximityFeedbackOutput(1_100L)?.toFeedbackCandidate())
+        val action = requireNotNull(policy.evaluate(first, true, 1_100L))
+        assertTrue(policy.claimFeedbackDelivery(action, 1_100L, 1_150L))
+        assertTrue(policy.obstacleSpeechAllowed(1_150L))
+        policy.noteObstacleSpeechStarted(1_200L)
+        assertTrue(policy.confirmFeedbackDelivery(action, 1_100L, 3_900L))
+        val newObject = measurement(4_199L, 2_000).copy(trackId = "another-obstacle")
+        val current = requireNotNull(newObject.proximityFeedbackOutput(4_199L)?.toFeedbackCandidate())
+        assertNotNull(policy.measuredWarningDisplayDeadline(current, 4_199L))
+        assertNull(policy.measuredWarningDisplayDeadline(current.copy(confidence = 0f), 4_199L))
+        assertNull(policy.evaluate(current, true, 4_199L))
+        assertEquals(MessageLevel.WARNING, policy.evaluate(current, true, 4_200L)?.level)
+        assertNull(policy.measuredWarningDisplayDeadline(current, current.validUntilMs + 1L))
+    }
+
     @Test
     fun stableStopIsDeliveredImmediatelyAndRemainsActiveOnTheNextCameraFrame() {
         val pipeline = ObjectDepthRuntimePipeline()

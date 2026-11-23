@@ -288,6 +288,26 @@ class RouteNavigatorDestinationApproachTest {
     }
 
     @Test
+    fun aSlightOvershootKeepsTheMappedRightTurnWithoutACompassOrAPassageClaim() {
+        val navigator = navigator(guide = WalkingRouteGuidePoint(0, point(195.0), null, 195, 5, turnType = 13))
+        walk(navigator)
+        val near = sample(navigator, 196.0, 71_000L)
+        val text = requireNotNull(near.instruction)
+        assertTrue(text, text.contains("경로 기준 3시 방향 회전이 있습니다."))
+        assertTrue(text, text.contains("안내 지점 통과 여부를 확인 중입니다."))
+        assertFalse(text, text.contains("꺾으세요"))
+        assertEquals(0, near.guideIndex)
+        assertFalse(requireNotNull(near.speechCueToken).requiresFacingEvidence)
+        assertTrue(navigator.reserveInstruction(near))
+        assertTrue(navigator.isInstructionCurrent(near, 71_001L, null))
+
+        val farther = sample(navigator, 199.5, 72_000L)
+        assertFalse(farther.arrivalCandidate)
+        assertEquals("안내 지점 통과 여부를 확인 중입니다.",
+            navigator.currentInstruction(fix(199.5, 72_000L)))
+    }
+
+    @Test
     fun anExplicitTerminalGuideStillAllowsPossibleProximityBeforeItIsPassed() {
         val navigator = navigator(guide = WalkingRouteGuidePoint(0, point(195.0), null, 195, 5, turnType = 201))
         walk(navigator)

@@ -2,14 +2,19 @@ package kr.co.hanium.dreamup.walksafe.depth.unknown
 
 import java.util.BitSet
 import kr.co.hanium.dreamup.walksafe.depth.*
+import kr.co.hanium.dreamup.walksafe.feedback.MeasuredProximityRejection
+import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
+import kr.co.hanium.dreamup.walksafe.feedback.proximityFeedbackOutput
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualFrameKey
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPoint
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPointId
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
+import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 class CapturedUnknownSpatialSupportTest {
@@ -202,6 +207,93 @@ class CapturedUnknownSpatialSupportTest {
         assertTrue(observation.walkingSelection!!.warningCandidate)
     }
 
+    @Test fun independentWarningRecognizesNarrowGroundWithoutUsingErodedSupportOrFullDepth() {
+        val at = 0L
+        for (case in listOf("floor", "stale_plane", "full", "edge_protrusion")) {
+            val fixture = UnknownProducerFixture(128, 128, frozenProximityOnly = true)
+            val pose = floorPose(fixture, at)
+            val values = floorDepths().also { depths ->
+                // Outside the sampler's eroded interior, yet inside the actual foreground.
+                if (case == "edge_protrusion") depths[84 * 128 + 64] -= 28
+            }
+            val result = fixture.process(at, pose = if (case == "stale_plane") pose.copy(
+                horizontalPlaneCandidates = pose.horizontalPlaneCandidates.map {
+                    it.copy(captureTimestampMs = it.captureTimestampMs - 1)
+                }) else pose, mask = fixture.rectangle(52, 84, 76, 92),
+                values = values, fullOnly = case == "full").result
+            val observation = result.observations.single()
+            assertEquals(case, MaskDepthEstimator.Status.KNOWN, observation.depth.status)
+            assertTrue(case, observation.depth.support.robustInlierMaskFraction() < .90)
+            assertNotEquals(case, UnknownSpatialDisposition.FLAT_FLOOR, observation.spatialEvidence?.disposition)
+            val output = admittedIndependentWarning(result)
+            val now = result.token.capturedElapsedNs / 1_000_000L + 50L
+            assertEquals(case, case == "floor", output.confirmedFloorOnly)
+            assertEquals(case, if (case == "floor") MeasuredProximityRejection.CONFIRMED_FLOOR_ONLY else null,
+                output.measuredProximityRejection(now))
+            if (case == "floor") assertNull(output.proximityFeedbackOutput(now))
+            else assertNotNull(case, output.proximityFeedbackOutput(now))
+        }
+    }
+
+    @Test fun nearerMeasuredGroundCannotHideTheSeparateRaisedRegionOfTheSameMask() {
+        val fixture = UnknownProducerFixture(128, 128, frozenProximityOnly = true)
+        val values = floorDepths().also { depths ->
+            for (y in 42 until 50) for (x in 52 until 76) depths[y * 128 + x] = 1_900
+        }
+        val mask = fixture.rectangle(52, 42, 76, 92, foreground = { _, y -> y < 50 || y >= 84 })
+        val result = listOf(0L, 350L, 700L).map { at ->
+            fixture.process(at, pose = floorPose(fixture, at), mask = mask, values = values)
+        }.last().result
+        val observation = result.observations.single()
+        assertEquals(2, observation.depth.components.size)
+        assertTrue(observation.depth.componentDepthConflict)
+        assertTrue(observation.depth.components.minOf { requireNotNull(it.axialDepthM) } < 1.65)
+        assertTrue(requireNotNull(observation.spatialEvidence?.nearestReliableRangeM) <
+            requireNotNull(observation.proximitySpatialEvidence?.nearestReliableRangeM))
+        val output = admittedIndependentWarning(result)
+        assertEquals(1.9f, output.riskDistanceM!!, .001f)
+        assertFalse(output.confirmedFloorOnly)
+        assertNotNull(output.proximityFeedbackOutput(result.token.capturedElapsedNs / 1_000_000L + 50L))
+    }
+
+    @Test fun raisedNearerLayerInsideConnectedGroundMaskKeepsItsIndependentWarning() {
+        val fixture = UnknownProducerFixture(128, 128, frozenProximityOnly = true)
+        val at = 0L
+        val values = floorDepths().also { depths ->
+            for (y in 77 until 86) for (x in 58 until 70) depths[y * 128 + x] = 1_180
+        }
+        val result = fixture.process(at, pose = floorPose(fixture, at), mask = fixture.rectangle(41, 72, 87, 92),
+            values = values).result
+        assertEquals(108, result.observations.single().depth.nearerLayers.single().inlierPixels)
+        val output = admittedIndependentWarning(result)
+        assertEquals(1.18f, output.riskDistanceM!!, .001f)
+        assertFalse(output.confirmedFloorOnly)
+        assertNotNull(output.proximityFeedbackOutput(result.token.capturedElapsedNs / 1_000_000L + 50L))
+    }
+
+    private fun floorPose(fixture: UnknownProducerFixture, at: Long): CameraPoseEvidence {
+        val axis = sqrt(.5f)
+        return fixture.pose(at).copy(forwardY = -axis, forwardZ = -axis,
+            imageProjection = CameraImageProjection(128, 128, 64f, 64f, 64f, 64f,
+                1f, 0f, 0f, 0f, axis, -axis),
+            horizontalPlaneCandidates = listOf(CapturedHorizontalPlane(7L, fixture.sourceMs(at),
+                listOf(Vec3(-4f, 0f, -4f), Vec3(4f, 0f, -4f), Vec3(4f, 0f, 4f), Vec3(-4f, 0f, 4f)))))
+    }
+
+    private fun floorDepths(): IntArray = IntArray(128 * 128) { cell ->
+        // Intersection of the calibrated pixel-center ray with horizontal ground at y=0.
+        (1_500f / (sqrt(.5f) * (1f + (cell / 128 + .5f - 64f) / 64f))).roundToInt().coerceAtMost(15_000)
+    }
+
+    private fun admittedIndependentWarning(result: UnknownDepthFrameResult): TrackedObjectDepth {
+        val epoch = WalkRuntimeEpoch("ground-warning", 1)
+        val token = result.token
+        val now = token.capturedElapsedNs / 1_000_000L + 50L
+        return requireNotNull(UnknownObjectFeedbackPolicy(frozenProximityOnly = true).admit(
+            result.independentWarningObjectsByMaskIndex.values.toList(), token.frameId, token.frameId / 1_000_000L,
+            token.capturedElapsedNs, now, epoch, epoch, now)).outputs.single()
+    }
+
     @Test fun smallContiguousNearSurfaceCreatesScopedWarningAfterThreeIndependentFrames() {
         for (fullOnly in listOf(false, true)) {
             val fixture = UnknownProducerFixture(200, 200)
@@ -317,9 +409,10 @@ internal class UnknownProducerFixture(
     val depthWidth: Int = width,
     val depthHeight: Int = height,
     val knownPhysicalPoint: Boolean = false,
+    frozenProximityOnly: Boolean = false,
 ) {
     private var clock = 100_050L
-    private val pipeline = UnknownObjectDepthPipeline(elapsedRealtimeMs = { clock })
+    private val pipeline = UnknownObjectDepthPipeline(elapsedRealtimeMs = { clock }, frozenProximityOnly = frozenProximityOnly)
     private val pointId = VisualMaterialPointId()
     /** Only fixtures explicitly declaring this fixed uniform-depth scene use this point. */
     fun point(atMs: Long, cpuClockOffsetMs: Long = 0L): UnknownMaterialPointObservation {
@@ -348,8 +441,13 @@ internal class UnknownProducerFixture(
             rawConfidenceTimestampNs = token.cpuImageTimestampNs.takeIf { millimeters != null })
     }
     fun rectangle(left: Int = width / 4, top: Int = height / 4,
-                  right: Int = width * 3 / 4, bottom: Int = height * 3 / 4): InstanceMask {
-        val bits = BitSet((right - left) * (bottom - top)).also { it.set(0, (right - left) * (bottom - top)) }
+                  right: Int = width * 3 / 4, bottom: Int = height * 3 / 4,
+                  foreground: ((Int, Int) -> Boolean)? = null): InstanceMask {
+        val bits = BitSet((right - left) * (bottom - top))
+        if (foreground == null) bits.set(0, (right - left) * (bottom - top))
+        else for (y in top until bottom) for (x in left until right) {
+            if (foreground(x, y)) bits.set((y - top) * (right - left) + x - left)
+        }
         return InstanceMask::class.java.declaredConstructors.single().also { it.isAccessible = true }
             .newInstance(width, height, left, top, right, bottom, bits.cardinality(), 17,
                 left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), .99f, bits) as InstanceMask

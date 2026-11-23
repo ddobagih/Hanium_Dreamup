@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.frame
 
+import kr.co.hanium.dreamup.walksafe.feedback.NamedWarningProbe
 import kr.co.hanium.dreamup.walksafe.AndroidRiskSelectionPolicy
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.feedback.delivery.FeedbackRejectionProducerScope
@@ -45,9 +46,10 @@ internal class FramePublicationController<L : Any, S, R>(
             recording.appendMetadata(entry)
             recording.enqueueMetadataIfOriginalUploadAllowed(entry)
         }
-        val device = risk.deviceGate(input.feedbackGateOutput,
-            if (input.independentBatches.isNotEmpty()) null else entry.staleReason,
-            scope.arGeneration, input.qualitativeGateOutput)
+        // Report/display staleness cannot invalidate separately leased original-capture warnings.
+        val riskStale = entry.staleReason != null && !input.hasExactProximityWarning
+        val riskStaleReason = entry.staleReason.takeIf { riskStale && input.independentBatches.isEmpty() }
+        val device = risk.deviceGate(input.feedbackGateOutput, riskStaleReason, scope.arGeneration, input.qualitativeGateOutput)
         val reportGate = risk.deviceGate(input.automaticReportOutput, entry.staleReason, scope.arGeneration)
         val explicitGate = risk.deviceGate(input.reportOutput, entry.staleReason, scope.arGeneration)
         val location = recording.freshLocation()
@@ -57,20 +59,29 @@ internal class FramePublicationController<L : Any, S, R>(
             recording.frameProduced()
             recording.appendTelemetry(entry, device.alertsAllowed, reportGate.reportCandidatesAllowed, location, locationAge)
         }
+        val proof = input.frame.namedReceipt?.takeIf { it.exact.get() === input.receipt }
+        val probe = proof?.capture?.origin?.probe
         if (!reports.publish(FrameReportPublication(scope.frameGeneration, scope.arGeneration,
                 input.automaticReportOutput, reportGate, input.reportOutput, explicitGate,
                 AndroidRiskSelectionPolicy.hasReportableDamageWithoutReportDepth(input.frozenOutputs),
                 AndroidRiskSelectionPolicy.hasConflictingReportDamage(input.frozenOutputs),
                 input.detectionSnapshot, input.wallClockMs, scope.walkEpoch,
-                input.frozenPrepared?.let { input.detectionSnapshot to it.frame }))) return
-        if (!metricOutputAllowed(scope.arGeneration)) return
+                input.frozenPrepared?.let { input.detectionSnapshot to it.frame }))) {
+            probe?.stage(proof, NamedWarningProbe.REPORT_REFUSED)
+            return
+        }
+        if (!metricOutputAllowed(scope.arGeneration)) {
+            probe?.stage(proof, NamedWarningProbe.METRIC_WITHDRAWN)
+            return
+        }
+        probe?.stage(proof, NamedWarningProbe.PUBLICATION_PASSED)
         val producer = FeedbackRejectionProducerScope(scope.walkEpoch, scope.frameGeneration, scope.arGeneration)
         tactile.consumeCurrent(input.receipt) {
-            risk.rememberFrame(input.frame, entry.staleReason != null, false, input.sourceIsCurrent,
+            risk.rememberFrame(input.frame, riskStale, false, input.sourceIsCurrent,
                 { _ -> risk.currentAlertsAllowed() }, input.receipt, warningContext(input),
                 delivery = { dispatch, current -> risk.emitFeedback(dispatch, producer, current, input.sourceIsCurrent) })
         }
-        tactile.dispatchFeedback(input.receipt, input.frame, entry.staleReason != null, device.alertsAllowed,
+        tactile.dispatchFeedback(input.receipt, input.frame, riskStale, device.alertsAllowed,
             clock.elapsedRealtimeMs(), TactileFrameFeedbackActuator { dispatch ->
                 risk.emitFeedback(dispatch, producer, input.sourceIsCurrent, input.sourceIsCurrent)
             }, risk.freshIndependentOutputs(clock.elapsedRealtimeMs()), warningContext(input))

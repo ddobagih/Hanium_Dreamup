@@ -32,6 +32,7 @@ internal class NativePrewalkController(
     private var permissionRecoveryPreparation = false
     private val failureSpeech = GuidanceStartSpeechDelivery()
     private val adjustmentSpeech = GuidanceStartSpeechDelivery()
+    private val perceptionRequired get() = !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK
 
     fun continueFeaturePreparation() {
         if (permissionRecoveryPreparation) {
@@ -83,6 +84,11 @@ internal class NativePrewalkController(
         }
         if (!permissionRecovery) actions.requestDevelopmentGuidanceStart()
         if (!checks.firstRunComplete()) {
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) {
+                actions.showStatus("로그인·안전교육 확인 필요", "현재 계정의 로그인, 권한과 안전교육을 확인하세요. 기기 점검은 필요하지 않습니다.")
+                actions.renderMain()
+                return false
+            }
             actions.showStatus("기기 재점검 필요", "현재 기기의 권한과 실제 호출어·진동 점검을 다시 완료하세요.")
             if (checks.postLoginState() in setOf(PostLoginDeviceCheckState.NOT_RUN, PostLoginDeviceCheckState.FAIL)) actions.startPostLoginCheck()
             actions.renderMain()
@@ -103,7 +109,7 @@ internal class NativePrewalkController(
             return false
         }
         if (developmentBypass) { actions.beginDevelopmentGuidance(walk); return scope.runtimeActive() }
-        if (!checks.environmentProfilesPresent() || !checks.officialProfilePresent() || checks.cameraEnabled() && !checks.mountingProfilePresent()) {
+        if (perceptionRequired && (!checks.environmentProfilesPresent() || !checks.officialProfilePresent() || checks.cameraEnabled() && !checks.mountingProfilePresent())) {
             actions.cancelPendingFeatureEntry()
             actions.showStatus("실제 상태 점검 기준 없음", "현재 적용 가능한 환경·고정 측정 기준이 없어 보행을 시작하지 않습니다.")
             return false
@@ -122,6 +128,7 @@ internal class NativePrewalkController(
         actions.showStatus(if (permissionRecovery) "필수 기능 재확인 중" else "안내 준비 중",
             "현재 위치와 카메라 방향·영상 품질을 점검합니다.")
         actions.beginCalibration(requireNotNull(workflow.nativePhoneMountingCheckRequest))
+        // Optional camera preparation may proceed, but its result is not route admission.
         actions.confirmEnvironment()
         recordGate("MEASUREMENT_REQUESTED", epoch)
         actions.renderMain()
@@ -157,13 +164,13 @@ internal class NativePrewalkController(
             recordGate("WAIT_DIRECTION_CALIBRATION", epoch)
             return
         }
-        if (checks.preflightFailedOrTimedOut() || checks.startupRetryRequired()) {
+        if (perceptionRequired && checks.preflightFailedOrTimedOut() || checks.startupRetryRequired()) {
             recordGate("MEASUREMENT_FAILED_OR_TIMED_OUT", epoch)
             announceFailure(request)
             actions.retryPreparation(request)
             return
         }
-        if (checks.environmentReadiness(epoch) != WalkSessionReadinessStatus.READY || checks.mountingReadiness(epoch) != WalkSessionReadinessStatus.READY) {
+        if (perceptionRequired && (checks.environmentReadiness(epoch) != WalkSessionReadinessStatus.READY || checks.mountingReadiness(epoch) != WalkSessionReadinessStatus.READY)) {
             recordGate("WAIT_ENVIRONMENT_OR_MOUNTING", epoch)
             announceAdjustment(request)
             return
@@ -221,10 +228,10 @@ internal class NativePrewalkController(
                     scope.foreground() && scope.reporterId() == request.actorId &&
                     scope.gatewayGeneration() == request.gatewayGeneration && scope.walk().epoch == epoch &&
                     (currentToken == token || refreshedSameBasis) && checks.startupDecision() == decision &&
-                    checks.firstRunComplete() && !checks.preflightFailedOrTimedOut() && !checks.startupRetryRequired() &&
+                    checks.firstRunComplete() && (!perceptionRequired || !checks.preflightFailedOrTimedOut()) && !checks.startupRetryRequired() &&
                     checks.readinessBlockReason(decision) == null &&
-                    checks.environmentReadiness(epoch) == WalkSessionReadinessStatus.READY &&
-                    checks.mountingReadiness(epoch) == WalkSessionReadinessStatus.READY
+                    (!perceptionRequired || (checks.environmentReadiness(epoch) == WalkSessionReadinessStatus.READY &&
+                    checks.mountingReadiness(epoch) == WalkSessionReadinessStatus.READY))
             }
             actions.requestStartConfirmation(current) {
                 if (current()) {

@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.navigation.capture
 
+import kr.co.hanium.dreamup.walksafe.feedback.NamedWarningProbe
 import kr.co.hanium.dreamup.walksafe.AndroidRiskSelectionPolicy
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.inference.TactileSemanticMaskSelector
@@ -111,6 +112,10 @@ internal class TactileFrameCaptureController<S : TactileCaptureSourceFacts, R : 
                     steering = null, reason = "conflicting_tactile_state", instruction = null,
                 ) else guidance.decision,
             ))
+            if (!maskUpgrade) frame.namedCapture?.let { proof ->
+                safeFrame.namedReceipt = proof.origin.probe.admit(proof, source.frameId,
+                    source.capturedAtElapsedRealtimeMs, source.owner.epoch, receipt)
+            }
             safeFrame to receipt
         }
         consume(admitted.first, admitted.second)
@@ -215,9 +220,15 @@ internal class TactileFrameCaptureController<S : TactileCaptureSourceFacts, R : 
         warningContext: kr.co.hanium.dreamup.walksafe.navigation.WarningRegionContext? = null,
     ): TactileFrameFeedbackDispatch? {
         val dispatch = synchronized(frameStateLock) {
-            if (!tactileResultIsCurrent(receipt)) return null
-            dispatchTactileFrameFeedback(frame, stale, deviceGateAllowsAlerts, nowMs,
-                TactileFrameFeedbackActuator { }, independentFreshOutputs, warningContext)
+            val proof = frame.namedReceipt?.takeIf { it.exact.get() === receipt }
+            val probe = proof?.capture?.origin?.probe
+            if (!tactileResultIsCurrent(receipt)) {
+                probe?.stage(proof, NamedWarningProbe.RECEIPT_REJECTED)
+                return null
+            }
+            probe?.stage(proof, if (deviceGateAllowsAlerts) NamedWarningProbe.ALERT_ALLOWED else NamedWarningProbe.ALERT_BLOCKED)
+            coordinatorProvider().dispatchReceiptFeedback(frame, stale, deviceGateAllowsAlerts, nowMs,
+                TactileFrameFeedbackActuator { }, independentFreshOutputs, warningContext, proof)
         }
         (feedbackActuatorOverride ?: TactileFrameFeedbackActuator { feedbackDelivery(it) }).emit(dispatch)
         return dispatch

@@ -21,6 +21,18 @@ internal class StartupCapabilityCoordinator(
         metricDistanceOverride: Boolean? = evaluation.metricOverride,
     ): WalkSafeStartupCapabilityDecision {
         val decision = applyPostLoginDeviceFeatureRestrictions(evaluation.probeDecision(metricDistanceOverride))
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && !evaluation.bypass && !evaluation.quickStart) {
+            val optional = setOf(WalkSafeStartupRequirement.CAMERA, WalkSafeStartupRequirement.METRIC_DISTANCE,
+                WalkSafeStartupRequirement.APPROVED_DEVICE_PROFILE)
+            val requiredGap = (decision.pendingRequirements + decision.unavailableRequirements).any { it !in optional }
+            if (requiredGap) return if (decision.tier == WalkSafeStartupCapabilityTier.BLOCKED) decision
+                else decision.copy(tier = WalkSafeStartupCapabilityTier.BLOCKED)
+            if ((decision.pendingRequirements + decision.unavailableRequirements).none { it in optional }) return decision
+            // Preserve every actual pending/unavailable item; only the route capability tier is split.
+            return decision.copy(tier = WalkSafeStartupCapabilityTier.LIMITED,
+                noticeKo = "경로 안내 제한 모드입니다. 장애물 인식과 거리 기능은 별도 준비 상태이며, " +
+                    "확인되지 않은 인식·거리는 사용할 수 없습니다. 위치·방향과 한국어 음성, 사용자 시작 확인은 계속 필요합니다.")
+        }
         if (evaluation.bypass) {
             return decision.copy(
                 tier = if (metricDistanceOverride == false) WalkSafeStartupCapabilityTier.LIMITED
@@ -145,7 +157,9 @@ internal class StartupCapabilityCoordinator(
                 walkBeforeDecisionChange.state == WalkSessionState.ACTIVE &&
                 confirmation.confirmed == previousDecision &&
                 decision.mayConfirmAndStart &&
-                decision.pendingRequirements.isEmpty() &&
+                (decision.pendingRequirements.isEmpty() || kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK &&
+                    decision.pendingRequirements.all { it in setOf(WalkSafeStartupRequirement.CAMERA,
+                        WalkSafeStartupRequirement.METRIC_DISTANCE, WalkSafeStartupRequirement.APPROVED_DEVICE_PROFILE) }) &&
                 changedUnavailableRequirements.all(dynamicallyChangeableRequirements::contains)
         evidence().record(decision)
         ui.persist(decision)

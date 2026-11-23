@@ -71,7 +71,8 @@ object PrimaryTensorEngines {
 internal object PrimaryTensorProcessPolicy {
     fun requireLocal(sdk: Int, processName: String, packageName: String) {
         check(sdk >= 31) { "vision_requires_api31" }
-        check(processName == packageName + VisionRuntimeProtocol.PROCESS_SUFFIX ||
+        check(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && processName == packageName ||
+            processName == packageName + VisionRuntimeProtocol.PROCESS_SUFFIX ||
             processName == "$packageName:fixture_runtime") { "primary_native_creation_requires_child_process" }
     }
 }

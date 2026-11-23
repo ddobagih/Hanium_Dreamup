@@ -45,7 +45,7 @@ internal class RuntimeArLifecycleTransactions<S : Any, P : Any, Q>(
             val provider = platform.createProvider(newSession)
             admission.depthSupported = platform.configureDepth(provider)
             admission.loadDetectorAfterCameraGate()
-            if (!admission.detectorAvailable()) {
+            if (!admission.detectorAvailable() && !kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) {
                 arOwner.closeCandidate { platform.closeSession(newSession) }
                 candidateSession = null
                 admission.arCoreSupported = false
@@ -130,12 +130,19 @@ internal class RuntimeArLifecycleTransactions<S : Any, P : Any, Q>(
             stopIncompatible()
             requestFallback(CameraFallbackStartReason.ARCORE_SESSION_INCOMPATIBLE, availability)
         } catch (error: Exception) {
-            runCatching { candidateSession?.let { candidate -> arOwner.closeCandidate { platform.closeSession(candidate) } } }
+            val candidateClosed = candidateSession?.let { candidate ->
+                runCatching { arOwner.closeCandidate { platform.closeSession(candidate) } }.getOrDefault(false)
+            } ?: true
             // Installed AR services do not prove that this runtime Session actually started.
             admission.arCoreSupported = false
             admission.depthSupported = false
             presentation.status("ARCore 시작 실패", error.message ?: error::class.java.simpleName)
             metric.invalidate("runtime_session_start_failed")
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && candidateClosed) {
+                runCatching { stopIncompatible() }
+                if (arOwner.observe().session == null && !arOwner.cleanupPending() && arOwner.cleanupFailureOrNull() == null)
+                    requestFallback(CameraFallbackStartReason.ARCORE_SESSION_INCOMPATIBLE, availability)
+            }
         }
     }
 

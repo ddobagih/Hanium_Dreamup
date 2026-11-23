@@ -89,6 +89,8 @@ internal class PrimaryDetectorInvocationWorker(
     private val wallTimeMs: () -> Long,
 ) {
     @Volatile private var latestNativeTiming: PrimaryNativeTimingSnapshot? = null
+    /** Already-published original timing only. No native or authority/readiness reads. */
+    fun runtimeTiming(): PrimaryNativeTimingSnapshot? = latestNativeTiming
 
     fun prepare(request: PrimaryInvocationRequest) = PrimaryDetectorInvocation(request)
 

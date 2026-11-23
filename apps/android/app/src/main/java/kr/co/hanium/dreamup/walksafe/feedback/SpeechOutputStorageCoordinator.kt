@@ -382,10 +382,11 @@ internal class SpeechOutputStorageCoordinator(
         observed: ObservedPermissionSnapshot,
     ): Boolean {
         val session = gateway.session ?: return false
-        val deviceBinding = device.bindingOrNull ?: return false
+        val deviceBinding = device.bindingOrNull
         return walk.state == WalkSessionState.ACTIVE && walk.isForeground &&
-            device.passesFeatureGate && deviceBinding.actorId == session.actorId &&
-            deviceBinding.sessionGeneration == gateway.generation &&
+            (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK ||
+                device.passesFeatureGate && deviceBinding != null && deviceBinding.actorId == session.actorId &&
+                deviceBinding.sessionGeneration == gateway.generation) &&
             permissions.authentication == AuthenticationState.ACTIVE &&
             permissions.actorId == session.actorId && permissions.rawCollectionConsentGranted &&
             queries.requiredObservedPermissions().all(observed::isGranted) &&

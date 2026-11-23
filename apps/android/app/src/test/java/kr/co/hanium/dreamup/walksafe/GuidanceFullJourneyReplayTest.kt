@@ -455,6 +455,29 @@ class GuidanceFullJourneyReplayTest {
         }
     }
 
+    @Test fun deferredArrivalNeverFailsTheCommandThatWasAlreadySpeaking() {
+        GuidanceFullJourneyReplayHarness(caseId = "deferred_arrival_other_command").use { f ->
+            var interrupted = 0
+            assertTrue(f.output.speakCommandResponse("기존 음성 응답", onFailed = { interrupted++ }))
+            val previousGeneration = f.output.currentCommandGeneration()
+            assertTrue(f.output.hasPendingCommandResponse())
+            var finishes = 0
+            f.graph.guidance.value.completeArrivalAfterSpeech(object : kr.co.hanium.dreamup.walksafe.navigation.session.RouteGuidanceController.ArrivalCompletion {
+                override fun isCurrent() = finishes == 0
+                override fun finish() { finishes++ }
+            })
+            assertEquals("Arrival status is deferred behind the current command", previousGeneration, f.output.currentCommandGeneration())
+            assertEquals(0, finishes)
+            // Fire only the arrival timeout: advancing all timers can independently expire the command.
+            val arrivalTimeout = f.timers.single { it.first == f.now +
+                kr.co.hanium.dreamup.walksafe.navigation.session.RouteGuidanceController.ARRIVAL_COMPLETION_TIMEOUT_MS }.second
+            arrivalTimeout.run()
+            assertEquals(1, finishes)
+            assertEquals("Arrival does not own the previously registered command", 0, interrupted)
+            assertTrue(f.output.hasPendingCommandResponse())
+        }
+    }
+
     @Test fun oldArrivalCallbacksAndTimeoutCannotEndOrClearANewWalk() {
         GuidanceFullJourneyReplayHarness(caseId="arrival_retired_before_new_walk").use { f ->
             admitAndInstall(f);completeCue(f,firstCue(f))

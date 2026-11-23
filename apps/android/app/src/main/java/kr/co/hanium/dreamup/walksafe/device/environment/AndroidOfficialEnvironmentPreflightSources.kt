@@ -28,6 +28,7 @@ import kr.co.hanium.dreamup.walksafe.device.OfficialEnvironmentGpsSample
 import kr.co.hanium.dreamup.walksafe.device.PhoneMountingSensorMeasurement
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackController
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackResources
+import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraImageCloseBarrier
 import kr.co.hanium.dreamup.walksafe.session.ApprovedOfficialEnvironmentProfile
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
@@ -83,6 +84,8 @@ internal interface OfficialEnvironmentSharedCameraSlot {
     fun resumeLifecycle()
     fun moveLifecycleToCreatedIfInitialized()
     fun bindPreflightCamera(provider: ProcessCameraProvider, analysis: ImageAnalysis)
+    fun bindPreflightCamera(provider: ProcessCameraProvider, analysis: ImageAnalysis,
+        images: CameraImageCloseBarrier) = bindPreflightCamera(provider, analysis)
     fun detachOwnedResources(): OfficialEnvironmentCameraResources?
     fun awaitClosed(resources: OfficialEnvironmentCameraResources?, completion: (Boolean) -> Unit)
     fun markReleaseBlocked()
@@ -283,6 +286,8 @@ private class AndroidOfficialEnvironmentSharedCameraSlot(
     }
     override fun bindPreflightCamera(provider: ProcessCameraProvider, analysis: ImageAnalysis) =
         controller().bindPreflightCamera(provider, analysis)
+    override fun bindPreflightCamera(provider: ProcessCameraProvider, analysis: ImageAnalysis,
+        images: CameraImageCloseBarrier) = controller().bindPreflightCamera(provider, analysis, images)
     override fun detachOwnedResources(): OfficialEnvironmentCameraResources? =
         if (initialized()) controller().detachOwnedResources()?.let(::AndroidOfficialEnvironmentSharedCameraResources) else null
     override fun awaitClosed(resources: OfficialEnvironmentCameraResources?, completion: (Boolean) -> Unit) {
@@ -312,15 +317,20 @@ private class AndroidOfficialEnvironmentCameraPlatform(
                 val analysis = ImageAnalysis.Builder().setResolutionSelector(resolution).setTargetRotation(rotation())
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .setOutputImageRotationEnabled(true).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-                analysis.setAnalyzer(detectorExecutor) { proxy -> onImage(OfficialEnvironmentImageProxyAccess(proxy)) }
-                slot.bindPreflightCamera(provider, analysis)
+                val images = CameraImageCloseBarrier()
+                analysis.setAnalyzer(detectorExecutor) { proxy ->
+                    val image = OfficialEnvironmentImageProxyAccess(proxy, images.acquire())
+                    try { if (isCurrent()) onImage(image) } finally { image.close() }
+                }
+                slot.bindPreflightCamera(provider, analysis, images)
             } catch (_: Exception) { if (isCurrent()) onFailure() }
         }, mainExecutor())
     }
 }
 
 @androidx.annotation.OptIn(markerClass = [androidx.camera.core.ExperimentalGetImage::class])
-private class OfficialEnvironmentImageProxyAccess(private val image: ImageProxy) : OfficialEnvironmentCameraImage {
+private class OfficialEnvironmentImageProxyAccess(private val image: ImageProxy,
+    private val lease: CameraImageCloseBarrier.Lease) : OfficialEnvironmentCameraImage {
     override val width get() = image.cropRect.width()
     override val height get() = image.cropRect.height()
     override fun hasImage() = image.image != null
@@ -331,7 +341,7 @@ private class OfficialEnvironmentImageProxyAccess(private val image: ImageProxy)
             image.width, image.height, it.rowStride, it.pixelStride, crop.left, crop.top, crop.right, crop.bottom) }
         return block(pixels, plane?.rowStride, plane?.pixelStride)
     }
-    override fun close() = image.close()
+    override fun close() = lease.close { image.close() }
 }
 
 private class AndroidOfficialEnvironmentGpsPlatform(

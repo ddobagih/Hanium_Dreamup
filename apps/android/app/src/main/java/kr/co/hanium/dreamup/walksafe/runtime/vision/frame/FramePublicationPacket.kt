@@ -32,4 +32,5 @@ internal data class FramePublicationPacket<L : Any, R>(
     val overlayDiagnostics: FrameOverlayDiagnostics,
     val overlayCount: Int,
     val depthInputDetections: List<DetectionCandidate>,
+    val hasExactProximityWarning: Boolean,
 )

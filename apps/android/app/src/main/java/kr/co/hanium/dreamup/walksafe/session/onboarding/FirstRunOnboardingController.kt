@@ -363,7 +363,9 @@ internal class FirstRunOnboardingController(
             // Announce remaining education only when the final snapshot still requires it.
             val restoredDeviceCheckNeedsEducation = restoredDeviceCheckAdvanced && !snapshot.isComplete
             val effectiveAnnouncement = if (restoredDeviceCheckNeedsEducation) {
-                "저장된 기기 점검 결과를 적용했습니다. 안전교육을 완료하세요."
+                if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                    "이 앱은 기기 점검을 요구하지 않습니다. 안전교육을 완료하세요."
+                else "저장된 기기 점검 결과를 적용했습니다. 안전교육을 완료하세요."
             } else {
                 announcement
             }

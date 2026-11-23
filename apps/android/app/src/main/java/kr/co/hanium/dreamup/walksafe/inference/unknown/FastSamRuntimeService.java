@@ -31,6 +31,9 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     }
     public interface Listener<T> {
         void onResult(FastSamResult<T> result)throws Exception;
+        /** Completed original capture for explicitly aged informational consumers only.
+         * Not an admission to risk/depth policy; onResult retains its original freshness fence. */
+        default void onCompletedCapture(FastSamResult<T> result) throws Exception {}
         default void onError(Throwable error) {}
         default void onDiscard(FastSamFrameToken token,String reason) {}
     }
@@ -71,12 +74,30 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private Throwable failure;
     private long lastFrameId=-1,lastCpuTimestampNs=-1;
     private long admitted,replaced,completed,stale,discardedAtClose,discardedPending,rejected,cpuPostCompleted;
+    // Bounded primitive-only telemetry at the original events. No export-time engine/factory calls.
+    private long nativeEntries,nativeReturns,capturedNs=-1,nativeEntryNs=-1,nativeReturnNs=-1,postFinishedNs=-1;
+    private long capturedFrameId=-1,returnedFrameId=-1,postFrameId=-1;
+    private FastSamRuntimeInfo observedRuntime;
+    private long nativeDeadlineElapsedNs, closeDeadlineElapsedNs;
+    private static final long CLOSE_BUDGET_NS=TimeUnit.SECONDS.toNanos(10);
 
     public FastSamRuntimeService(Context context,long sessionEpoch,FastSamRuntimeOptions options,Listener<T> listener) {
         this(sessionEpoch,options,listener,engineFactory(context,options),
             SystemClock::elapsedRealtimeNanos);
     }
     private static FastSamEngine.Factory engineFactory(Context context,FastSamRuntimeOptions options) {
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) {
+            FastSamNativeBridge.requireNativeProcess(Objects.requireNonNull(context,"context"));
+            Context app=context.getApplicationContext();
+            kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.requireAvailable();
+            return new FastSamEngine.Factory(){
+                @Override public boolean canAdmit(){return !kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.isRequired();}
+                @Override public FastSamEngine create() throws Exception {
+                    kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.requireAvailable();
+                    return new TfliteFastSamEngine(app,options);
+                }
+            };
+        }
         String owner=VisionRuntimeContext.ownerId(Objects.requireNonNull(context,"context"));
         // The factory captures the immutable owner ref before normalizing its stored Context.
         return RemoteFastSamEngine.factory(context,options,owner);
@@ -287,7 +308,8 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
             synchronized(lock) {
                 if(stopping)return;
                 if(clock.getAsLong()>=options.loadDeadlineElapsedNs)throw new TimeoutException("FastSAM cold load exceeded caller deadline");
-                ready.complete(engine.runtime());
+                observedRuntime=engine.runtime();
+                ready.complete(observedRuntime);
             }
             while(true) {
                 FrozenInput<T> input;
@@ -298,22 +320,31 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                 }
                 boolean transferred=false;
                 try {
-                    if(!isFresh(input.token,input.request)) {
+                    if(!factory.canAdmit() || !isFresh(input.token,input.request)) {
                         synchronized(lock){stale++;}
                         listener.onDiscard(input.token,"stale_before_inference");continue;
                     }
                     long invokeStarted=clock.getAsLong();
                     FastSamEngine.Output output;
+                    // The LIVE request is an evidence/delivery deadline, not proof of a stuck JNI call.
+                    // Start an independent, bounded physical-operation watchdog only at dispatch.
+                    synchronized(lock){nativeEntries=increment(nativeEntries);capturedNs=input.token.capturedElapsedNs;
+                        capturedFrameId=input.token.frameId;nativeEntryNs=invokeStarted;
+                        nativeDeadlineElapsedNs=invokeStarted+TimeUnit.MILLISECONDS.toNanos(
+                        kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.INVOKE_HARD_BUDGET_MS);lock.notifyAll();}
                     try { output=engine.invoke(input.ownedArgb,input.token.width,input.token.height,input.token,input.request); }
                     catch(FastSamExecutionRequest.Expired expired) {
                         synchronized(lock){stale++;}
                         listener.onDiscard(input.token,"execution_deadline_before_dispatch");continue;
-                    }
+                    } finally {synchronized(lock){nativeDeadlineElapsedNs=0;lock.notifyAll();}}
                     synchronized(lock) {
                         // Admission reserved this flight. Stop cannot close native state ahead of its post drain.
                         if(cpuPostTerminated)throw new IllegalStateException("FastSAM CPU post worker terminated");
                         if(pendingPost!=null)throw new IllegalStateException("FastSAM post queue overflow");
-                        pendingPost=new PostJob<>(input,output,engine.runtime(),invokeStarted,clock.getAsLong());
+                        FastSamRuntimeInfo runtime=engine.runtime();
+                        long returned=clock.getAsLong();
+                        nativeReturns=increment(nativeReturns);nativeReturnNs=returned;returnedFrameId=input.token.frameId;
+                        pendingPost=new PostJob<>(input,output,runtime,invokeStarted,returned);
                         transferred=true;lock.notifyAll();
                     }
                 } finally {if(!transferred){synchronized(lock){inflight=false;lock.notifyAll();}signalConsumerIdle();}}
@@ -379,8 +410,9 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                         (postStarted-job.handedOffNs)/1e6,
                         options.captureRawOutputs && job.input.request.captureRawOutputs
                             ?new FastSamResult.RawOutputs(job.output.ownedTensors):null);
-                    boolean deliver;synchronized(lock){completed++;deliver=!stopping;}
-                    if(deliver && isFresh(job.input.token,job.input.request)) {
+                    boolean deliver;synchronized(lock){completed++;postFinishedNs=finished;postFrameId=job.input.token.frameId;deliver=!stopping;}
+                    if(deliver && factory.canAdmit()) listener.onCompletedCapture(result);
+                    if(deliver && factory.canAdmit() && isFresh(job.input.token,job.input.request)) {
                         listener.onResult(result); // Frozen depth/named-result processing is inside this flight.
                         synchronized(lock){cpuPostCompleted++;}
                     } else {
@@ -405,13 +437,38 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     }
 
     private void watchLoad() {
+        if(!kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK || factory.actualReleasedFuture()!=null) {
+            try {
+                long remaining=options.loadDeadlineElapsedNs-clock.getAsLong();
+                if(remaining<=0)throw new TimeoutException("FastSAM load deadline already expired");
+                ready.get(remaining,TimeUnit.NANOSECONDS);
+            } catch(TimeoutException error){fail(error);}
+            catch(ExecutionException ignored){}
+            catch(InterruptedException error){Thread.currentThread().interrupt();fail(error);}
+            return;
+        }
         try {
-            long remaining=options.loadDeadlineElapsedNs-clock.getAsLong();
-            if(remaining<=0)throw new TimeoutException("FastSAM load deadline already expired");
-            ready.get(remaining,TimeUnit.NANOSECONDS);
-        } catch(TimeoutException error){fail(error);}
-        catch(ExecutionException ignored){/* The producing thread already reports its actual failure. */}
-        catch(InterruptedException error){Thread.currentThread().interrupt();fail(error);}
+            while(true) {
+                String expired=null;
+                synchronized(lock) {
+                    if(closed.isDone())return;
+                    long now=clock.getAsLong();
+                    if(!ready.isDone() && now>=options.loadDeadlineElapsedNs)expired="open";
+                    else if(nativeDeadlineElapsedNs!=0 && now>=nativeDeadlineElapsedNs)expired="invoke";
+                    else if(closeDeadlineElapsedNs!=0 && now>=closeDeadlineElapsedNs)expired="close";
+                    if(expired==null){lock.wait(25L);continue;}
+                }
+                TimeoutException error=new TimeoutException("FastSAM "+expired+" deadline exceeded; native release unconfirmed; fully exit and reopen app");
+                // Functional failure is bounded. Never complete released, interrupt native, or
+                // start a replacement in its still-owned physical slot.
+                if(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && factory.actualReleasedFuture()==null)
+                    kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.markRequired(expired);
+                closed.completeExceptionally(error);
+                transferred.completeExceptionally(error);
+                fail(error);
+                return;
+            }
+        } catch(InterruptedException error){Thread.currentThread().interrupt();fail(error);}
     }
 
     private DecodeResult decodeNativeOutput(FastSamDecoder decoder,PostJob<T> job){
@@ -433,6 +490,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         synchronized(lock) {
             if(terminalMode==TerminalMode.TRANSFER_DRAIN || terminalMode==TerminalMode.FINAL_CLOSE)return closed;
             terminalMode=TerminalMode.FINAL_CLOSE;
+            closeDeadlineElapsedNs=clock.getAsLong()+CLOSE_BUDGET_NS;
             cancelLoad=started && !ready.isDone();
             stopping=true;dropPending();lock.notifyAll();
             ready.completeExceptionally(new IllegalStateException("FastSAM closing"));
@@ -470,6 +528,36 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         try{listener.onDiscard(discarded.token,reason);}catch(Throwable error){fail(error);}
         return true;
     }
+    public enum ScalarFailure { NONE, TIMEOUT, SECURITY, ARGUMENT, STATE, LINKAGE, ERROR, OTHER }
+    private static long increment(long n){return n==Long.MAX_VALUE?n:n+1;}
+    /** Observed service state, NOT an admission/currentness or capability proof. */
+    public static final class RuntimeScalars {
+        public final long epoch,admitted,completed,stale,cpuPostCompleted,rejected,replaced,nativeEntries,nativeReturns;
+        public final long capturedNs,nativeEntryNs,nativeReturnNs,postFinishedNs,capturedFrameId,returnedFrameId,postFrameId;
+        public final boolean pending,inflight,copying,stopping,prepared,activated;
+        public final ScalarFailure failure;
+        public final FastSamRuntimeOptions.Backend actualBackend,requestedBackend;
+        public final int observedThreads;
+        public final boolean observedGpuDelegate,observedFallback;
+        RuntimeScalars(FastSamRuntimeService<?> s) {
+            epoch=s.sessionEpoch;admitted=s.admitted;completed=s.completed;stale=s.stale;cpuPostCompleted=s.cpuPostCompleted;
+            rejected=s.rejected;replaced=s.replaced;nativeEntries=s.nativeEntries;nativeReturns=s.nativeReturns;
+            capturedNs=s.capturedNs;nativeEntryNs=s.nativeEntryNs;nativeReturnNs=s.nativeReturnNs;postFinishedNs=s.postFinishedNs;
+            capturedFrameId=s.capturedFrameId;returnedFrameId=s.returnedFrameId;postFrameId=s.postFrameId;
+            pending=s.pending!=null;inflight=s.inflight;copying=s.copying;stopping=s.stopping;
+            prepared=s.observedRuntime!=null;activated=s.activated;
+            Throwable e=s.failure;
+            failure=e==null?ScalarFailure.NONE:e instanceof TimeoutException?ScalarFailure.TIMEOUT:
+                e instanceof SecurityException?ScalarFailure.SECURITY:e instanceof IllegalArgumentException?ScalarFailure.ARGUMENT:
+                e instanceof IllegalStateException?ScalarFailure.STATE:e instanceof LinkageError?ScalarFailure.LINKAGE:
+                e instanceof Error?ScalarFailure.ERROR:ScalarFailure.OTHER;
+            FastSamRuntimeInfo r=s.observedRuntime;
+            actualBackend=r==null?null:r.actualBackend;requestedBackend=r==null?null:r.requestedBackend;
+            observedThreads=r==null?-1:r.numThreads;observedGpuDelegate=r!=null && r.gpuDelegateAttached;
+            observedFallback=r!=null && r.fallbackUsed;
+        }
+    }
+    public RuntimeScalars runtimeScalars(){synchronized(lock){return new RuntimeScalars(this);}}
     public Stats stats(){synchronized(lock){return new Stats(this);}}
     private void dropPending(){if(pending!=null){discardedAtClose++;pending=null;}}
     private boolean recordFailure(Throwable error) {
@@ -478,7 +566,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private void fail(Throwable error) {
         boolean first=recordFailure(error);
         boolean cancelLoad;
-        synchronized(lock){cancelLoad=started && !ready.isDone();if(terminalMode==null)terminalMode=TerminalMode.FINAL_CLOSE;stopping=true;dropPending();lock.notifyAll();}
+        synchronized(lock){cancelLoad=started && !ready.isDone();if(terminalMode==null)terminalMode=TerminalMode.FINAL_CLOSE;if(closeDeadlineElapsedNs==0)closeDeadlineElapsedNs=clock.getAsLong()+CLOSE_BUDGET_NS;stopping=true;dropPending();lock.notifyAll();}
         ready.completeExceptionally(error);
         signalConsumerIdle();
         if(cancelLoad)cancelPendingLoad();

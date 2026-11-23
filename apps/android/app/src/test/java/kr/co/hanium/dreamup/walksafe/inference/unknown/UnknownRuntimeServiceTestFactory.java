@@ -11,6 +11,7 @@ public final class UnknownRuntimeServiceTestFactory {
     public final AtomicInteger nativeCloses = new AtomicInteger();
     public volatile RuntimeException closeFailure;
     public volatile RuntimeException loadFailure;
+    public volatile Runnable onInvoke = () -> {};
     public CountDownLatch loadEntered;
     public CountDownLatch releaseLoad;
     public volatile CountDownLatch closeEntered;
@@ -31,6 +32,7 @@ public final class UnknownRuntimeServiceTestFactory {
                 public FastSamRuntimeInfo runtime() { return runtime; }
                 public Output invoke(int[] argb, int width, int height) {
                     if (Thread.currentThread().getId() != owner) throw new AssertionError("foreign native owner");
+                    onInvoke.run();
                     return new Output(new float[][] { new float[FastSamModelContract.DETECTION_FLOATS],
                         new float[FastSamModelContract.PROTOTYPE_FLOATS] }, 0, 0, 0);
                 }

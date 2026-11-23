@@ -23,9 +23,37 @@ import kr.co.hanium.dreamup.walksafe.navigation.TactileMaskCaptureBundle
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Assume.assumeTrue
 
 /** Real lease/tracker/depth consumer. Controlled measured flow does not claim Android/native LK. */
 class UnknownCaptureCoordinatorTest {
+
+    @Test fun lateNoCheckSamCompletionIsHistoricalOnlyUntilOriginalCaptureExpires() {
+        assumeTrue(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+        val f = Fixture(nativeEnabled = true, allowSubmission = true)
+        val service = f.startService()
+        try {
+            f.onSamInvoke { f.nowMs += 2_200L }
+            f.queueCapture(service, 0L)
+            service.consumerIdleFuture().get(3L, TimeUnit.SECONDS)
+
+            val display = requireNotNull(f.coordinator.historicalSamDisplay())
+            val capturedAt = f.nowMs - 2_200L
+            assertEquals(capturedAt, display.capturedAtElapsedRealtimeMs)
+            assertEquals(0, display.maskCount)
+            assertEquals(1L, service.stats().stale)
+            assertEquals(0L, service.stats().cpuPostCompleted)
+            assertTrue(f.coordinator.freshUnknownFeedbackBatches(f.nowMs).isEmpty())
+
+            f.nowMs = capturedAt + 2_500L
+            assertEquals(display, f.coordinator.historicalSamDisplay())
+            f.geometryVersion++
+            assertNull(f.coordinator.historicalSamDisplay())
+            f.geometryVersion--
+            f.nowMs++
+            assertNull(f.coordinator.historicalSamDisplay())
+        } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+    }
 
     @Test fun repeatedlyRetiredAuxiliaryReservationsLeaveNamedInferenceATurn() =
         replaySharedLane(replaceGeometry = false, phase = 0)
@@ -378,7 +406,12 @@ class UnknownCaptureCoordinatorTest {
         f.depthOrder.clear(); f.nowMs = 701L
         assertFalse(f.coordinator.currentUnknownCaptureProcessingAllowsWork(capture))
         assertEquals(listOf("lock", "clock", "unlock"), f.depthOrder)
-        f.depthOrder.clear(); f.nowMs = 901L
+        val sourceDeadline = capture.capturedAtElapsedRealtimeMs + UnknownObjectFeedbackPolicy.liveSourceMaxAgeMs(
+            kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+        f.depthOrder.clear(); f.nowMs = sourceDeadline
+        assertTrue(f.coordinator.currentUnknownCaptureProcessingAllowsWork(capture.copy(gapDeadlineElapsedRealtimeMs = null)))
+        assertEquals(listOf("lock", "clock", "source", "unlock"), f.depthOrder)
+        f.depthOrder.clear(); f.nowMs = sourceDeadline + 1L
         assertFalse(f.coordinator.currentUnknownCaptureProcessingAllowsWork(capture.copy(gapDeadlineElapsedRealtimeMs = null)))
         assertEquals(listOf("lock", "clock", "unlock"), f.depthOrder)
     }
@@ -438,7 +471,9 @@ class UnknownCaptureCoordinatorTest {
             Case("closing-first", null, true) { it.closing = true; it.frameOwned = false },
             Case("frame-owner", null, true) { it.frameOwned = false },
             Case("context", null, true) { it.coordinator.invalidateUnknownObjectObservations() },
-            Case("capture-clock", RecognitionStageReason.SAM_STALE, true) { it.nowMs += 801 },
+            Case("capture-clock", RecognitionStageReason.SAM_STALE, true) {
+                it.nowMs += UnknownObjectFeedbackPolicy.liveSourceMaxAgeMs(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) + 1L
+            },
             Case("future-capture", RecognitionStageReason.SAM_CAPTURE, true) { it.latestFrameId-- },
             Case("tracking", RecognitionStageReason.SAM_TRACKING, true) { it.tracking = false },
             Case("visual-lease", RecognitionStageReason.SAM_VISUAL_LEASE, true) { it.sourceCurrent = false }
@@ -511,6 +546,7 @@ class UnknownCaptureCoordinatorTest {
         val loadCompletions = mutableListOf<RuntimeLoadCompletion>()
         private val frameExecutor = Executor { if (rejectFrames) throw java.util.concurrent.RejectedExecutionException("private sentinel"); if (queueFrames) tasks += it else it.run() }
         private val native = UnknownRuntimeServiceTestFactory()
+        fun onSamInvoke(action: () -> Unit) { native.onInvoke = Runnable { action() } }
         private val serviceCallbacks = ConcurrentLinkedDeque<() -> Unit>()
         val depthOrder = mutableListOf<String>()
         override fun elapsedRealtimeMs(): Long {

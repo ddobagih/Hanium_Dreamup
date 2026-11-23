@@ -99,7 +99,7 @@ internal class PrimaryDetectorExecutionOwner(
     @Volatile private var available = false
     private val workInFlight = AtomicBoolean(false)
     private val pacing = AdaptiveInferencePacingPolicy(sourceAgeMs)
-    @Volatile private var watchdog = DetectorStallWatchdog(sourceAgeMs, elapsedRealtimeMs)
+    @Volatile private var watchdog = DetectorStallWatchdog(kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.INVOKE_HARD_BUDGET_MS, elapsedRealtimeMs)
     private val flightWatchdogs = java.util.WeakHashMap<DetectorStallWatchdog.Flight, DetectorStallWatchdog>()
 
     /** General facts preserve the original separate volatile/plain reads and acquire no new frame lock. */
@@ -315,7 +315,7 @@ internal class PrimaryDetectorExecutionOwner(
         reloadReleasePending = null
         detectorReleaseProofs.entries.removeAll { positive(it.value) }
         releaseProofs.removeAll(::positive)
-        watchdog = DetectorStallWatchdog(sourceAgeMs, elapsedRealtimeMs)
+        watchdog = DetectorStallWatchdog(kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.INVOKE_HARD_BUDGET_MS, elapsedRealtimeMs)
         closing = false
         frameGeneration += 1
         loadGeneration += 1L
@@ -521,7 +521,10 @@ internal class PrimaryDetectorExecutionOwner(
 
     fun publishNativeIfCurrent(flight: NativeDetectorFlight, publish: () -> Unit): Boolean = synchronized(stateLock) {
         val owned = flightWatchdogs[flight.ticket] ?: return@synchronized false
-        owned === watchdog && owned.publishIfCurrent(flight.ticket, publish)
+        // Source expiry silences this result; it does not retire a physically running call.
+        val sourceDeadline = flight.ticket.deadlineElapsedRealtimeMs -
+            kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.INVOKE_HARD_BUDGET_MS + sourceAgeMs
+        owned === watchdog && elapsedRealtimeMs() < sourceDeadline && owned.publishIfCurrent(flight.ticket, publish)
     }
 
     fun nativeWorkBlocked(): Boolean = watchdog.blocksNewWork()

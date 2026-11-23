@@ -56,6 +56,24 @@ class GuidanceDiagnosticMetadataTest {
         assertNull(GuidanceDiagnosticMetadata.structured("raw_camera_frame", raw))
     }
 
+    @Test fun pendingTurnKeepsWhyItWasSkippedWithoutRetainingCoordinatesOrSpeech() {
+        val event = requireNotNull(GuidanceDiagnosticMetadata.structured("route_turn_decision", mapOf(
+            "reason" to "turn_hold_unverified", "cue_id" to "1:2",
+            "guide_index" to 7, "turn_type" to 13, "distance_m" to 10.8,
+            "segment_index" to 4, "candidate_segment_index" to 19,
+            "latitude" to 37.5, "instruction" to "3시 방향으로 꺾으세요.",
+        )))
+        val safe = requireNotNull(GuidanceDiagnosticPolicy.sanitize(event.name, event.fields))
+        assertEquals("turn_hold_unverified", safe["reason"])
+        assertEquals(7L, safe["guide_index"])
+        assertEquals(13L, safe["turn_type"])
+        assertEquals(10.8, safe["distance_m"])
+        assertEquals(4L, safe["segment_index"])
+        assertEquals(19L, safe["candidate_segment_index"])
+        assertFalse("latitude" in safe)
+        assertFalse("instruction" in safe)
+    }
+
     @Test fun prewalkPendingEnvironmentMountingAndCapabilityAreSeparateTypedGateFacts() {
         val events = prewalk(environment = WalkSessionReadinessStatus.READY, mounting = WalkSessionReadinessStatus.PENDING,
             pending = listOf(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS), mayStart = false)

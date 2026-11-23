@@ -625,6 +625,7 @@ class ObjectDepthEstimator(
             timestampMs = timestampMs,
             trackId = track.trackId,
             className = geometry.className,
+            rawYoloClassId = geometry.rawYoloClassId,
             detectionConfidence = geometry.detectionConfidence,
             bboxNorm = geometry.bboxNorm,
             polygonNorm = geometry.polygonNorm,

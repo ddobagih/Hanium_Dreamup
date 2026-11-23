@@ -1,11 +1,14 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.unknown
 
+import android.os.Build
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executor
 import java.util.concurrent.CompletableFuture
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kr.co.hanium.dreamup.walksafe.BuildConfig
+import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.depth.unknown.FrozenUnknownDepthCapture
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownObjectDepthPipeline
 import kr.co.hanium.dreamup.walksafe.device.DeviceTuningRecheckReason
@@ -30,6 +33,13 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeFailures
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionTransferResult
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRole
 
+internal enum class UnknownWalkingStage {
+    DETACHED, SOURCE_MISSING, SOURCE_INVALID, AUTHORITY_DENIED, REQUEST_ACCEPTED,
+    ACTIVE_RETIRED, LOADING_RETIRED, REQUEST_REPLACED, CURRENT_SOURCE_INVALID,
+    CURRENT_AUTHORITY_DENIED, OWNER_CLOSING, SERVICE_CREATE, SERVICE_ADOPTED,
+    ADOPTION_REJECTED, PREPARATION_THROW, READY_RETAINED,
+}
+
 /** One actual native auxiliary slot. Constructor only stores dependencies; it performs no SDK query. */
 internal class UnknownRuntimeServiceOwner(
     private val profiles: UnknownRuntimeProfileRepository,
@@ -44,8 +54,25 @@ internal class UnknownRuntimeServiceOwner(
     private val onEvent: (UnknownRuntimeServiceEvent) -> Unit,
 ) {
     private val ownerLock = Any()
+    // Fixed owner-lifetime counters, inspectable without per-frame IO or retained frames/closures.
+    private val walkingDiagnosticLock = Any()
+    private val walkingDiagnosticCounts = LongArray(UnknownWalkingStage.entries.size)
+    @Volatile private var walkingFirstFailure: UnknownWalkingStage? = null
+    private fun noteWalking(stage: UnknownWalkingStage, failure: Boolean = false) {
+        synchronized(walkingDiagnosticLock) {
+            val i = stage.ordinal
+            if (walkingDiagnosticCounts[i] < Long.MAX_VALUE) walkingDiagnosticCounts[i]++
+            if (failure && walkingFirstFailure == null) walkingFirstFailure = stage
+        }
+    }
+    private val walkingDecisions = UnknownWalkingDiagnostics()
+    private val walkingRequestSequence = AtomicLong()
+    private fun decision(request: WalkingRequest?, event: UnknownWalkingDecision,
+        detail: UnknownWalkingDetail = UnknownWalkingDetail.NONE) {
+        if (request != null) walkingDecisions.record(request.id, request.source.generation, event, detail)
+    }
     private class WalkingRequest(val source: UnknownWalkingSource,
-        val config: () -> TwoModelRuntimeConfig?, val candidate: () -> RuntimeCandidate?)
+        val config: () -> TwoModelRuntimeConfig?, val candidate: () -> RuntimeCandidate?) { var id: Long = 0 }
     @Volatile private var walkingRequest: WalkingRequest? = null
     private class WalkingAvailability(val request: WalkingRequest, val startedNs: Long)
     @Volatile private var walkingAvailability: WalkingAvailability? = null
@@ -165,7 +192,13 @@ internal class UnknownRuntimeServiceOwner(
     }
 
     private fun awaitReleaseOnTuningOwner(attempt: ServiceReleaseAttempt): Boolean {
-        try { attempt.service.releasedFuture().get() } catch (_: Exception) {
+        try {
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                attempt.service.releasedFuture().get(10L,java.util.concurrent.TimeUnit.SECONDS)
+            else attempt.service.releasedFuture().get()
+        } catch (error: Exception) {
+            if (error is java.util.concurrent.TimeoutException && kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.markRequired("release")
             synchronized(ownerLock) {
                 if (release === attempt) unknownRuntimeStatus = "추가 물체 인식 정리 확인 필요"
             }
@@ -176,6 +209,19 @@ internal class UnknownRuntimeServiceOwner(
     }
 
     val currentService get() = unknownRuntimeService
+
+    /** Pointer-only rebind, no source/authority predicates and no service initialization. */
+    internal fun runtimeScalarCut(): SamOwnerCut {
+        val before = synchronized(ownerLock) { Triple(unknownRuntimeService,
+            walkingRequest, activeWalkingService) }
+        val request = before.third?.takeIf { it.service === before.first }?.request ?: before.second
+        val scalars = before.first?.runtimeScalars()
+        val stable = synchronized(ownerLock) { unknownRuntimeService === before.first &&
+            walkingRequest === before.second && activeWalkingService === before.third }
+        return if (stable) SamOwnerCut(walkingDecisions.ownerId, request?.id ?: -1L,
+            request?.source?.generation ?: -1L, SamCutStatus.OK_BEST_EFFORT, scalars)
+        else SamOwnerCut(walkingDecisions.ownerId, -1L, -1L, SamCutStatus.VERSION_RACE, null)
+    }
     val loadingService get() = unknownLoadingService
 
     /** No native close or replacement. Old listener admission is revoked before the host drain. */
@@ -193,6 +239,7 @@ internal class UnknownRuntimeServiceOwner(
                 unknownRuntimeService = null
                 unknownRuntimeBinding = null
                 unknownJointChoice = null
+                decision(walkingRequest, UnknownWalkingDecision.CLEAR_TRANSFER)
                 walkingRequest = null
                 walkingAvailability = null
                 activeWalkingService = null
@@ -393,6 +440,13 @@ internal class UnknownRuntimeServiceOwner(
     }
 
     private fun listener(epoch: Long, errorsOnMain: Boolean) = object : FastSamRuntimeService.Listener<UnknownRuntimeAttachment> {
+        override fun onCompletedCapture(result: FastSamResult<UnknownRuntimeAttachment>) {
+            if (!listenerCurrent(epoch)) return
+            (result.attachment as? kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment)?.deliver(result)
+            if (BuildConfig.NO_DEVICE_CHECK) {
+                (result.attachment as? UnknownCaptureCoordinator.CompletedArCapture)?.recordHistoricalDisplay(result)
+            }
+        }
         override fun onResult(result: FastSamResult<UnknownRuntimeAttachment>) {
             if (!listenerCurrent(epoch)) return
             val joint = unknownJointChoice?.takeIf { unknownRuntimeService?.sessionEpoch == epoch }
@@ -417,9 +471,13 @@ internal class UnknownRuntimeServiceOwner(
     /** A null source retires only automatic preparation; explicit calibration keeps its own authority. */
     fun startForWalk(source: UnknownWalkingSource?, currentConfig: () -> TwoModelRuntimeConfig?,
         currentCandidate: () -> RuntimeCandidate?) {
-        if (detachedPair != null) return // A transferred native model is not a missing independent auxiliary.
-        val requested = if (source != null && source.isCurrent() && authority.mayStartWalkingService())
-            WalkingRequest(source, currentConfig, currentCandidate) else null
+        if (detachedPair != null) { noteWalking(UnknownWalkingStage.DETACHED, true); return }
+        val requested = when {
+            source == null -> { noteWalking(UnknownWalkingStage.SOURCE_MISSING, true); null }
+            !source.isCurrent() -> { noteWalking(UnknownWalkingStage.SOURCE_INVALID, true); null }
+            !authority.mayStartWalkingService() -> { noteWalking(UnknownWalkingStage.AUTHORITY_DENIED, true); null }
+            else -> { noteWalking(UnknownWalkingStage.REQUEST_ACCEPTED); WalkingRequest(source, currentConfig, currentCandidate) }
+        }
         if (requested != null && profiles.requiresJointChoice && synchronized(ownerLock) {
                 preparation?.pairToken != null
             }) {
@@ -432,6 +490,12 @@ internal class UnknownRuntimeServiceOwner(
         var invalidate = false
         val closing = synchronized(ownerLock) {
             val retained = walkingRequest?.takeIf { requested != null && it.source.sameOwner(requested.source) }
+            if (retained == null && walkingRequest != null) decision(walkingRequest,
+                if (requested == null) UnknownWalkingDecision.REQUEST_CLEARED_BY_START else UnknownWalkingDecision.REQUEST_SUPERSEDED)
+            if (retained == null && requested != null) {
+                requested.id = walkingRequestSequence.incrementAndGet()
+                decision(requested, UnknownWalkingDecision.REQUEST_INSTALLED)
+            }
             walkingRequest = retained ?: requested
             val active = activeWalkingService
             val loading = preparation?.takeIf { !it.composition && it.pairToken == null }
@@ -441,11 +505,13 @@ internal class UnknownRuntimeServiceOwner(
             if (keepActive) activeWalkingService = WalkingService(active!!.service, requireNotNull(walkingRequest))
             val retired = when {
                 active != null && !keepActive -> active.service.also {
+                    noteWalking(UnknownWalkingStage.ACTIVE_RETIRED, true)
                     unknownRuntimeService = null
                     activeWalkingService = null
                     invalidate = true
                 }
                 loading != null && !keepLoading -> {
+                    noteWalking(UnknownWalkingStage.LOADING_RETIRED, true)
                     loading.terminal.set(true)
                     loading.service
                 }
@@ -458,8 +524,22 @@ internal class UnknownRuntimeServiceOwner(
         continueWalkingPreparation()
     }
 
-    private fun walkingCurrent(request: WalkingRequest): Boolean = walkingRequest === request &&
-        request.source.isCurrent() && authority.mayStartWalkingService() && !authority.destroyedOrDetectorClosing()
+    private fun walkingCurrent(request: WalkingRequest): Boolean = when {
+        walkingRequest !== request -> { decision(request, UnknownWalkingDecision.REQUEST_NOT_CURRENT); noteWalking(UnknownWalkingStage.REQUEST_REPLACED, true); false }
+        !request.source.isCurrent() -> { decision(request, UnknownWalkingDecision.SOURCE_NOT_CURRENT); noteWalking(UnknownWalkingStage.CURRENT_SOURCE_INVALID, true); false }
+        !authority.mayStartWalkingService() -> { decision(request, UnknownWalkingDecision.AUTHORITY_NOT_CURRENT); noteWalking(UnknownWalkingStage.CURRENT_AUTHORITY_DENIED, true); false }
+        authority.destroyedOrDetectorClosing() -> { decision(request, UnknownWalkingDecision.OWNER_CLOSING); noteWalking(UnknownWalkingStage.OWNER_CLOSING, true); false }
+        else -> true
+    }
+
+    /** No caller may feed a service retained for another camera/authentication owner. */
+    fun serviceForWalkingSource(source: UnknownWalkingSource): FastSamRuntimeService<UnknownRuntimeAttachment>? {
+        val active = synchronized(ownerLock) { activeWalkingService } ?: return null
+        if (!source.sameOwner(active.request.source) || !source.isCurrent() || !walkingCurrent(active.request)) return null
+        return synchronized(ownerLock) {
+            active.service.takeIf { activeWalkingService === active && unknownRuntimeService === it && it.isReady }
+        }
+    }
 
     private fun continueWalkingPreparation() {
         if (detachedPair != null) return
@@ -487,13 +567,15 @@ internal class UnknownRuntimeServiceOwner(
             unknownRuntimeService?.let {
                 // An explicitly prepared ready service becomes source-bound only when walking adopts it.
                 activeWalkingService = WalkingService(it, request)
+                noteWalking(UnknownWalkingStage.READY_RETAINED)
                 return
             }
             ServicePreparationAttempt(null, { walkingCurrent(request) }, false, request).also { preparation = it }
         }
-        fun abandonEmpty() {
+        fun abandonEmpty(reason: UnknownWalkingDecision) {
             synchronized(ownerLock) {
                 if (preparation === attempt && attempt.service == null) {
+                    decision(request, reason)
                     attempt.terminal.set(true)
                     preparation = null
                     if (walkingRequest === request) walkingRequest = null
@@ -502,33 +584,61 @@ internal class UnknownRuntimeServiceOwner(
             continueWalkingPreparation()
         }
         deviceTuningExecutor.execute { try {
-            if (!ownsPreparation(attempt) || !walkingCurrent(request)) { abandonEmpty(); return@execute }
-            val config = request.config() ?: run { abandonEmpty(); return@execute }
-            val candidate = request.candidate() ?: run { abandonEmpty(); return@execute }
-            val joint = profiles.loadJoint(config, candidate)?.takeIf { it.candidate.primary == candidate }
+            if (!ownsPreparation(attempt) || !walkingCurrent(request)) { abandonEmpty(UnknownWalkingDecision.ABANDON_NOT_CURRENT); return@execute }
+            val config = request.config() ?: run { abandonEmpty(UnknownWalkingDecision.ABANDON_CONFIG_MISSING); return@execute }
+            val candidate = request.candidate() ?: run { abandonEmpty(UnknownWalkingDecision.ABANDON_CANDIDATE_MISSING); return@execute }
+            decision(request, UnknownWalkingDecision.PROFILE_ENTER)
+            val joint = try { profiles.loadJoint(config, candidate)?.takeIf { it.candidate.primary == candidate } }
+                catch (error: Throwable) { decision(request, UnknownWalkingDecision.PROFILE_THROW, walkingFailure(error)); throw error }
             if (profiles.requiresJointChoice && joint == null) {
                 unknownRuntimeStatus = "기기 점검 필요 · 저장된 인식 조합을 확인하지 못했습니다."
-                abandonEmpty()
+                abandonEmpty(UnknownWalkingDecision.ABANDON_JOINT_MISSING)
                 return@execute
             }
             // Legacy comparison records remain separate; a fixture choice never claims live scope.
-            val binding = if (joint == null) profiles.createBinding(config, candidate, RuntimeFeatureScope.CAMERA_TRACKING) else null
-            val selected = joint?.candidate?.auxiliary ?: binding?.let { profiles.load(it) }?.candidate
-            if (!ownsPreparation(attempt) || !walkingCurrent(request)) { abandonEmpty(); return@execute }
+            val binding = try { if (joint == null) profiles.createBinding(config, candidate, RuntimeFeatureScope.CAMERA_TRACKING) else null }
+                catch (error: Throwable) { decision(request, UnknownWalkingDecision.PROFILE_THROW, walkingFailure(error)); throw error }
+            val selected = try { joint?.candidate?.auxiliary ?: binding?.let { profiles.load(it) }?.candidate }
+                catch (error: Throwable) { decision(request, UnknownWalkingDecision.PROFILE_THROW, walkingFailure(error)); throw error }
+            decision(request, UnknownWalkingDecision.PROFILE_RETURNED)
+            if (!ownsPreparation(attempt) || !walkingCurrent(request)) { abandonEmpty(UnknownWalkingDecision.ABANDON_NOT_CURRENT); return@execute }
             attempt.binding = binding
             attempt.jointChoice = joint
             val epoch = unknownServiceSequence.incrementAndGet()
-            val service = factory.createService(epoch, FastSamRuntimeOptions(
-                if (selected?.backend == RuntimeBackend.CPU) FastSamRuntimeOptions.Backend.CPU else FastSamRuntimeOptions.Backend.GPU,
-                joint?.candidate?.auxiliary?.numThreads ?:
-                    (selected?.numThreads ?: candidate.numThreads).coerceIn(1, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
-                joint == null, clock.elapsedRealtimeNanos() + 60_000_000_000L, MAX_SOURCE_AGE_MS, false, false, true),
-                listener(epoch, errorsOnMain = true))
+            noteWalking(UnknownWalkingStage.SERVICE_CREATE)
+            decision(request, UnknownWalkingDecision.PRE_CREATE)
+            val physicalNoCheck = BuildConfig.NO_DEVICE_CHECK &&
+                Build.SUPPORTED_ABIS?.firstOrNull() == "arm64-v8a" &&
+                Build.HARDWARE != "ranchu" && Build.HARDWARE != "goldfish"
+            // Do not cold-compile the auxiliary GPU delegate alongside live ARCore without
+            // a selected profile. A slow delegate open can take the only native process down.
+            val backend = selected?.backend?.let { FastSamRuntimeOptions.Backend.valueOf(it.name) }
+                ?: if (BuildConfig.NO_DEVICE_CHECK) FastSamRuntimeOptions.Backend.CPU else FastSamRuntimeOptions.Backend.GPU
+            val availableThreads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            val threads = selected?.numThreads ?: if (physicalNoCheck) 4 else candidate.numThreads
+            val options = FastSamRuntimeOptions(
+                backend,
+                joint?.candidate?.auxiliary?.numThreads ?: threads.coerceIn(1, availableThreads),
+                joint == null && (!BuildConfig.NO_DEVICE_CHECK || selected == null),
+                clock.elapsedRealtimeNanos() + 60_000_000_000L, liveSourceMaxAgeMs, false, false, true)
+            val serviceListener = listener(epoch, errorsOnMain = true)
+            decision(request, UnknownWalkingDecision.FACTORY_ENTER)
+            val service = try { factory.createWalkingService(epoch, options, serviceListener) { event, detail -> decision(request, event, detail) }
+            } catch (error: Throwable) {
+                decision(request, UnknownWalkingDecision.FACTORY_THROW, walkingFailure(error)); throw error
+            }
+            decision(request, UnknownWalkingDecision.FACTORY_RETURNED)
             attempt.service = service
-            if (!ownsPreparation(attempt) || !walkingCurrent(request)) { requestRelease(service); return@execute }
+            if (!ownsPreparation(attempt)) { decision(request, UnknownWalkingDecision.FACTORY_RESERVATION_LOST); requestRelease(service); return@execute }
+            if (!walkingCurrent(request)) { requestRelease(service); return@execute }
             unknownRuntimeStatus = "이름 없는 물체 인식 준비 중"
-            service.start().whenComplete { info, error -> mainDispatcher {
-                if (!ownsPreparation(attempt)) return@mainDispatcher
+            decision(request, UnknownWalkingDecision.START_ENTER)
+            val started = try { service.start() } catch (error: Throwable) {
+                decision(request, UnknownWalkingDecision.START_THROW, walkingFailure(error)); throw error
+            }
+            decision(request, UnknownWalkingDecision.START_RETURNED)
+            started.whenComplete { info, error -> mainDispatcher {
+                if (!ownsPreparation(attempt)) { decision(request, UnknownWalkingDecision.CALLBACK_NOT_OWNED); return@mainDispatcher }
                 val busy = VisionRuntimeFailures.busy(error)
                 if (busy != null && walkingCurrent(request)) {
                     waitForAvailability(request, service, busy)
@@ -538,7 +648,14 @@ internal class UnknownRuntimeServiceOwner(
                     info.actualBackend.name == joint.candidate.auxiliary.backend.name &&
                     info.numThreads == joint.candidate.auxiliary.numThreads
                 val workloadMatches = joint == null || request.candidate() == joint.candidate.primary
-                val current = error == null && info != null && matches && walkingCurrent(request) && workloadMatches
+                val current = when {
+                    error != null -> { decision(request, UnknownWalkingDecision.ADOPT_START_ERROR, walkingFailure(error)); false }
+                    info == null -> { decision(request, UnknownWalkingDecision.ADOPT_INFO_MISSING); false }
+                    !matches -> { decision(request, UnknownWalkingDecision.ADOPT_RUNTIME_MISMATCH); false }
+                    !walkingCurrent(request) -> false
+                    !workloadMatches -> { decision(request, UnknownWalkingDecision.ADOPT_WORKLOAD_MISMATCH); false }
+                    else -> true
+                }
                 val adopted = synchronized(ownerLock) {
                     if (current && preparation === attempt && !attempt.terminal.get() && walkingRequest === request) {
                         unknownRuntimeService = service
@@ -548,9 +665,11 @@ internal class UnknownRuntimeServiceOwner(
                         unknownLoadControl.reset()
                         unknownRuntimeStatus = "이름 없는 물체 인식 · ${info!!.actualBackend}"
                         true
-                    } else false
+                    } else { if (current) decision(request, UnknownWalkingDecision.ADOPT_SLOT_CHANGED); false }
                 }
-                if (adopted) finishPreparation(attempt) else {
+                if (adopted) { decision(request, UnknownWalkingDecision.ADOPTED); noteWalking(UnknownWalkingStage.SERVICE_ADOPTED); finishPreparation(attempt) } else {
+                    decision(request, UnknownWalkingDecision.ADOPTION_REJECTED)
+                    noteWalking(UnknownWalkingStage.ADOPTION_REJECTED, true)
                     synchronized(ownerLock) { if (walkingRequest === request) walkingRequest = null }
                     releaseUnknownLoadingService(service)
                     if (joint != null && busy == null && (!matches || error != null)) deviceTuningExecutor.execute {
@@ -563,8 +682,10 @@ internal class UnknownRuntimeServiceOwner(
                 }
             } }
         } catch (error: RuntimeException) {
+            decision(request, UnknownWalkingDecision.PREPARATION_THROW, walkingFailure(error))
+            noteWalking(UnknownWalkingStage.PREPARATION_THROW, true)
             synchronized(ownerLock) { if (walkingRequest === request) walkingRequest = null }
-            attempt.service?.let(::releaseUnknownLoadingService) ?: abandonEmpty()
+            attempt.service?.let(::releaseUnknownLoadingService) ?: abandonEmpty(UnknownWalkingDecision.PREPARATION_THROW)
             unknownRuntimeStatus = "추가 물체 인식 준비 실패: ${error.javaClass.simpleName}"
             throw error
         } }
@@ -591,6 +712,7 @@ internal class UnknownRuntimeServiceOwner(
         val reason = if (service == null || choice == null) "actual_pair_missing" else "actual_pair_retired_or_changed"
         val retiring = synchronized(ownerLock) {
             if (walkingRequest !== request) return
+            decision(request, UnknownWalkingDecision.CLEAR_PAIR_MISSING)
             walkingRequest = null
             walkingAvailability = null
             activeWalkingService = null
@@ -637,7 +759,7 @@ internal class UnknownRuntimeServiceOwner(
             if (walkingAvailability !== waiting || walkingRequest !== waiting.request) false
             else {
                 walkingAvailability = null
-                if (!retry) walkingRequest = null
+                if (!retry) { decision(walkingRequest, UnknownWalkingDecision.CLEAR_BUSY_EXPIRED); walkingRequest = null }
                 true
             }
         }
@@ -647,7 +769,9 @@ internal class UnknownRuntimeServiceOwner(
     }
 
     /** Cancel intent before native close can synchronously acknowledge while Activity is still foreground. */
-    private fun clearWalkingIntent() { synchronized(ownerLock) {
+    private fun clearWalkingIntent(reason: UnknownWalkingDecision,
+        detail: UnknownWalkingDetail = UnknownWalkingDetail.NONE) { synchronized(ownerLock) {
+        decision(walkingRequest, reason, detail)
         walkingRequest = null
         walkingAvailability = null
     } }
@@ -686,7 +810,7 @@ internal class UnknownRuntimeServiceOwner(
             }
             return
         }
-        clearWalkingIntent()
+        clearWalkingIntent(UnknownWalkingDecision.CLEAR_EXPLICIT_COMPOSITION)
         unknownJointChoice = null
         fun finishWithoutWork() = mainDispatcher {
             if (current()) onEvent(UnknownRuntimeServiceEvent.PreparationFinished)
@@ -721,7 +845,7 @@ internal class UnknownRuntimeServiceOwner(
             val selected = profile?.candidate ?: RuntimeCandidate(RuntimeBackend.GPU, primaryCandidate.numThreads)
             val restored = factory.createService(serviceEpoch,
                 FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.valueOf(selected.backend.name), selected.numThreads,
-                    profile == null, deadlineMs * 1_000_000L, MAX_SOURCE_AGE_MS, false, false, true),
+                    profile == null, deadlineMs * 1_000_000L, liveSourceMaxAgeMs, false, false, true),
                 listener(serviceEpoch, errorsOnMain = false))
             val registered = synchronized(ownerLock) {
                 if (preparation !== attempt || attempt.terminal.get() || release != null) false
@@ -755,7 +879,7 @@ internal class UnknownRuntimeServiceOwner(
                 finishPreparation(attempt); return@mainDispatcher
             }
             onEvent(UnknownRuntimeServiceEvent.CalibrationWillStart)
-            val calibrationDepth = UnknownObjectDepthPipeline(maximumSourceAgeMs = MAX_SOURCE_AGE_MS,
+            val calibrationDepth = UnknownObjectDepthPipeline(maximumSourceAgeMs = UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS,
                 elapsedRealtimeMs = clock::elapsedRealtimeMs)
             lateinit var calibration: UnknownCalibrationSession
             calibration = factory.createCalibration(UnknownCalibrationRequest(binding, primary, serviceEpoch, deadlineMs,
@@ -835,7 +959,7 @@ internal class UnknownRuntimeServiceOwner(
             failedJoint = unknownJointChoice
             unknownJointChoice = null
             activeWalkingService?.takeIf { it.service === failed }?.let {
-                if (walkingRequest === it.request) walkingRequest = null
+                if (walkingRequest === it.request) { decision(walkingRequest, UnknownWalkingDecision.CLEAR_RUNTIME_ERROR); walkingRequest = null }
                 activeWalkingService = null
             }
             unknownRuntimeService = null
@@ -879,8 +1003,20 @@ internal class UnknownRuntimeServiceOwner(
         }
     }
 
-    fun cancelCalibration(reason: String) { clearWalkingIntent(); unknownCalibration?.cancel(reason) }
-    fun releaseLoadingIfPresent() { clearWalkingIntent(); unknownLoadingService?.let(::releaseUnknownLoadingService) }
+    /** Calibration owns only explicit preparation/session work, never automatic walking intent.
+     * Teardown callers retain releaseLoadingIfPresent / releaseBeforePrimaryCalibrationAsync. */
+    fun cancelCalibration(reason: String) {
+        val loading = synchronized(ownerLock) {
+            decision(walkingRequest, UnknownWalkingDecision.CALIBRATION_ONLY_SKIP_WALKING, walkingCancellation(reason))
+            preparation?.takeIf { it.walkingRequest == null }?.let { attempt ->
+                attempt.terminal.set(true)
+                if (attempt.service == null) preparation = null
+                attempt.service
+            }
+        }
+        try { unknownCalibration?.cancel(reason) } finally { loading?.let(::requestRelease) }
+    }
+    fun releaseLoadingIfPresent() { clearWalkingIntent(UnknownWalkingDecision.CLEAR_RELEASE_LOADING); unknownLoadingService?.let(::releaseUnknownLoadingService) }
 
     /** Retires queued reservations before exposing the receipt. No thread blocks on a driver ACK.
      * A not-yet-created service can no longer register or start; its constructor has no native work.
@@ -888,6 +1024,7 @@ internal class UnknownRuntimeServiceOwner(
     fun releaseBeforePrimaryCalibrationAsync(): CompletionStage<Boolean> {
         val retiredTransfer: DetachedPair?
         val releaseAttempt = synchronized(ownerLock) {
+            decision(walkingRequest, UnknownWalkingDecision.CLEAR_PRIMARY_RELEASE)
             walkingRequest = null
             walkingAvailability = null
             activeWalkingService = null
@@ -921,7 +1058,9 @@ internal class UnknownRuntimeServiceOwner(
             }
             result.complete(error == null && !invalidationFailed)
         }
-        return result
+        return if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+            kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.boundedRelease(result,10_000L)
+        else result
     }
 
     /** Diagnostic compatibility. Android UI and metadata callbacks use the asynchronous API. */
@@ -932,6 +1071,7 @@ internal class UnknownRuntimeServiceOwner(
     /** The original detector teardown only requests auxiliary close and does not await it. */
     fun closeActiveForDetector() {
         val releaseAttempt = synchronized(ownerLock) {
+            decision(walkingRequest, UnknownWalkingDecision.CLEAR_DETECTOR_CLOSE)
             walkingRequest = null
             walkingAvailability = null
             activeWalkingService = null
@@ -940,5 +1080,7 @@ internal class UnknownRuntimeServiceOwner(
         try { invalidateObservations() } finally { releaseAttempt?.let(::startRelease) }
     }
 
-    private companion object { const val MAX_SOURCE_AGE_MS = 800L }
+    private companion object {
+        val liveSourceMaxAgeMs = UnknownObjectFeedbackPolicy.liveSourceMaxAgeMs(BuildConfig.NO_DEVICE_CHECK)
+    }
 }

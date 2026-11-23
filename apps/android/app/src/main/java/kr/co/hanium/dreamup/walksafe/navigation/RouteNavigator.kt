@@ -41,6 +41,10 @@ private const val MINIMUM_CONTEXT_TRAVEL_ALLOWANCE_M = 3.0
 // S08-18-F1: the turn sentence while the bearing is held near an unpassed guide. It is relative to
 // the route, like the ordinary "경로 기준으로 ..." turn, and carries no clock or facing claim.
 private const val NEAR_PENDING_TURN_PREFIX = "안내 지점 부근입니다. 경로 기준으로 "
+private const val NO_CHECK_TURN_RADIUS_M = 10.0
+private const val NO_CHECK_BRANCH_TURN_HOLD_MS = 3_000L
+private const val CROSSWALK_PASSAGE_RECHECK_MS = 8_000L
+private const val CROSSWALK_PASSAGE_WITNESS_MS = 4_000L
 // S08-20 (nav-F9): beside the route the only action is one that does not move the user. It asks for
 // guidance again ("다음 안내 알려줘"), which needs no pending decision, like the unknown-facing request.
 private const val BESIDE_ROUTE_ACTION = "잠시 멈춰 주변 보행로를 확인한 뒤 다시 안내를 요청해 주세요."
@@ -69,6 +73,8 @@ data class RouteNavigatorConfig(
     /** Base confirmation window; the Android walking composition selects three consecutive windows. */
     val directionRecheckGraceMs: Long = 1_500L,
     /** Shorter silence after a delivered clock direction; recovery/other notices keep their cadence. */
+    /** No-check clone test only: LOW matching and 10 m guide vicinity; not a positioning bypass. */
+    val noCheckNavigationTest: Boolean = false,
     val facingGuidanceIntervalMs: Long = 2_000L,
     val periodicFacingGuidanceIntervalMs: Long = 5_000L,
 )
@@ -109,6 +115,7 @@ data class RouteNavigatorUpdate(
     val facingDiagnostic: RouteFacingSpeechDiagnostic? = null,
     /** S08-30: optional non-relative explanation, offered only after this action completes. */
     val infoUtterance: RouteInformationUtterance? = null,
+    val revokedSpeechCueToken: RouteSpeechCueToken? = null,
 ) {
     val userDecisionRequired: Boolean
         get() = pendingUserDecision != null
@@ -151,7 +158,7 @@ class RouteNavigator(
         require(config.maximumArrivalSampleGapMs > 0L)
         require(config.minimumArrivalDwellMs >= 0L)
     }
-    private val routeAlignmentSelector = RouteAlignmentSelector()
+    private val routeAlignmentSelector = RouteAlignmentSelector(config.noCheckNavigationTest)
     private val routeCorridorMatcher = RouteCorridorMatcher(
         RouteCorridorMatcherConfig(
             progressSigmaM = config.maximumProgressAdvanceM.coerceAtLeast(1.0),
@@ -218,6 +225,7 @@ class RouteNavigator(
     private var latestUpdateNowMs: Long? = null
     private var latestRouteBearingDeg: Float? = null
     private var guideProgressDistancesM: List<Double?> = emptyList()
+    private var directionalCrosswalkTurns: List<RouteDirectionalTurn?> = emptyList()
     private var cueRevision = 0L
     private var offeredSpeechCue: RouteSpeechCueToken? = null
     private var offeredFacingMessage: String? = null
@@ -254,6 +262,9 @@ class RouteNavigator(
     private var lastCompletedInitialJoinReference: CompletedRouteSpeechCue? = null
     private var lastDeliveredDirectionCue: CompletedRouteSpeechCue? = null
     private var routeGeometryRecovery: RouteGeometryRecoveryEpisode? = null
+    private var branchRecoveryFixesRemaining = 0
+    private var branchTurnValidUntilMs: Long? = null
+    private var crosswalkPassage: DirectionalCrosswalkPassage? = null
     private var speechRetryNotBeforeMs: Long? = null
     private var includeRouteStartSummary = false
     private var manualGuidancePending = false
@@ -264,6 +275,7 @@ class RouteNavigator(
     private var stationaryJumpAnchor: StationaryJumpAnchor? = null
     /** S07-15: measurement time of the accepted progress passed to the matcher as its prior reference. */
     private var lastAcceptedProgress: Pair<Double, Long>? = null
+    private var lastAcceptedSegmentIndex: Int? = null
     /** S07-15 (R7): the last accepted sample came after a long gap and only realigned. */
     private var realigningAfterGap = false
 
@@ -303,6 +315,8 @@ class RouteNavigator(
         lastGuidanceAtMs = null
         lastDeliveredDirectionCue = null
         routeGeometryRecovery = null
+        branchRecoveryFixesRemaining = 0
+        branchTurnValidUntilMs = null
         offRouteSampleCount = 0
         lastOffRouteCandidateAtMs = null
         arrivalSampleCount = 0
@@ -330,6 +344,15 @@ class RouteNavigator(
         routeCorridorMatcher.reset()
         latestRouteBearingDeg = null
         guideProgressDistancesM = resolveGuideProgressDistances(installedRoute)
+        directionalCrosswalkTurns = if (config.noCheckNavigationTest && installedRoute.summary.distanceM > 0) {
+            val geometry = requireNotNull(routeGeometry)
+            val scale = geometry.totalM / installedRoute.summary.distanceM
+            installedRoute.guidePoints.mapIndexed { index, guide ->
+                val hour = guide.directionalCrosswalkHour() ?: return@mapIndexed null
+                val stationM = guideProgressDistancesM[index]?.times(scale) ?: return@mapIndexed null
+                geometry.directionalCrosswalkTurn(guide.point, stationM, hour)
+            }
+        } else emptyList()
         includeRouteStartSummary = announceStartSummary && installedRoute.guidePoints.withIndex().any { (index, guide) ->
             isDepartureGuide(guide, guideProgressDistancesM.getOrNull(index))
         }
@@ -340,6 +363,7 @@ class RouteNavigator(
         lastStepProgressM = null
         stationaryJumpAnchor = null
         lastAcceptedProgress = null
+        lastAcceptedSegmentIndex = null
         realigningAfterGap = false
         invalidateSpeechCue()
     }
@@ -369,6 +393,8 @@ class RouteNavigator(
         lastGuidanceAtMs = null
         lastDeliveredDirectionCue = null
         routeGeometryRecovery = null
+        branchRecoveryFixesRemaining = 0
+        branchTurnValidUntilMs = null
         offRouteSampleCount = 0
         lastOffRouteCandidateAtMs = null
         arrivalSampleCount = 0
@@ -396,6 +422,7 @@ class RouteNavigator(
         routeCorridorMatcher.reset()
         latestRouteBearingDeg = null
         guideProgressDistancesM = emptyList()
+        directionalCrosswalkTurns = emptyList()
         includeRouteStartSummary = false
         completedSpeechCues.clear()
         lastCompletedInitialJoinReference = null
@@ -404,6 +431,7 @@ class RouteNavigator(
         lastStepProgressM = null
         stationaryJumpAnchor = null
         lastAcceptedProgress = null
+        lastAcceptedSegmentIndex = null
         realigningAfterGap = false
         invalidateSpeechCue()
     }
@@ -493,6 +521,7 @@ class RouteNavigator(
     /** Fresh measured reversal is hard; loss of precision or a coarse UNKNOWN alone is soft. */
     @Synchronized
     fun hasHardInvalidatedDirectionClaim(nowMs: Long, observation: RouteFacingObservation?): Boolean {
+        if (offeredSpeechCue?.isMappedTurn == true) return false
         val currentRoute = route ?: return false
         val context = latestGuidanceContext ?: return false
         if (context.routeRevision != routeRevision || nowMs < 0L || latestUpdateNowMs?.let { nowMs < it } == true) return true
@@ -532,12 +561,14 @@ class RouteNavigator(
             (fresh.direction == previous.facing.direction.reversed() || previous.facing.commandReversedBy(fresh)))
     }
 
-    /** Retire claims before an owner/hard-fault cancellation can deliver a late DONE callback. */
+    /** Retire compass claims; a sensor-only fault need not cut speech that makes no facing claim. */
     @Synchronized
-    fun invalidateDirectionClaim() {
+    fun invalidateDirectionClaim(preserveMappedTurn: Boolean = false): Boolean {
         resetDirectionRecheckGrace()
         resetClockSector()
+        if (preserveMappedTurn && offeredSpeechCue?.isMappedTurn == true) return pendingSpeechCue?.isMappedTurn != true
         invalidateSpeechCue()
+        return true
     }
 
     /** A replaced audio actuator retires its output, while the same sensor fault keeps its age. */
@@ -658,6 +689,9 @@ class RouteNavigator(
      */
     @Synchronized
     fun onPositioningEvidenceInterrupted() {
+        branchRecoveryFixesRemaining = 0
+        crosswalkPassage = null
+        branchTurnValidUntilMs = null
         beginAutomaticPositionRecovery()
         resetDirectionRecheckGrace()
         routeAlignmentSelector.reset()
@@ -745,6 +779,61 @@ class RouteNavigator(
             latestRouteMatchRouteRevision != routeRevision
         ) return null
         return latestRouteMatch
+    }
+
+    /** Fixed, coordinate-free fields for the field log; eligibility is shared with cue selection. */
+    @Synchronized
+    internal fun noCheckTurnDecision(update: RouteNavigatorUpdate, nowMs: Long): Map<String, Any?>? {
+        if (!config.noCheckNavigationTest) return null
+        val currentRoute = route ?: return null
+        val guide = currentRoute.guidePoints.getOrNull(nextGuideIndex)
+        val sample = latestLocationSample?.takeIf { latestUpdateNowMs == nowMs }
+        val match = latestRouteMatch.takeIf { sample != null }
+        val distanceM = if (guide != null && sample != null) sample.turnRadiusDistanceM(guide.point) else null
+        val crosswalkTurn = directionalCrosswalkTurns.getOrNull(nextGuideIndex)
+        val cornerDistanceM = if (crosswalkTurn != null && sample != null) sample.turnRadiusDistanceM(crosswalkTurn.point) else null
+        val rawTurnDistanceM = if (guide?.directionalCrosswalkHour() != null && sample != null) {
+            val point = crosswalkTurn?.point ?: guide.point
+            haversineMeters(sample.rawLocation.latitude, sample.rawLocation.longitude, point.latitude, point.longitude)
+        } else null
+        val orderedTurnDistanceM = crosswalkTurn?.let { turn -> match?.geometricProgressM?.let { turn.progressM - it } }
+        val context = latestGuidanceContext
+        val token = update.speechCueToken ?: pendingSpeechCue
+        val reason = when {
+            update.reason == "mapped_turn_branch_hold" -> "retained_same_turn"
+            update.reason == "crosswalk_passage_wait" || update.reason == "crosswalk_passage_recheck" -> update.reason
+            update.userDecisionRequired || update.offRoute || update.arrived -> "route_safety_decision"
+            initialRouteJoinPending -> "initial_route_join_pending"
+            match?.isBranchPending() == true && update.reason == "guidance_branch_stabilizing" ->
+                if (update.revokedSpeechCueToken?.isMappedTurn == true) "turn_hold_unverified" else "branch_change_pending"
+            else -> noCheckTurnPositionRejection(guide, sample, nowMs) ?: when {
+                (cornerDistanceM ?: distanceM)?.insideNoCheckTurnRadius() != true -> "outside_turn_radius"
+                crosswalkTurn != null && orderedTurnDistanceM?.let { abs(it).insideNoCheckTurnRadius() } != true ->
+                    "outside_ordered_turn"
+                context == null || context.instruction.guideIndex != nextGuideIndex -> "no_current_turn_context"
+                context.alignment.lateralOffsetBeyondUncertainty -> "beside_route"
+                !context.supportsTurnApproach() -> "turn_context_unsupported"
+                token?.isCrosswalkApproach == true && context.instruction.crosswalkTurnAction -> "crosswalk_turn_selected"
+                token?.isMappedTurn == true && context.instruction.directionalCrosswalkApproach -> "crosswalk_approach_selected"
+                token != null -> "turn_selected"
+                else -> update.reason
+            }
+        }
+        return mapOf(
+            "route_revision" to routeRevision,
+            "reason" to reason,
+            "mode" to update.reason,
+            "guide_index" to nextGuideIndex.takeIf { guide != null },
+            "turn_type" to guide?.turnType,
+            "distance_m" to distanceM?.let { kotlin.math.round(it * 10.0) / 10.0 },
+            "turn_vertex_distance_m" to cornerDistanceM?.let { kotlin.math.round(it * 10.0) / 10.0 },
+            "raw_turn_distance_m" to rawTurnDistanceM?.let { kotlin.math.round(it * 10.0) / 10.0 },
+            "ordered_turn_distance_m" to orderedTurnDistanceM?.let { kotlin.math.round(it * 10.0) / 10.0 },
+            "segment_index" to match?.segmentIndex,
+            "candidate_segment_index" to match?.competingSegmentIndex,
+            "gate_reason" to match?.reason?.name,
+            "cue_id" to token?.let { "${it.routeRevision}:${it.cueRevision}" },
+        )
     }
 
     /** Speech readiness of a coarse raw reference, never a route-progress or arrival grant. */
@@ -907,6 +996,7 @@ class RouteNavigator(
             token == completedSpeechCue || token.routeRevision != routeRevision || token.routeId != activeRouteId ||
             !canDeliverRouteGuidance()
         ) return false
+        if (token.isMappedTurn && branchTurnValidUntilMs?.let { nowMs >= it } == true) return false
         return !token.requiresFacingEvidence || (directionRecheckEpisode?.let { nowMs < it.deadlineMs } != false &&
             routeGeometryRecovery?.let { nowMs < it.deadlineMs } != false)
     }
@@ -915,15 +1005,15 @@ class RouteNavigator(
     @Synchronized
     fun acknowledgeInstruction(update: RouteNavigatorUpdate, spokenAtMs: Long) {
         if (update.instruction == null) return
-        if (update.reason != "route_guidance") {
+        val token = update.speechCueToken ?: run {
             lastGuidanceAtMs = spokenAtMs
             return
         }
-        val token = update.speechCueToken ?: return
         if (token != offeredSpeechCue || token == failedSpeechCue || token == completedSpeechCue ||
             token.routeRevision != routeRevision || token.routeId == null || token.routeId != activeRouteId ||
             !canDeliverRouteGuidance()
         ) return
+        if (token.isMappedTurn && branchTurnValidUntilMs?.let { spokenAtMs >= it } == true) return
         // DONE is delivery, never a measurement or an extension of the sensor grace.
         if (token.requiresFacingEvidence && (directionRecheckEpisode?.let { spokenAtMs >= it.deadlineMs } == true ||
                 routeGeometryRecovery?.let { spokenAtMs >= it.deadlineMs } == true)
@@ -1026,13 +1116,16 @@ class RouteNavigator(
     private fun canDeliverRouteGuidance(): Boolean =
         (!initialRouteJoinPending || latestGuidanceContext?.initialJoinReference == true) &&
             ((latestGuidanceSourceAllowed && (allowDegradedRouteGuidance || !positioningEvidenceInterrupted)) ||
-                latestGuidanceContext?.directionOnly == true) &&
+                latestGuidanceContext?.directionOnly == true ||
+                (branchTurnValidUntilMs != null && pendingSpeechCue?.isMappedTurn == true && !positioningEvidenceInterrupted)) &&
             !offRouteGuidanceSuspended && pendingDecision == null
 
     /** The output owner must call this with fresh sensor evidence immediately before playback. */
     @Synchronized
     fun isInstructionStartContextCurrent(update: RouteNavigatorUpdate, nowMs: Long): Boolean {
         val token = update.speechCueToken ?: return false
+        // A retained crossing reference can finish, but cannot begin on a tentative match.
+        if (token.isCrosswalkApproach && branchTurnValidUntilMs != null) return false
         return token == pendingSpeechCue && token == offeredSpeechCue &&
             currentGuidanceContext(nowMs)?.let(::offeredContextStillSupports) == true
     }
@@ -1056,11 +1149,16 @@ class RouteNavigator(
             (context.initialJoinReference && token.distanceBand != routeGuidanceDistanceBand(context.instruction.distanceM) &&
                 !initialJoinDistanceStillSupported(context))
         ) return false
+        // The mapped maneuver makes no claim about the user's facing, but is still an action.
+        if (token.isMappedTurn) return !token.requiresFacingEvidence && offeredContextStillSupports(context)
         // This sentence has no relative direction or movement claim. All route, decision,
         // location-age and context checks above still apply; compass rotation cannot falsify it.
         if (context.instruction.destinationNotice) return offeredDestinationNotice
         if (context.instruction.passageConfirmation) {
             return !token.requiresFacingEvidence && offeredFacing == null && !offeredDestinationNotice
+        }
+        if (context.supportsTurnApproach()) {
+            return !token.requiresFacingEvidence && offeredContextStillSupports(context)
         }
         if (hasFreshDirectionStartAuthorization(token, nowMs)) {
             // A proof is never a cached permission to START against a newer BAD or different cue.
@@ -1378,7 +1476,8 @@ class RouteNavigator(
         facingObservation: RouteFacingObservation? = null,
         facingUnavailableReason: RouteCompassHeadingReason? = null,
     ): RouteNavigatorUpdate {
-        return updateInternal(
+        val previousSpeech = pendingSpeechCue
+        val update = updateInternal(
             location = location,
             nowMs = nowMs,
             requestInFlight = requestInFlight,
@@ -1387,6 +1486,9 @@ class RouteNavigator(
             facingObservation = facingObservation,
             facingUnavailableReason = facingUnavailableReason,
         ).withInformationCancellation()
+        return if (update.cancelStaleNavigationSpeech && previousSpeech != null) {
+            update.copy(revokedSpeechCueToken = previousSpeech)
+        } else update
     }
 
     private fun updateInternal(
@@ -1425,6 +1527,7 @@ class RouteNavigator(
             )
         }
         latestGuidanceContext = null
+        branchTurnValidUntilMs = null
         if (!timeRegressed && !currentSample) {
             onPositioningEvidenceInterrupted()
             return RouteNavigatorUpdate(
@@ -1470,11 +1573,14 @@ class RouteNavigator(
         latestRouteMatchInputElapsedRealtimeMs = unsnappedPosition.elapsedRealtimeMs
         latestRouteMatchRouteRevision = routeRevision
         val acceptedMatch = routeMatch.takeIf {
-            it.quality == RouteMatchQuality.HIGH || it.quality == RouteMatchQuality.MEDIUM
+            it.usableForNavigation(config.noCheckNavigationTest)
         }
         if (acceptedMatch == null || navigationOnlyPosition) interruptPassedTurnEvidence()
         latestRouteMatchUsableForGuidance = acceptedMatch != null
         if (acceptedMatch != null) positioningEvidenceInterrupted = false
+        if ((acceptedMatch == null && !routeMatch.isBranchPending()) || navigationOnlyPosition) {
+            crosswalkPassage?.witness = null
+        }
         val alignment = routeAlignmentSelector.select(
             currentRoute, unsnappedPosition, routeMatch, nowMs, config.offRouteDistanceM,
         )
@@ -1549,6 +1655,7 @@ class RouteNavigator(
         } ?: GapRealignment.NONE
         if (acceptedGeometricProgressM != null && !navigationOnlyPosition) {
             lastAcceptedProgress = acceptedGeometricProgressM to unsnappedPosition.elapsedRealtimeMs
+            lastAcceptedSegmentIndex = acceptedMatch.segmentIndex
         }
         if (acceptedGeometricProgressM != null) {
             if (!navigationOnlyPosition) matchedGeometricProgressM = acceptedGeometricProgressM
@@ -1654,8 +1761,12 @@ class RouteNavigator(
                 arrivalSampleCount = 0
             }
         }
+        // A qualified route snap is not enough to consume a guide when the nearby geometry
+        // still supports a different branch. Apply the same veto to automatic arrival.
+        val guideProgressUnambiguous = !config.noCheckNavigationTest ||
+            alignment.diagnostic.reason != RouteAlignmentReason.BRANCH_AMBIGUOUS
         val arrivalEvidence = authoritativeArrivalEvidence && acceptedMatch != null && arrivalRecheckArmed &&
-            !stationaryGnssJump && !stationaryJumpUnresolved && gapRealignment != GapRealignment.HOLD
+            guideProgressUnambiguous && !stationaryGnssJump && !stationaryJumpUnresolved && gapRealignment != GapRealignment.HOLD
         val offRouteCandidate = distanceToRouteM - unsnappedPosition.horizontalAccuracyM > config.offRouteDistanceM
         if (offRouteCandidate) interruptPassedTurnEvidence()
         if (!allowDegradedRouteGuidance) {
@@ -1736,6 +1847,43 @@ class RouteNavigator(
         val diagnosticOffRoute = allowDegradedRouteGuidance &&
             offRouteSampleCount >= config.offRouteConfirmSamples.coerceAtLeast(1)
 
+        if (config.noCheckNavigationTest) {
+            if (acceptedMatch == null && routeMatch.isBranchPending()) {
+                branchRecoveryFixesRemaining = 2
+                resetRewindEvidence()
+                crosswalkPassage?.takeIf { it.guideIndex == nextGuideIndex && it.waitingSinceMs != null }?.let {
+                    return crosswalkWaitUpdate(it, nowMs, alignment.diagnostic)
+                }
+                val holdUntil = previousGuidanceContext?.let {
+                    retainedBranchTurnDeadline(currentRoute, it, sample, nowMs, routeMatch)
+                }
+                if (holdUntil != null) {
+                    branchTurnValidUntilMs = holdUntil
+                    latestGuidanceContext = previousGuidanceContext
+                    return RouteNavigatorUpdate(null, false, false, false, "mapped_turn_branch_hold",
+                        speechCueToken = pendingSpeechCue, routeAlignmentDiagnostic = alignment.diagnostic)
+                }
+                val cancel = pendingSpeechCue != null
+                resetDirectionRecheckGrace()
+                resetClockSector()
+                invalidateSpeechCue()
+                return RouteNavigatorUpdate(null, false, false, false, "guidance_branch_stabilizing",
+                    cancelStaleNavigationSpeech = cancel, routeAlignmentDiagnostic = alignment.diagnostic)
+            }
+            if (branchRecoveryFixesRemaining > 0) {
+                if (acceptedMatch != null && !navigationOnlyPosition) branchRecoveryFixesRemaining--
+                else branchRecoveryFixesRemaining = 2
+            }
+        }
+        // Don't let a missing bearing produce an old clock or evade the passage timeout.
+        if (!latestGuidanceSourceAllowed &&
+            (pendingDecision == null || pendingDecision == RouteNavigatorUserDecision.LOCATION_RECHECK)
+        ) {
+            crosswalkPassage?.takeIf { it.guideIndex == nextGuideIndex && it.waitingSinceMs != null }?.let {
+                return crosswalkWaitUpdate(it, nowMs, alignment.diagnostic)
+            }
+        }
+
         if (!latestGuidanceSourceAllowed || alignment.diagnostic.reason == RouteAlignmentReason.DEPARTURE_CONNECTOR) {
             resetRewindEvidence()
             interruptPassedTurnEvidence()
@@ -1770,18 +1918,30 @@ class RouteNavigator(
             )
         }
 
-        val guideRestored = !navigationOnlyPosition && !stationaryGnssJump && gapRealignment != GapRealignment.HOLD && restorePassedGuides(
+        if (!guideProgressUnambiguous) crosswalkPassage?.witness = null
+        val crosswalkBeforeAdvance = crosswalkPassage
+        val guideRestored = guideProgressUnambiguous && !navigationOnlyPosition && !stationaryGnssJump &&
+            gapRealignment != GapRealignment.HOLD && restorePassedGuides(
             currentRoute, guidanceLocation, progressDistanceM,
             minOf(location.elapsedRealtimeMs, unsnappedPosition.elapsedRealtimeMs),
         )
-        val guideAdvanced = (!navigationOnlyPosition && !stationaryGnssJump && gapRealignment != GapRealignment.HOLD && advancePassedGuides(
+        val guideAdvanced = (guideProgressUnambiguous && !navigationOnlyPosition && !stationaryGnssJump &&
+            gapRealignment != GapRealignment.HOLD && advancePassedGuides(
             currentRoute, guidanceLocation, location, progressDistanceM, acceptedMatch != null,
             testGuidanceProjection != null, holdProtectedGuides = stationaryJumpUnresolved,
-            maximumGuidesPassed = if (gapRealignment == GapRealignment.RESUME) 1 else Int.MAX_VALUE,
+            maximumGuidesPassed = if (config.noCheckNavigationTest || gapRealignment == GapRealignment.RESUME) 1 else Int.MAX_VALUE,
         )) || guideRestored
         if (stationaryJumpUnresolved && !allowDegradedRouteGuidance &&
             protectedGuidePassageClaimed(currentRoute, guidanceLocation)
         ) return stationaryJumpLocationRecheckUpdate()
+        val crosswalkPassed = crosswalkBeforeAdvance != null && nextGuideIndex > crosswalkBeforeAdvance.guideIndex
+        if (crosswalkPassed && crosswalkBeforeAdvance?.recheckPublished == true &&
+            pendingDecision == RouteNavigatorUserDecision.LOCATION_RECHECK && !deviationSuspectedLatched) {
+            updatePendingDecision(null)
+        }
+        crosswalkPassage?.takeIf { it.guideIndex == nextGuideIndex && it.waitingSinceMs != null }?.let {
+            return crosswalkWaitUpdate(it, nowMs, alignment.diagnostic)
+        }
         val guideInstruction = instructionForCurrentGuide(currentRoute, guidanceLocation,
             speechProgressM = if (navigationOnlyPosition) guidanceProgressM else progressDistanceM,
             allowPassageConfirmation = !navigationOnlyPosition).let { instruction ->
@@ -1838,8 +1998,9 @@ class RouteNavigator(
             recentMovementSpeedMps = recentMovementSpeedMps,
         )
         latestGuidanceContext = context
-        return offerGuidance(currentRoute, context, nowMs, facingObservation, guideAdvanced, cancelPassedSpeech,
+        val update = offerGuidance(currentRoute, context, nowMs, facingObservation, guideAdvanced, cancelPassedSpeech,
             passageConfirmationChanged = passageConfirmationChanged, facingUnavailableReason = facingUnavailableReason)
+        return if (crosswalkPassed) update.copy(reason = "crosswalk_passed") else update
     }
 
     /** Retries delivery from existing evidence without observing another position or advancing it. */
@@ -1869,6 +2030,7 @@ class RouteNavigator(
     ): RouteNavigatorUpdate? {
         val currentRoute = route ?: return informationCancellationUpdateOrNull()
         val context = currentGuidanceContext(nowMs) ?: return informationCancellationUpdateOrNull()
+        if (branchTurnValidUntilMs != null) return informationCancellationUpdateOrNull()
         return offerGuidance(currentRoute, context, nowMs, facingObservation,
             facingUnavailableReason = facingUnavailableReason, firstBadAtMs = firstBadAtMs)
             .withInformationCancellation()
@@ -1883,6 +2045,10 @@ class RouteNavigator(
     ): RouteNavigatorUpdate? {
         val currentRoute = route ?: return informationCancellationUpdateOrNull()
         val context = currentGuidanceContext(nowMs) ?: return informationCancellationUpdateOrNull()
+        if (branchTurnValidUntilMs != null) {
+            manualGuidancePending = true
+            return informationCancellationUpdateOrNull()
+        }
         return offerGuidance(currentRoute, context, nowMs, facingObservation, forceRepeat = true,
             facingUnavailableReason = facingUnavailableReason).withInformationCancellation()
     }
@@ -1926,7 +2092,7 @@ class RouteNavigator(
             (context.directionOnly || context.instruction.guideIndex == currentGuideIndex) &&
             canDeliverRouteGuidance() && latestUpdateNowMs?.let { nowMs < it } != true &&
             context.rawLocation.hasCurrentCoordinates(nowMs) && context.guidanceLocation.hasCurrentCoordinates(nowMs) &&
-            !context.mayHaveReachedTheNextBranch(nowMs)
+            (branchTurnValidUntilMs?.let { nowMs < it } ?: !context.mayHaveReachedTheNextBranch(nowMs))
     }
 
     /**
@@ -1962,7 +2128,24 @@ class RouteNavigator(
     ): RouteNavigatorUpdate {
         val guideInstruction = context.instruction
         val hadPendingDirection = pendingSpeechCue != null
-        val hardDirectionChange = hasHardInvalidatedDirectionClaim(nowMs, facingObservation)
+        val turnApproach = context.supportsTurnApproach()
+        val isMappedTurn = turnApproach && guideInstruction.mappedTurn
+        if (guideInstruction.directionalCrosswalkApproach && !turnApproach) {
+            val cancel = cancelPassedSpeech || pendingSpeechCue != null
+            invalidateSpeechCue()
+            return RouteNavigatorUpdate(null, false, context.offRoute, false, "crosswalk_approach_unverified",
+                cancelStaleNavigationSpeech = cancel, routeAlignmentDiagnostic = context.alignment.diagnostic)
+        }
+        if (branchRecoveryFixesRemaining > 0 && !turnApproach && !guideInstruction.destinationNotice) {
+            val cancel = cancelPassedSpeech || pendingSpeechCue != null
+            if (offeredSpeechCue != null) invalidateSpeechCue()
+            if (forceRepeat) manualGuidancePending = true
+            return RouteNavigatorUpdate(null, false, context.offRoute, false, "guidance_branch_stabilizing",
+                cancelStaleNavigationSpeech = cancel, routeAlignmentDiagnostic = context.alignment.diagnostic)
+        }
+        val enteringTurnApproach = turnApproach && (offeredGuidanceContext?.instruction?.turnApproach != true ||
+            offeredSpeechCue?.isMappedTurn != isMappedTurn)
+        val hardDirectionChange = !turnApproach && hasHardInvalidatedDirectionClaim(nowMs, facingObservation)
         if (hardDirectionChange) {
             resetDirectionRecheckGrace()
             invalidateSpeechCue()
@@ -1981,19 +2164,29 @@ class RouteNavigator(
         val alignmentDiagnostic = context.alignment.diagnostic
         // S08-18-F1: the held bearing only waits for passage; the turn itself is still due.
         val nearPendingTurn = !context.directionOnly && !guideInstruction.passageConfirmation &&
-            alignmentDiagnostic.reason == RouteAlignmentReason.TURN_PASSAGE_PENDING
+            (turnApproach || alignmentDiagnostic.reason == RouteAlignmentReason.TURN_PASSAGE_PENDING)
         // S08-20: beside the route the progress direction is only described; no movement or turn
         // command is given from a position whose way onto the route is unknown.
         val besideRoute = !context.directionOnly && !guideInstruction.passageConfirmation &&
             context.alignment.lateralOffsetBeyondUncertainty
+        if (guideInstruction.turnApproach && !turnApproach && !besideRoute) {
+            val cancelSpeech = pendingSpeechCue != null
+            invalidateSpeechCue()
+            return RouteNavigatorUpdate(null, false, context.offRoute, false, "route_match_untrusted",
+                cancelStaleNavigationSpeech = cancelSpeech, routeAlignmentDiagnostic = alignmentDiagnostic)
+        }
         val relativeDirectionEligible = !guideInstruction.passageConfirmation &&
             !guideInstruction.destinationNotice && !nearPendingTurn && !besideRoute
-        val grace = observeDirectionContinuity(context, nowMs, facingObservation, freshFacing,
+        val grace = if (isMappedTurn) {
+            // Movement at this ordered guide depends on the matched route, not compass state.
+            if (enteringTurnApproach) resetDirectionRecheckGrace()
+            DirectionContinuity()
+        } else observeDirectionContinuity(context, nowMs, facingObservation, freshFacing,
             relativeDirectionEligible, firstBadAtMs, facingUnavailableReason)
         val facing = grace.retainedFacing ?: if (grace.withholdFreshReference)
             freshFacing.copy(direction = RouteFacingDirection.UNKNOWN) else freshFacing
         val facingClockHour = facing.clockHour.takeUnless {
-            guideInstruction.passageConfirmation || guideInstruction.destinationNotice
+            guideInstruction.passageConfirmation || guideInstruction.destinationNotice || turnApproach
         }
         val facingClockRange = facing.clockRange.takeUnless {
             guideInstruction.passageConfirmation || guideInstruction.destinationNotice || nearPendingTurn
@@ -2010,6 +2203,8 @@ class RouteNavigator(
         val unavailableRecovery = if (compassAvailable) "" else facingUnavailableReason?.spokenRecovery().orEmpty()
         val facingMessage = when {
             guideInstruction.passageConfirmation || guideInstruction.destinationNotice -> ""
+            isMappedTurn -> ""
+            turnApproach -> NEAR_PENDING_TURN_PREFIX
             magneticRecovery.isNotEmpty() -> magneticRecovery
             context.initialJoinReference -> initialRouteJoinReferenceInstruction(
                 facing, compassAvailable, guideInstruction.distanceM,
@@ -2028,9 +2223,13 @@ class RouteNavigator(
                 facingClockHour, alignmentDiagnostic.reason, unavailableRecovery,
             )
         }
-        val distanceBand = routeGuidanceDistanceBand(guideInstruction.distanceM)
+        // This reference never speaks a distance. Moving within the same crossing's radius
+        // must not reissue it just because an unspoken distance moved to a different band.
+        val distanceBand = routeGuidanceDistanceBand(
+            guideInstruction.distanceM.takeUnless { guideInstruction.directionalCrosswalkApproach },
+        )
         val spokenFacingDirection = when {
-            guideInstruction.passageConfirmation || guideInstruction.destinationNotice -> null
+            guideInstruction.passageConfirmation || guideInstruction.destinationNotice || turnApproach -> null
             magneticRecovery.isNotEmpty() -> RouteFacingDirection.UNKNOWN
             !nearPendingTurn && !hasFacingReference -> RouteFacingDirection.UNKNOWN
             else -> facing.direction
@@ -2038,9 +2237,9 @@ class RouteNavigator(
         val cueKey = CompletedRouteSpeechCue(guideInstruction.guideIndex, distanceBand, context.directionOnly,
             spokenFacingDirection,
             facingClockHour, guideInstruction.destinationNotice, besideRoute,
-            recoveryExplanation = magneticRecovery.isNotEmpty() &&
+            recoveryExplanation = !turnApproach && magneticRecovery.isNotEmpty() &&
                 !guideInstruction.passageConfirmation && !guideInstruction.destinationNotice,
-            clockRange = facingClockRange)
+            clockRange = facingClockRange, isMappedTurn = isMappedTurn)
         // Fresh, usable turns must not restart an already playing sentence on the same guide.
         // The playback-start guard still rejects a queued cue with a changed direction.
         // Losing a supported direction revokes it immediately. A neighbouring supported range
@@ -2062,13 +2261,15 @@ class RouteNavigator(
         val staleRecoveryExplanation = !nearPendingTurn && !guideInstruction.passageConfirmation &&
             !guideInstruction.destinationNotice && offeredFacing?.hasClockReference == false && hasFacingReference
         val facingEvidenceLost = hardDirectionChange || grace.revoked || grace.problemTransition || initialReferenceChanged || staleRecoveryExplanation ||
-            (!guideInstruction.passageConfirmation && !guideInstruction.destinationNotice &&
+            (!turnApproach && !guideInstruction.passageConfirmation && !guideInstruction.destinationNotice &&
                 grace.retained == null && offeredFacing?.losesEvidenceTo(measuredFacing, facing) == true)
         if (grace.problemTransition) invalidateSpeechCue()
         if (pendingSpeechCue?.let {
                 it.routeRevision == context.routeRevision &&
-                    (it.directionOnly || it.guideIndex == guideInstruction.guideIndex)
+                    (it.directionOnly || it.guideIndex == guideInstruction.guideIndex) &&
+                    it.isMappedTurn == isMappedTurn
             } == true && !facingEvidenceLost && offeredDestinationNotice == guideInstruction.destinationNotice &&
+            offeredGuidanceContext?.instruction?.turnApproach == guideInstruction.turnApproach &&
             lastOfferedBesideRoute == besideRoute
         ) {
             if (forceRepeat) manualGuidancePending = true
@@ -2079,7 +2280,8 @@ class RouteNavigator(
         // replacement available even when the previous sentence completed or awaits retry.
         val besideSafetyChanged = lastOfferedBesideRoute?.let { it != besideRoute } == true
         if (previousCue?.guideIndex == guideInstruction.guideIndex &&
-            speechRetryNotBeforeMs?.let { nowMs < it } == true && !besideSafetyChanged && !grace.problemTransition
+            speechRetryNotBeforeMs?.let { nowMs < it } == true && !besideSafetyChanged &&
+            !grace.problemTransition && !enteringTurnApproach
         ) {
             return RouteNavigatorUpdate(null, false, context.offRoute, false, "guidance_retry_wait",
                 cancelStaleNavigationSpeech = facingEvidenceLost,
@@ -2088,6 +2290,7 @@ class RouteNavigator(
         val sameCue = previousCue != null && previousCue.guideIndex == guideInstruction.guideIndex &&
             previousCue.distanceBand == distanceBand && previousCue.directionOnly == context.directionOnly &&
             offeredDestinationNotice == guideInstruction.destinationNotice &&
+            previousCue.isMappedTurn == isMappedTurn &&
             lastOfferedBesideRoute == besideRoute &&
             offeredFacingMessage == facingMessage &&
             offeredPositionEstimateUncertain == context.positionEstimateUncertain
@@ -2135,11 +2338,12 @@ class RouteNavigator(
                         it.clockHour != null && cueKey.clockHour != null && it.clockHour != cueKey.clockHour)
             } == true
         // The cadence begins after delivery finishes, and never replaces an in-flight sentence.
-        val periodicGuidanceDue = !context.initialJoinReference && lastGuidance != null &&
+        val periodicGuidanceDue = !context.initialJoinReference && !guideInstruction.directionalCrosswalkApproach &&
+            lastGuidance != null &&
             nowMs - lastGuidance >= periodicIntervalMs
         if (lastGuidance != null && nowMs - lastGuidance < minimumIntervalMs &&
             !periodicGuidanceDue && !manualGuidancePending && !guideAdvanced && !passageConfirmationChanged &&
-            !fullGuidanceAfterReference && !besideSafetyChanged && !staleRecoveryExplanation &&
+            !fullGuidanceAfterReference && !besideSafetyChanged && !staleRecoveryExplanation && !enteringTurnApproach &&
             !recoveredDirectionAfterCompletedExplanation &&
             !grace.problemTransition &&
             !(distanceBand in 0..1 && !sameCue)
@@ -2186,9 +2390,12 @@ class RouteNavigator(
             directionGraceEpisodeId = grace.retained?.let { directionRecheckEpisode?.id },
             directionGraceStartedAtElapsedRealtimeMs = grace.retained?.let { directionRecheckEpisode?.startedAtMs },
             directionGraceDeadlineElapsedRealtimeMs = grace.retained?.let { directionRecheckEpisode?.deadlineMs },
+            isMappedTurn = isMappedTurn,
+            isCrosswalkApproach = isMappedTurn && guideInstruction.directionalCrosswalkApproach,
+            isVerifiedTurnApproach = turnApproach,
         ).also { offeredSpeechCue = it }
         offeredFacingMessage = facingMessage
-        offeredFacing = facing.takeUnless { guideInstruction.passageConfirmation || guideInstruction.destinationNotice }
+        offeredFacing = facing.takeUnless { isMappedTurn || guideInstruction.passageConfirmation || guideInstruction.destinationNotice }
             ?.let { if (nearPendingTurn) it.copy(boundedClockRange = null) else it }
         // A completed request to recheck did not deliver a direction action. Retain the raw
         // measured facing separately for the in-flight reversal/precision and playback guards.
@@ -2202,12 +2409,13 @@ class RouteNavigator(
         // S08-30: deliver the short direction/action separately. Capture non-relative explanation
         // now, but enable its own route/context validator only after this action actually completes.
         val routeStart = includeRouteStartSummary && !context.directionOnly
-        val startCue = if (routeStart) "길안내를 시작합니다. " else ""
+        val startCue = if (routeStart && !isMappedTurn) "길안내를 시작합니다. " else ""
         val summary = if (routeStart) " 전체 경로는 약 ${currentRoute.summary.distanceM}m입니다." else ""
         val guidanceText = if (guideInstruction.passageConfirmation || guideInstruction.destinationNotice) {
             guideInstruction.text
         } else {
             facingMessage + when {
+                turnApproach -> guideInstruction.text
                 magneticRecovery.isNotEmpty() -> ""
                 context.directionOnly -> ""
                 // S08-20: only the next guide as an overview, never a command from here.
@@ -2261,8 +2469,28 @@ class RouteNavigator(
         return distanceStillSupported(previous, current)
     }
 
+    private fun RouteGuidanceContext.hasTurnApproachContext(): Boolean =
+        instruction.turnApproach && !directionOnly && !initialJoinReference && !offRoute &&
+            !positionEstimateUncertain && !alignment.lateralOffsetBeyondUncertainty &&
+            alignment.diagnostic.reason != RouteAlignmentReason.BRANCH_AMBIGUOUS &&
+            alignment.diagnostic.reason != RouteAlignmentReason.BRANCH_CHANGE_PENDING
+
+    private fun RouteGuidanceContext.supportsTurnApproach(): Boolean =
+        hasTurnApproachContext() &&
+            currentAcceptedRouteMatchFor(guidanceLocation.elapsedRealtimeMs)?.crossTrackDistanceM?.let {
+                it <= maxOf(8.0, guidanceLocation.accuracyM.toDouble())
+            } == true
+
     private fun offeredContextStillSupports(current: RouteGuidanceContext): Boolean {
         val previous = offeredGuidanceContext ?: return false
+        if (offeredSpeechCue?.isMappedTurn == true) {
+            // No distance or bearing is spoken. Fresh accepted fixes can move across the
+            // same vertex without replacing the maneuver before its passage is proven.
+            return previous.routeRevision == current.routeRevision &&
+                previous.instruction.guideIndex == current.instruction.guideIndex &&
+                current.instruction.mappedTurn && (current.supportsTurnApproach() ||
+                    (branchTurnValidUntilMs != null && pendingSpeechCue == offeredSpeechCue && current.hasTurnApproachContext()))
+        }
         return previous.routeRevision == current.routeRevision &&
             previous.instruction.guideIndex == current.instruction.guideIndex &&
             previous.directionOnly == current.directionOnly && previous.initialJoinReference == current.initialJoinReference &&
@@ -2272,6 +2500,7 @@ class RouteNavigator(
             previous.alignment.lateralOffsetBeyondUncertainty == current.alignment.lateralOffsetBeyondUncertainty &&
             previous.alignment.beyondPendingTurnVertex == current.alignment.beyondPendingTurnVertex &&
             previous.instruction.passageConfirmation == current.instruction.passageConfirmation &&
+            previous.instruction.turnApproach == current.instruction.turnApproach &&
             previous.instruction.destinationNotice == current.instruction.destinationNotice &&
             previous.positionEstimateUncertain == current.positionEstimateUncertain && previous.offRoute == current.offRoute &&
             distanceStillSupported(previous, current)
@@ -2708,7 +2937,10 @@ class RouteNavigator(
     ): RouteNavigatorUpdate? {
         if (allowDegradedRouteGuidance || confirmedDeviationLatched ||
             pendingDecision in setOf(RouteNavigatorUserDecision.REROUTE, RouteNavigatorUserDecision.ARRIVAL_CONFIRMATION)) return null
-        val ambiguous = match.quality == RouteMatchQuality.LOW && match.reason == RouteMatchReason.AMBIGUOUS_CANDIDATES
+        val ambiguous = (match.quality == RouteMatchQuality.LOW && match.reason == RouteMatchReason.AMBIGUOUS_CANDIDATES) ||
+            (config.noCheckNavigationTest && currentRoute.guidePoints.getOrNull(nextGuideIndex)?.directionalCrosswalkHour() != null &&
+                diagnostic.reason == RouteAlignmentReason.BRANCH_AMBIGUOUS)
+        if (ambiguous) crosswalkPassage?.witness = null
         if (match.reason == RouteMatchReason.CORRIDOR_OUTSIDE ||
             (match.crossTrackDistanceM?.minus(sample.filteredPosition.horizontalAccuracyM) ?: 0.0) > config.offRouteDistanceM) {
             routeGeometryRecovery = null
@@ -2718,10 +2950,10 @@ class RouteNavigator(
         if (episode == null) {
             if (!ambiguous || deviationSuspectedLatched) return null
             val retained = previousContext?.takeIf {
-                previousMatch?.quality in setOf(RouteMatchQuality.HIGH, RouteMatchQuality.MEDIUM) &&
+                previousMatch?.usableForNavigation(config.noCheckNavigationTest) == true &&
                     it.routeRevision == routeRevision && nowMs >= it.rawLocation.elapsedRealtimeMs &&
                     nowMs - it.rawLocation.elapsedRealtimeMs <= 3000L && !it.instruction.destinationNotice &&
-                    !it.instruction.passageConfirmation
+                    !it.instruction.passageConfirmation && !it.instruction.turnApproach
             }
             episode = RouteGeometryRecoveryEpisode(routeRevision, nowMs,
                 if (nowMs > Long.MAX_VALUE - 9000L) Long.MAX_VALUE else nowMs + 9000L,
@@ -2731,7 +2963,7 @@ class RouteNavigator(
         if (ambiguous) episode = episode.copy(lastBadRawAtMs = sample.rawLocation.elapsedRealtimeMs,
             lastBadFilteredAtMs = sample.filteredPosition.elapsedRealtimeMs, firstRecovery = null)
         else if (!sample.rawLocation.navigationOnly && !sample.filteredPosition.navigationOnly &&
-            match.quality in setOf(RouteMatchQuality.HIGH, RouteMatchQuality.MEDIUM) &&
+            match.usableForNavigation(config.noCheckNavigationTest) &&
             sample.rawLocation.accuracyM <= LocationTrustConfig().maxAccuracyM &&
             sample.filteredPosition.horizontalAccuracyM <= LocationTrustConfig().maxAccuracyM &&
             sample.rawLocation.elapsedRealtimeMs > episode.lastBadRawAtMs &&
@@ -2771,6 +3003,8 @@ class RouteNavigator(
         // The current matcher observation remains diagnostic only until recovery is confirmed.
         latestRouteMatchUsableForGuidance = false
         resetRewindEvidence(); interruptPassedTurnEvidence(); arrivalSampleCount = 0; lastArrivalRawSampleAtMs = null; lastArrivalFilteredSampleAtMs = null; firstArrivalRawSampleAtMs = null; firstArrivalFilteredSampleAtMs = null
+        val cancelMappedTurn = pendingSpeechCue?.isMappedTurn == true
+        if (offeredSpeechCue?.isMappedTurn == true) invalidateSpeechCue()
         if (hasCurrentRouteGeometryGrace(nowMs)) {
             latestGuidanceContext = episode.retained
             latestGuidanceSourceAllowed = true
@@ -2791,7 +3025,7 @@ class RouteNavigator(
             instruction = if (publishProblem) "가까운 경로를 다시 확인하고 있습니다. 확인되면 길 안내를 자동으로 이어갑니다." else null,
             arrived = false, offRoute = false, shouldReroute = false,
             reason = if (expired) "route_geometry_recheck_required" else "route_geometry_recheck_wait",
-            pendingUserDecision = pendingDecision, cancelStaleNavigationSpeech = publishProblem,
+            pendingUserDecision = pendingDecision, cancelStaleNavigationSpeech = publishProblem || cancelMappedTurn,
             routeAlignmentDiagnostic = diagnostic,
         )
     }
@@ -3044,6 +3278,7 @@ class RouteNavigator(
     }
 
     private fun resetPassedTurnEvidence() {
+        crosswalkPassage = null
         lastPassedImportantTurnProgressM = null
         lastPassedImportantTurnGuideProgressM = null
         lastPassedImportantTurnRawAtMs = null
@@ -3153,6 +3388,7 @@ class RouteNavigator(
             // distance exceeds the turn-distance bound is timed at its shape position instead.
             val distanceM = when {
                 declaredM == null -> projectedM
+                config.noCheckNavigationTest && guide.directionalCrosswalkHour() != null -> projectedM
                 projectedM != null && abs(declaredM - projectedM) > TURN_GUIDE_DISTANCE_TOLERANCE_M -> projectedM
                 else -> declaredM
             }
@@ -3210,6 +3446,84 @@ class RouteNavigator(
         )
     }
 
+    /**
+     * Only an already reserved maneuver survives a pending branch; this is not a match or progress
+     * grant. The retained projection must still fit the last accepted visit, while the competing
+     * projection must be unreachable along the ordered route within the measured elapsed time.
+     */
+    private fun retainedBranchTurnDeadline(
+        route: WalkingRoute,
+        context: RouteGuidanceContext,
+        sample: RouteLocationSample,
+        nowMs: Long,
+        match: RouteCorridorMatchResult,
+    ): Long? {
+        val cue = pendingSpeechCue ?: return null
+        if (!cue.isMappedTurn || cue != offeredSpeechCue || cue.routeRevision != routeRevision ||
+            cue.guideIndex != nextGuideIndex || context.routeRevision != routeRevision ||
+            context.instruction.guideIndex != nextGuideIndex || !context.instruction.mappedTurn ||
+            !context.hasTurnApproachContext() ||
+            sample.navigationOnly || positioningEvidenceInterrupted || offRouteGuidanceSuspended || pendingDecision != null
+        ) return null
+        val guide = route.guidePoints.getOrNull(nextGuideIndex) ?: return null
+        val turnPoint = directionalCrosswalkTurns.getOrNull(nextGuideIndex)?.point ?: guide.point
+        val (acceptedProgress, acceptedAtMs) = lastAcceptedProgress ?: return null
+        val filtered = sample.filteredPosition
+        val raw = sample.rawLocation
+        val retainedProgress = match.geometricProgressM ?: return null
+        val competingProgress = match.competingProgressM
+        if (competingProgress == null && (!cue.isCrosswalkApproach || match.segmentIndex != lastAcceptedSegmentIndex)) return null
+        val ageMs = nowMs - minOf(acceptedAtMs, context.rawLocation.elapsedRealtimeMs)
+        if (ageMs !in 0 until NO_CHECK_BRANCH_TURN_HOLD_MS ||
+            !sample.hasCurrentCoordinates(nowMs) ||
+            (match.crossTrackDistanceM ?: return null) > filtered.horizontalAccuracyM.coerceAtLeast(1.0) ||
+            !sample.turnRadiusDistanceM(turnPoint).insideNoCheckTurnRadius() ||
+            !haversineMeters(raw.latitude, raw.longitude, turnPoint.latitude, turnPoint.longitude).insideNoCheckTurnRadius()
+        ) return null
+        val reach = (filtered.elapsedRealtimeMs - acceptedAtMs) / 1_000.0 * progressPriorSpeedBoundMps +
+            maxOf(filtered.horizontalAccuracyM, raw.accuracyM.toDouble()) +
+            maxOf(context.guidanceLocation.accuracyM, context.rawLocation.accuracyM)
+        if (abs(retainedProgress - acceptedProgress) > reach ||
+            (competingProgress != null && abs(competingProgress - acceptedProgress) <= reach)
+        ) return null
+        return nowMs + (NO_CHECK_BRANCH_TURN_HOLD_MS - ageMs)
+    }
+
+    /** Current paired coordinates, not the request anchor or an uncertainty-expanded 10 m circle. */
+    private fun inTestGuideVicinity(guide: WalkingRouteGuidePoint, progressM: Double?): Boolean {
+        if (!config.noCheckNavigationTest || progressM == null) return false
+        val guideM = guideProgressDistancesM.getOrNull(nextGuideIndex) ?: return false
+        val sample = latestLocationSample ?: return false
+        val now = latestUpdateNowMs ?: return false
+        return sample.hasCurrentCoordinates(now) && !sample.navigationOnly &&
+            abs(progressM - guideM) <= 10.0 + 1e-6 &&
+            haversineMeters(sample.rawLocation.latitude, sample.rawLocation.longitude,
+                guide.point.latitude, guide.point.longitude) <= 10.0 + 1e-6 &&
+            haversineMeters(sample.filteredPosition.point.latitude, sample.filteredPosition.point.longitude,
+                guide.point.latitude, guide.point.longitude) <= 10.0 + 1e-6
+    }
+
+    /** An accepted outgoing leg with both observed error radii clear of the mapped turn vertex. */
+    private fun testTurnHasOutgoingEvidence(guide: WalkingRouteGuidePoint): Boolean {
+        val sample = latestLocationSample ?: return false
+        val match = currentAcceptedRouteMatchFor(sample.filteredPosition.elapsedRealtimeMs) ?: return false
+        val geometry = routeGeometry ?: return false
+        val index = match.segmentIndex ?: return false
+        val outgoing = geometry.segments.getOrNull(index) ?: return false
+        val incoming = geometry.segments.getOrNull(index - 1) ?: return false
+        if (abs((outgoing.bearingDeg - incoming.bearingDeg + 540f) % 360f - 180f) <= 15f) return false
+        if (haversineMeters(outgoing.start.latitude, outgoing.start.longitude,
+                guide.point.latitude, guide.point.longitude) > 1.0) return false
+        fun beyond(point: RoutePoint, radius: Double): Boolean {
+            val projected = projectToSegment(TrustedLocation(point.latitude, point.longitude, radius.toFloat(), 0L),
+                outgoing.start, outgoing.end)
+            return projected.distanceM <= maxOf(1.0, radius) &&
+                projected.fraction * outgoing.lengthM > radius
+        }
+        return beyond(RoutePoint(sample.rawLocation.latitude, sample.rawLocation.longitude), sample.rawLocation.accuracyM.toDouble()) &&
+            beyond(sample.filteredPosition.point, sample.filteredPosition.horizontalAccuracyM)
+    }
+
     /** Route progress beyond a guide that passes it; S08-18-F2 shares it with the bearing hold. */
     private fun guidePassageMarginM(location: TrustedLocation): Double =
         if (allowDegradedRouteGuidance) MINIMUM_GUIDE_PASSAGE_MARGIN_M
@@ -3258,6 +3572,82 @@ class RouteNavigator(
         (guide.pointType.equals("SP", ignoreCase = true) || guide.turnType == 200) &&
             progressM != null && progressM <= 15.0
 
+    private fun confirmDirectionalCrosswalkPassage(route: WalkingRoute, guideProgressM: Double?): Boolean {
+        val sample = latestLocationSample ?: return false
+        val raw = sample.rawLocation
+        val filtered = sample.filteredPosition
+        val match = currentAcceptedRouteMatchFor(filtered.elapsedRealtimeMs) ?: return false
+        val geometry = routeGeometry ?: return false
+        val segment = match.segmentIndex?.let(geometry.segments::getOrNull) ?: return false
+        val prevTurnRawAt = lastPassedImportantTurnRawAtMs
+        val prevTurnFilteredAt = lastPassedImportantTurnFilteredAtMs
+        if (guideProgressM == null || geometry.totalM <= 0.0 || route.summary.distanceM <= 0 ||
+            raw.elapsedRealtimeMs != filtered.elapsedRealtimeMs ||
+            (prevTurnRawAt != null && raw.elapsedRealtimeMs <= prevTurnRawAt) ||
+            (prevTurnFilteredAt != null && filtered.elapsedRealtimeMs <= prevTurnFilteredAt)
+        ) return false
+        val stationM = directionalCrosswalkTurns.getOrNull(nextGuideIndex)?.progressM
+            ?: guideProgressM * geometry.totalM / route.summary.distanceM
+        val filteredM = match.geometricProgressM ?: return false
+        val rawProjection = projectToSegment(raw, segment.start, segment.end)
+        val rawM = segment.cumulativeM + rawProjection.fraction * segment.lengthM
+        val state = crosswalkPassage?.takeIf { it.guideIndex == nextGuideIndex }
+            ?: DirectionalCrosswalkPassage(nextGuideIndex).also { crosswalkPassage = it }
+        if (filteredM <= stationM && rawM <= stationM) {
+            state.witness = null
+            if (!state.recheckPublished) state.waitingSinceMs = null
+            return false
+        }
+        val corridorM = maxOf(1.0, raw.accuracyM.toDouble())
+        if (rawProjection.distanceM > corridorM ||
+            (match.crossTrackDistanceM ?: Double.POSITIVE_INFINITY) > maxOf(1.0, filtered.horizontalAccuracyM)
+        ) {
+            state.witness = null
+            return false
+        }
+        if (state.waitingSinceMs == null) state.waitingSinceMs = raw.elapsedRealtimeMs
+        if (rawM < stationM + corridorM || filteredM < stationM + maxOf(1.0, filtered.horizontalAccuracyM)) {
+            state.witness = null
+            return false
+        }
+        val previous = state.witness
+        if (previous != null) {
+            val elapsedMs = raw.elapsedRealtimeMs - previous.atMs
+            if (elapsedMs <= 0L) return false
+            if (elapsedMs <= CROSSWALK_PASSAGE_WITNESS_MS) {
+                val rawAdvanceM = rawM - previous.rawM
+                val filteredAdvanceM = filteredM - previous.filteredM
+                val reachM = progressPriorSpeedBoundMps * elapsedMs / 1_000.0 + corridorM
+                if (rawAdvanceM in 0.75..reachM && filteredAdvanceM in 0.75..reachM) return true
+                // Preserve the first witness during slow progress, not during reversal or a jump.
+                if (rawAdvanceM in 0.0..reachM && filteredAdvanceM in 0.0..reachM) return false
+            }
+        }
+        state.witness = CrosswalkPassageWitness(raw.elapsedRealtimeMs, rawM, filteredM)
+        return false
+    }
+
+    private fun crosswalkWaitUpdate(
+        state: DirectionalCrosswalkPassage, nowMs: Long, diagnostic: RouteAlignmentDiagnostic,
+    ): RouteNavigatorUpdate {
+        val cancel = pendingSpeechCue != null
+        latestGuidanceContext = null
+        if (offeredSpeechCue != null) invalidateSpeechCue()
+        val rechecking = nowMs - requireNotNull(state.waitingSinceMs) >= CROSSWALK_PASSAGE_RECHECK_MS
+        val publish = rechecking && !state.recheckPublished && pendingDecision == null
+        if (publish) {
+            state.recheckPublished = true
+            updatePendingDecision(RouteNavigatorUserDecision.LOCATION_RECHECK)
+        }
+        return RouteNavigatorUpdate(
+            instruction = if (publish) "횡단보도 주변 위치를 다시 확인하고 있습니다. 확인되면 안내를 이어갑니다." else null,
+            arrived = false, offRoute = false, shouldReroute = false,
+            reason = if (rechecking) "crosswalk_passage_recheck" else "crosswalk_passage_wait",
+            pendingUserDecision = pendingDecision, cancelStaleNavigationSpeech = cancel,
+            routeAlignmentDiagnostic = diagnostic,
+        )
+    }
+
     /** Location progress consumes passed points even if their old utterance was suppressed. */
     private fun advancePassedGuides(
         route: WalkingRoute,
@@ -3274,6 +3664,7 @@ class RouteNavigator(
         val previousIndex = nextGuideIndex
         if (speechOnlyProjection && !matchedForTurnEvidence) {
             val guide = route.guidePoints.getOrNull(nextGuideIndex) ?: return false
+            if (config.noCheckNavigationTest && guide.directionalCrosswalkHour() != null) return false
             val guideProgressM = guideProgressDistancesM.getOrNull(nextGuideIndex)
             val passed = progressM != null && guideProgressM != null &&
                 progressM >= guideProgressM + 3.0
@@ -3328,7 +3719,9 @@ class RouteNavigator(
             passedImportantTurnEvidenceRawAtMs = rawLocation.elapsedRealtimeMs
             passedImportantTurnEvidenceFilteredAtMs = currentFilteredAtMs
         }
-        if (lastPassedImportantTurnProgressM != null && lastPassedImportantTurnGuideProgressM != null) {
+        if (lastPassedImportantTurnProgressM != null && lastPassedImportantTurnGuideProgressM != null &&
+            (!config.noCheckNavigationTest || route.guidePoints.getOrNull(nextGuideIndex)?.directionalCrosswalkHour() == null)
+        ) {
             val sample = latestLocationSample?.takeIf { it.rawLocation.hasSameObservationAs(rawLocation) }
             val acceptedMatch = sample?.takeIf { matchedForTurnEvidence }?.let {
                 currentAcceptedRouteMatchFor(it.filteredPosition.elapsedRealtimeMs)
@@ -3443,13 +3836,20 @@ class RouteNavigator(
             val guide = route.guidePoints.getOrNull(nextGuideIndex) ?: break
             val guideProgressM = guideProgressDistancesM.getOrNull(nextGuideIndex)
             val protectedGuide = isProtectedGuide(guide)
+            val directionalCrosswalk = config.noCheckNavigationTest && guide.directionalCrosswalkHour() != null
             // A completed protected passage uses the same accepted observation as its
             // evidence sequence, including real forward movement beyond the endpoint.
             val passageProgressM = if (protectedGuide && subsequentTurnEvidenceComplete) {
                 subsequentTurnObservedProgressM
             } else progressM
             val passedMarginM = guidePassageMarginM(location)
-            val passed = (passageProgressM != null && guideProgressM != null &&
+            val nearTestGuide = inTestGuideVicinity(guide, progressM)
+            if (nearTestGuide && protectedGuide && guide.turnType in 12..19 &&
+                !CrosswalkReferencePolicy.isCrosswalkGuide(guide) && !testTurnHasOutgoingEvidence(guide)) break
+            val ordinaryVicinityArrival = nearTestGuide && !protectedGuide && guide.turnType != 201
+            val passed = if (directionalCrosswalk) {
+                !holdProtectedGuides && matchedForTurnEvidence && confirmDirectionalCrosswalkPassage(route, guideProgressM)
+            } else ordinaryVicinityArrival || (passageProgressM != null && guideProgressM != null &&
                 passageProgressM >= guideProgressM + passedMarginM) ||
                 (protectedGuide && firstProtectedTerminalGuidePassed(route, rawLocation, guideProgressM, matchedForTurnEvidence))
             if (!isDepartureGuide(guide, guideProgressM) && !passed) break
@@ -3463,7 +3863,7 @@ class RouteNavigator(
             val lastTurnFilteredAtMs = lastPassedImportantTurnFilteredAtMs
             val filteredAtMs = latestLocationSample?.filteredPosition?.elapsedRealtimeMs
             // A protected departure without progress must first establish a later accepted anchor.
-            if (protectedGuide && lastTurnProgressM == null && lastTurnRawAtMs != null) break
+            if (!directionalCrosswalk && protectedGuide && lastTurnProgressM == null && lastTurnRawAtMs != null) break
             val plausibleTurnTravel = if (protectedGuide && lastTurnProgressM != null) {
                 guideProgressM != null && lastTurnGuideProgressM != null &&
                     guideProgressM.isFinite() && lastTurnGuideProgressM.isFinite() &&
@@ -3477,11 +3877,12 @@ class RouteNavigator(
                     ) * MAX_IMPORTANT_TURN_EVIDENCE_SPEED_MPS / 1_000.0
             } else true
             val observedTurnProgressM = subsequentTurnObservedProgressM ?: progressM
-            if (protectedGuide && lastTurnProgressM != null &&
+            if (!directionalCrosswalk && protectedGuide && lastTurnProgressM != null &&
                 (observedTurnProgressM == null || observedTurnProgressM <= lastTurnProgressM ||
                     !subsequentTurnEvidenceComplete || !plausibleTurnTravel)
             ) break
             nextGuideIndex += 1
+            if (directionalCrosswalk) crosswalkPassage = null
             if (protectedGuide) {
                 passedImportantTurn = true
                 lastPassedImportantTurnProgressM = progressM
@@ -3513,6 +3914,29 @@ class RouteNavigator(
             "출입구까지의 통로는 확인되지 않았습니다. "
     }
 
+    private fun RouteLocationSample.turnRadiusDistanceM(point: RoutePoint): Double =
+        haversineMeters(filteredPosition.point.latitude, filteredPosition.point.longitude, point.latitude, point.longitude)
+
+    private fun Double.insideNoCheckTurnRadius(): Boolean = this <= NO_CHECK_TURN_RADIUS_M + 1e-6
+
+    private fun noCheckTurnPositionRejection(
+        guide: WalkingRouteGuidePoint?,
+        sample: RouteLocationSample?,
+        nowMs: Long?,
+    ): String? {
+        if (guide == null) return "no_pending_guide"
+        if (guide.directionalCrosswalkHour() == null) {
+            if (CrosswalkReferencePolicy.isCrosswalkGuide(guide)) return "crosswalk_reference_only"
+            if (guide.turnType !in 12..19) return "guide_not_a_turn"
+        }
+        return when {
+            sample == null || nowMs == null || !sample.hasCurrentCoordinates(nowMs) -> "position_not_current"
+            sample.navigationOnly -> "position_reference_only"
+            currentAcceptedRouteMatchFor(sample.filteredPosition.elapsedRealtimeMs) == null -> "route_match_not_accepted"
+            else -> null
+        }
+    }
+
     private fun instructionForCurrentGuide(
         route: WalkingRoute, location: TrustedLocation,
         speechProgressM: Double? = progressDistanceM,
@@ -3521,9 +3945,47 @@ class RouteNavigator(
         val guide = route.guidePoints.getOrNull(nextGuideIndex)
         if (guide != null) {
             val guideProgressM = guideProgressDistancesM.getOrNull(nextGuideIndex)
-            if (allowPassageConfirmation && speechProgressM?.let { progressM -> guideProgressM?.let { progressM > it } } == true) {
+            val overshootM = if (speechProgressM != null && guideProgressM != null)
+                speechProgressM - guideProgressM else null
+            val sample = latestLocationSample
+            if (config.noCheckNavigationTest && noCheckTurnPositionRejection(guide, sample, latestUpdateNowMs) == null) {
+                val currentSample = requireNotNull(sample)
+                val crosswalkTurn = directionalCrosswalkTurns.getOrNull(nextGuideIndex)
+                val distanceM = currentSample.turnRadiusDistanceM(crosswalkTurn?.point ?: guide.point)
+                if (distanceM.insideNoCheckTurnRadius()) {
+                    val hour = guide.directionalCrosswalkHour()
+                    if (hour != null) {
+                        if (crosswalkTurn == null ||
+                            currentAcceptedRouteMatchFor(currentSample.filteredPosition.elapsedRealtimeMs)?.geometricProgressM
+                                ?.let { abs(it - crosswalkTurn.progressM).insideNoCheckTurnRadius() } == true
+                        ) {
+                            val text = if (crosswalkTurn != null)
+                                "경로 기준 ${hour}시 방향으로 꺾으세요. 횡단보도 주변을 확인하세요."
+                            else "경로 기준 ${hour}시 방향에 횡단보도가 있습니다. 주변을 확인하세요."
+                            return RouteInstruction(text, nextGuideIndex, distanceM.roundToInt(),
+                                turnApproach = true, mappedTurn = true, directionalCrosswalkApproach = true,
+                                crosswalkTurnAction = crosswalkTurn != null)
+                        }
+                    } else {
+                        // Preserve the ordinary mapped maneuver and its route-relative wording.
+                        guide.maneuverInstruction()?.let { maneuver ->
+                            return RouteInstruction(text = maneuver, guideIndex = nextGuideIndex,
+                                distanceM = distanceM.roundToInt(), turnApproach = true, mappedTurn = guide.turnType != 14)
+                        }
+                    }
+                }
+            }
+            if (allowPassageConfirmation && overshootM != null && overshootM > 0.0 &&
+                !(config.noCheckNavigationTest && guide.directionalCrosswalkHour() != null)
+            ) {
+                // A slight projection overshoot can precede passage evidence. Keep the mapped
+                // turn as route information, not as a new command or a confirmed passage.
+                val turnOverview = if (overshootM <= MINIMUM_GUIDE_PASSAGE_MARGIN_M &&
+                    guide.turnType?.let { it in 12..19 } == true && !CrosswalkReferencePolicy.isCrosswalkGuide(guide)
+                ) guide.maneuverOverview(null) else null
                 return RouteInstruction(
-                    text = "안내 지점 통과 여부를 확인 중입니다.",
+                    text = turnOverview?.let { "$it 안내 지점 통과 여부를 확인 중입니다." }
+                        ?: "안내 지점 통과 여부를 확인 중입니다.",
                     guideIndex = nextGuideIndex,
                     passageConfirmation = true,
                 )
@@ -3784,6 +4246,10 @@ private data class RouteInstruction(
     val guideIndex: Int?,
     val distanceM: Int? = null,
     val passageConfirmation: Boolean = false,
+    val turnApproach: Boolean = false,
+    val mappedTurn: Boolean = false,
+    val directionalCrosswalkApproach: Boolean = false,
+    val crosswalkTurnAction: Boolean = false,
     val destinationApproach: Boolean = false,
     val routeEndGapNotice: Boolean = false,
     /** Action at the guide only; never an approach-distance sentence reused as an action. */
@@ -3803,12 +4269,13 @@ private data class CompletedRouteSpeechCue(
     val besideRoute: Boolean = false,
     val recoveryExplanation: Boolean = false,
     val clockRange: RouteClockRange? = null,
+    val isMappedTurn: Boolean = false,
 ) {
     /** A clock number appearing or disappearing alone does not restart the completed cadence. */
     fun covers(other: CompletedRouteSpeechCue): Boolean =
         guideIndex == other.guideIndex && distanceBand == other.distanceBand &&
             directionOnly == other.directionOnly && facingDirection == other.facingDirection &&
-            destinationNotice == other.destinationNotice &&
+            destinationNotice == other.destinationNotice && isMappedTurn == other.isMappedTurn &&
             besideRoute == other.besideRoute && recoveryExplanation == other.recoveryExplanation &&
             clockRange == other.clockRange &&
             (clockHour == other.clockHour || clockHour == null || other.clockHour == null)
@@ -3820,6 +4287,14 @@ private data class RouteGeometryRecoveryEpisode(
     val firstRecovery: RouteGeometryRecoverySample? = null, val problemPublished: Boolean = false,
 )
 private data class RouteGeometryRecoverySample(val sample: RouteLocationSample, val match: RouteCorridorMatchResult)
+
+private class DirectionalCrosswalkPassage(val guideIndex: Int) {
+    var witness: CrosswalkPassageWitness? = null
+    var waitingSinceMs: Long? = null
+    var recheckPublished = false
+}
+
+private data class CrosswalkPassageWitness(val atMs: Long, val rawM: Double, val filteredM: Double)
 
 private data class RouteGuidanceContext(
     val routeRevision: Long,

@@ -35,7 +35,10 @@ internal class SpeechOutputController(
 ) {
     private var feedbackActuator: AndroidFeedbackActuator? = null
         set(value) {
-            if (field !== value) storage.invalidate()
+            if (field !== value) {
+                storage.invalidate()
+                if (settingsPlaybackContext?.first === field) settingsPlaybackContext = null
+            }
             field = value
         }
     private val commandSpeechResponseCallbacks = UtteranceCallbackRegistry()
@@ -179,15 +182,17 @@ internal class SpeechOutputController(
             onUnavailable = {
                 scheduler.runOnMain {
                     val actor = createdActuator
-                    if (isFeedbackLifecycleCurrent(generation) && actor != null && feedbackActuator === actor) {
+                    if (actor != null && settingsPlaybackContextCurrent(actor) && isFeedbackLifecycleCurrent(generation) && feedbackActuator === actor) {
                         readyEffects.offlineSpeechUnavailable(generation, actor)
                     }
+                    settingsRecoveryPoll?.run()
                 }
             },
             onReady = {
                 scheduler.runOnMain {
                     val actor = createdActuator ?: return@runOnMain
-                    processOfflineSpeechReady(actor, generation, scheduler.elapsedRealtimeMs())
+                    if (settingsPlaybackContextCurrent(actor)) processOfflineSpeechReady(actor, generation, scheduler.elapsedRealtimeMs())
+                    settingsRecoveryPoll?.run()
                 }
             },
         ).also {
@@ -195,6 +200,68 @@ internal class SpeechOutputController(
             feedbackActuator = it
             storage.refresh(it)
         }
+    }
+
+    private var settingsPlaybackContext: Pair<AndroidFeedbackActuator,CommandSpeechContext>? = null
+    private fun settingsPlaybackContextCurrent(actuator: AndroidFeedbackActuator): Boolean {
+        val captured = settingsPlaybackContext?.takeIf { it.first === actuator }?.second ?: return true
+        return reader.commandContext().actorId == captured.actorId &&
+            reader.commandContext().gatewayGeneration == captured.gatewayGeneration
+    }
+    private var settingsRecoveryPoll: Runnable? = null
+    private var settingsRecoveryTerminal: ((Boolean?) -> Unit)? = null
+
+    /** Explicit settings return recreates the playback owner; no synthesis qualification/history. */
+    fun restartPlaybackAfterSettings(onTerminal: (Boolean?) -> Unit): Boolean {
+        if (!scheduler.isMainThread() || !reader.lifetime().foreground) return false
+        cancelSettingsPlaybackRecovery()
+        val lifetime = reader.lifetime()
+        val context = reader.commandContext()
+        fun current() = reader.lifetime() == lifetime && reader.lifetime().foreground &&
+            reader.commandContext().actorId == context.actorId &&
+            reader.commandContext().gatewayGeneration == context.gatewayGeneration
+        cancelCommandSpeechResponse()
+        val retired = feedbackActuator
+        feedbackActuator = null
+        processingSpeechReadyOwner = null
+        completedSpeechReadyOwner = null
+        retired?.close()
+        if (!current()) { onTerminal(null); return true }
+        val actuator = ensureFeedbackActuator()
+        settingsPlaybackContext = actuator to context
+        val deadline = scheduler.elapsedRealtimeMs() + 15_000L
+        settingsRecoveryTerminal = onTerminal
+        lateinit var poll: Runnable
+        fun finish(value: Boolean?) {
+            if (settingsRecoveryPoll !== poll) return
+            settingsRecoveryPoll = null
+            scheduler.removeReadiness(poll)
+            val terminal = settingsRecoveryTerminal
+            settingsRecoveryTerminal = null
+            terminal?.invoke(value)
+        }
+        poll = Runnable {
+            if (settingsRecoveryPoll !== poll) return@Runnable
+            scheduler.removeReadiness(poll)
+            when {
+                !current() || feedbackActuator !== actuator -> finish(null)
+                actuator.readySpeechEngineGenerationOrNull() != null -> finish(true)
+                actuator.hasTerminalSpeechFailure() -> finish(false)
+                scheduler.elapsedRealtimeMs() >= deadline -> finish(null)
+                else -> scheduler.postReadiness(poll, 100L)
+            }
+        }
+        settingsRecoveryPoll = poll
+        poll.run()
+        return true
+    }
+
+    fun cancelSettingsPlaybackRecovery() {
+        settingsRecoveryPoll?.let(scheduler::removeReadiness)
+        settingsRecoveryPoll = null
+        val terminal = settingsRecoveryTerminal
+        settingsRecoveryTerminal = null
+        terminal?.invoke(null)
     }
 
     /** Called only after an explicit device check passes and its result is saved. */
@@ -330,6 +397,21 @@ internal class SpeechOutputController(
         onCompleted: (() -> Unit)? = null,
         onFailed: (() -> Unit)? = null,
         isInstructionStillCurrent: () -> Boolean = { true },
+    ): Boolean = dispatchNavigationSpeech(message, onCompleted, onFailed, isInstructionStillCurrent, mappedTurn = false)
+
+    internal fun dispatchMappedTurnSpeech(
+        message: String,
+        onCompleted: () -> Unit,
+        onFailed: () -> Unit,
+        isInstructionStillCurrent: () -> Boolean,
+    ): Boolean = dispatchNavigationSpeech(message, onCompleted, onFailed, isInstructionStillCurrent, mappedTurn = true)
+
+    private fun dispatchNavigationSpeech(
+        message: String,
+        onCompleted: (() -> Unit)?,
+        onFailed: (() -> Unit)?,
+        isInstructionStillCurrent: () -> Boolean,
+        mappedTurn: Boolean,
     ): Boolean {
         // Capture before posting to UI, not when a stale queued request is eventually run.
         val generation = reader.lifetime().generation
@@ -382,6 +464,7 @@ internal class SpeechOutputController(
                             }
                         },
                         requiresExplicitTerminalCallback = true,
+                        mappedTurn = mappedTurn,
                     )
                 },
             fallBackToTalkBack = { text, _ ->
@@ -424,6 +507,7 @@ internal class SpeechOutputController(
         additionalCurrent: () -> Boolean = { true },
         onRetired: (() -> Unit)? = null,
         speechParts: List<String>? = null,
+        registerInstalledStartRetirement: ((() -> Unit) -> Unit)? = null,
     ): Boolean {
         val nativeParts = speechParts?.toList() ?: listOf(message)
         if (nativeParts.isEmpty() || nativeParts.any { it.isBlank() }) { onFailed?.invoke(); return false }
@@ -438,7 +522,7 @@ internal class SpeechOutputController(
                     return@runOnMain
                 }
                 speakCommandResponse(message, preparingInput, onCompleted, onFailed, statusExplanation, onCancelled,
-                    stateSource, additionalCurrent, onRetired, nativeParts)
+                    stateSource, additionalCurrent, onRetired, nativeParts, registerInstalledStartRetirement)
             }
             return true
         }
@@ -492,13 +576,17 @@ internal class SpeechOutputController(
                 } else {
                     deferredStatusExplanation = null
                     speakCommandResponse(message, preparingInput, onCompleted, onFailed,
-                        statusExplanation, onCancelled, stateSource, additionalCurrent, onRetired, nativeParts)
+                        statusExplanation, onCancelled, stateSource, additionalCurrent, onRetired,
+                        nativeParts, registerInstalledStartRetirement)
                 }
             }
             deferred = DeferredStatusExplanation(message, poll, retire, current)
             clearDeferredStatusExplanation()
             deferredStatusExplanation = deferred
             scheduler.postReadiness(poll, 100L)
+            registerInstalledStartRetirement?.invoke {
+                if (deferredStatusExplanation === deferred) clearDeferredStatusExplanation()
+            }
             return true
         }
         pendingStatusExplanation = null
@@ -602,6 +690,7 @@ internal class SpeechOutputController(
         var dispatchAttempted = false
         var dispatchResult: Boolean? = null
         var partIndex = 0
+        var nativeStartGuard: (() -> Boolean)? = null
         lateinit var readinessPoll: Runnable
         fun dispatchWhenReady(): Boolean {
             if (dispatchAttempted) return dispatchResult ?: true
@@ -685,8 +774,10 @@ internal class SpeechOutputController(
             fun dispatchPart(index: Int): NavigationSpeechDispatchResult {
                 if (!responseCurrent() || feedbackActuator !== actuator) { cancelled(); return NavigationSpeechDispatchResult.UNAVAILABLE }
                 val partTerminal = AtomicBoolean(false)
+                val startCurrent = { partIndex == index && responseCurrent() && feedbackActuator === actuator }
+                if (registerInstalledStartRetirement != null) nativeStartGuard = startCurrent
                 val dispatch = dispatchCommandSpeechResponse(actuator, nativeParts[index], homeResponse || statusExplanation,
-                    stateSource, isCurrent = { partIndex == index && responseCurrent() && feedbackActuator === actuator },
+                    stateSource, isCurrent = startCurrent,
                     completed = { scheduler.runOnMain {
                         if (partIndex == index && partTerminal.compareAndSet(false, true)) {
                             if (!responseCurrent() || feedbackActuator !== actuator) cancelled()
@@ -722,6 +813,18 @@ internal class SpeechOutputController(
             return dispatchResult == true
         }
         readinessPoll = Runnable { dispatchWhenReady() }
+        registerInstalledStartRetirement?.invoke {
+            // Detach only this response before stopping its native part, without clearing input
+            // or taking the callback of a replacement command.
+            val retired = commandSpeechResponseCallbacks.takeCloseCancellationCallbacks(listOf(responseId))
+            if (retired.isNotEmpty()) {
+                clearCommandSpeechReadyContinuationIfOwned(responseId, responseGeneration)
+                if (responseGeneration == commandSpeechResponseGeneration) pendingCommandResponseCurrent = null
+                nativeStartGuard?.let(actuator::cancelGuardedCommandInteraction)
+                retired.forEach { it() }
+                presentation.refreshVoiceControls()
+            }
+        }
         return dispatchWhenReady()
     }
 
@@ -914,7 +1017,7 @@ internal class SpeechOutputController(
         val engineGeneration = expectedActuator.readySpeechEngineGenerationOrNull() ?: return false
         val owner = SpeechReadyOwner(expectedActuator, expectedLifecycleGeneration, engineGeneration)
         fun current(): Boolean = isFeedbackLifecycleCurrent(expectedLifecycleGeneration) &&
-            feedbackActuator === expectedActuator &&
+            feedbackActuator === expectedActuator && settingsPlaybackContextCurrent(expectedActuator) &&
             expectedActuator.readySpeechEngineGenerationOrNull() == engineGeneration
         if (!current()) return false
         if (completedSpeechReadyOwner == owner) return true

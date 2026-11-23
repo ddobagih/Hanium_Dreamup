@@ -51,6 +51,10 @@ internal data class UnknownCalibrationRequest(
 
 /** Native implementations preserve the original model, options, executor and Activity SDK owner. */
 internal interface UnknownRuntimeFactory {
+    fun createWalkingService(epoch: Long, options: FastSamRuntimeOptions,
+        listener: FastSamRuntimeService.Listener<UnknownRuntimeAttachment>,
+        note: (UnknownWalkingDecision, UnknownWalkingDetail) -> Unit): FastSamRuntimeService<UnknownRuntimeAttachment> =
+        createService(epoch, options, listener)
     fun createService(epoch: Long, options: FastSamRuntimeOptions,
         listener: FastSamRuntimeService.Listener<UnknownRuntimeAttachment>): FastSamRuntimeService<UnknownRuntimeAttachment>
     fun createCalibration(request: UnknownCalibrationRequest): UnknownCalibrationSession
@@ -61,7 +65,7 @@ internal class UnknownWalkingSource(
     private val session: Any,
     private val provider: Any,
     private val purpose: Any,
-    private val generation: Long,
+    val generation: Long,
     private val epoch: kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch,
     val isCurrent: () -> Boolean,
 ) {

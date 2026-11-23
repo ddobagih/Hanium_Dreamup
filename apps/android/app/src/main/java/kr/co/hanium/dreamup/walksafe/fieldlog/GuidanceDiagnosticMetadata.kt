@@ -21,6 +21,8 @@ internal object GuidanceDiagnosticMetadata {
     }
 
     fun structured(name: String, values: Map<String, Any?>): Event? = when (name) {
+        "route_speech" -> Event("tts", values)
+        "route_turn_decision" -> Event("route_terminal", values + ("stage" to "TURN_DECISION"))
         "route_guidance_generated", "route_guidance_started" -> Event("tts", mapOf(
             "stage" to if (name == "route_guidance_generated") "GENERATED" else "START_CHECKED",
             "cue_id" to values["cue_id"], "elapsed_ms" to values["elapsed_realtime_ms"],

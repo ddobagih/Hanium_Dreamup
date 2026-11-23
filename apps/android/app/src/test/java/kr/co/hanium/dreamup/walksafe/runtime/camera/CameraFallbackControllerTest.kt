@@ -263,6 +263,66 @@ class CameraFallbackControllerTest {
         assertFalse(f.controller.markFrameAnalyzed(lease))
     }
 
+    @Test fun metadataFailureBeforeCaptureConstructionStillClosesTheAcquiredImageOnce() {
+        val f = Fixture(); val original = FakeImage()
+        val broken = object : CameraFallbackImageAccess by original {
+            override val timestampNs: Long get() = error("metadata unavailable")
+        }
+        assertThrows(IllegalStateException::class.java) {
+            f.controller.consumeImage(broken, CameraFallbackLease(f.epoch, 0))
+        }
+        assertEquals(1, original.closes)
+    }
+
+    @Test fun throwingCloseIsNeverRetriedByAnOuterFinally() {
+        val original = FakeImage()
+        val broken = object : CameraFallbackImageAccess by original {
+            override fun close() { original.close(); error("close uncertain") }
+        }
+        val capture = CameraFallbackFrameCapture(broken)
+        assertThrows(IllegalStateException::class.java) { capture.copyOwnedInputAndClose() }
+        capture.close()
+        assertEquals(1, original.closes)
+    }
+
+    @Test fun actualCloseProofCannotIgnoreOutstandingOrFailedImageLeases() {
+        val barrierClass = runCatching { Class.forName("kr.co.hanium.dreamup.walksafe.runtime.camera.CameraImageCloseBarrier") }.getOrNull()
+        assertNotNull("Device CLOSED alone is not image-release proof", barrierClass)
+        val barrier = barrierClass!!.getDeclaredConstructor().newInstance()
+        val acquire = barrierClass.getMethod("acquire")
+        val drained = barrierClass.getMethod("getDrained")
+        assertEquals(true, drained.invoke(barrier))
+        val first = acquire.invoke(barrier)
+        val next = acquire.invoke(barrier)
+        assertEquals(false, drained.invoke(barrier))
+        val finish = first.javaClass.getMethod("complete", Boolean::class.javaPrimitiveType)
+        finish.invoke(first, true)
+        finish.invoke(first, true)
+        assertEquals(false, drained.invoke(barrier))
+        finish.invoke(next, false)
+        finish.invoke(next, true)
+        assertEquals(false, drained.invoke(barrier))
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val resourcesClass = Class.forName("kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXFallbackResources")
+        val resources = unsafe.allocateInstance(resourcesClass)
+        resourcesClass.getDeclaredField("images").apply { isAccessible = true }.set(resources, barrier)
+        val observer: (androidx.camera.core.Camera?, (Boolean) -> Unit) -> Unit = { _, callback -> callback(true) }
+        resourcesClass.getDeclaredField("closed").apply { isAccessible = true }.set(resources, observer)
+        val await = resourcesClass.getDeclaredMethod("awaitClosed", kotlin.jvm.functions.Function1::class.java).apply { isAccessible = true }
+        var proof: Boolean? = null
+        await.invoke(resources, { closed: Boolean -> proof = closed })
+        assertEquals("Actual camera CLOSED must not excuse a failed image close", false, proof)
+        val clean = barrierClass.getDeclaredConstructor().newInstance()
+        val lease = acquire.invoke(clean)
+        resourcesClass.getDeclaredField("images").apply { isAccessible = true }.set(resources, clean)
+        await.invoke(resources, { closed: Boolean -> proof = closed })
+        assertEquals(false, proof)
+        finish.invoke(lease, true)
+        await.invoke(resources, { closed: Boolean -> proof = closed })
+        assertEquals(true, proof)
+    }
+
     private class Fixture {
         val epoch = WalkRuntimeEpoch("camera-fallback-test", 0L)
         val source = FakeSource()

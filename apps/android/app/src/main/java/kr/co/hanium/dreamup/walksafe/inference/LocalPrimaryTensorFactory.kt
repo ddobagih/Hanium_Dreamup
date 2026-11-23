@@ -13,21 +13,32 @@ internal class LocalPrimaryTensorFactory(private val context: Context) : Primary
     override val requiresOwnerThread = true
     private var closed = false
     private val models = mutableListOf<LocalEngine>()
+    val initializationDiagnostics = ModelInitializationDiagnostics()
+
+    override fun canAdmit() = !closed && (!kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK || !LocalNativeRecovery.isRequired())
 
     override fun open(model: ModelRuntimeConfig, delegate: String, recorder: DetectorLoadTimingRecorder,
         modelKey: String): PrimaryTensorEngine {
         check(!closed) { "local primary factory is closed" }
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) LocalNativeRecovery.requireAvailable()
         val slot = release.beforeOpen()
+        val watch = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) LocalNativeRecovery.watch("primary_open",60_000L) else null
         try {
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                initializationDiagnostics.record(ModelInitializationDiagnostics.Stage.NATIVE_ENTRY)
             val engine = LocalEngine(PrimaryTensorEngines.createLocal(context, PrimaryTensorEngines.spec(model, delegate, modelKey)))
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                initializationDiagnostics.record(ModelInitializationDiagnostics.Stage.NATIVE_RETURN)
             release.follow(slot, engine.released)
             models += engine
             return engine
         } catch (error: Throwable) {
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+                initializationDiagnostics.record(ModelInitializationDiagnostics.Stage.FAILED)
             // createLocal's Interpreter cleanup preserves an uncertain close as this typed failure.
             if (error !is DetectorNativeCleanupFailure) release.follow(slot, CompletableFuture.completedFuture(Unit))
             throw error
-        }
+        } finally { watch?.close() }
     }
 
     override fun close() {
@@ -50,13 +61,18 @@ internal class LocalPrimaryTensorFactory(private val context: Context) : Primary
         override fun invoke(input: ByteBuffer, output: ByteBuffer, width: Int, height: Int,
             purpose: VisionPurpose): PrimaryTensorResult {
             check(!closed) { "local primary model is closed" }
-            val result = native.invoke(input, arrayOf(output), width, height)
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) LocalNativeRecovery.requireAvailable()
+            val watch = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) LocalNativeRecovery.watch("primary_invoke",
+                LocalNativeRecovery.INVOKE_HARD_BUDGET_MS) else null
+            val result = try { native.invoke(input, arrayOf(output), width, height) } finally { watch?.close() }
+            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) LocalNativeRecovery.requireAvailable()
             return PrimaryTensorResult(PrimaryTensorRuntime.decode(result.runtimeJson), result.inferenceMs.toLong(), result.outputReadMs.toLong())
         }
         override fun close() {
             if (closed) return
             closed = true
-            native.close()
+            val watch = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) LocalNativeRecovery.watch("primary_close",10_000L) else null
+            try { native.close() } finally { watch?.close() }
             released.complete(Unit)
         }
     }

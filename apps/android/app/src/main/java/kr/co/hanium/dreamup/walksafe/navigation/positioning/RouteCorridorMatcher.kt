@@ -92,6 +92,9 @@ data class RouteCorridorMatchResult(
     val confidence: Double,
     val quality: RouteMatchQuality,
     val reason: RouteMatchReason,
+    /** Best alternative during branch hysteresis, not an accepted position. */
+    val competingSegmentIndex: Int? = null,
+    val competingProgressM: Double? = null,
 )
 
 data class RouteCorridorMatcherConfig(
@@ -293,6 +296,10 @@ class RouteCorridorMatcher(
             confidence = confidence,
             quality = quality,
             reason = reason,
+            competingSegmentIndex = best.candidate.segmentIndex.takeIf { resolution.forceLowConfidence },
+            competingProgressM = best.candidate.geometricProgressM.takeIf {
+                resolution.forceLowConfidence && selected !== best
+            },
         )
     }
 

@@ -53,6 +53,8 @@ internal interface PostLoginDeviceCheckSavedResults {
         CompletableFuture.completedFuture(DeviceCheckAuthorityOutcome.Committed(Unit, 0L, "in-memory-begin"))
     fun attemptCancelled(binding: PostLoginDeviceCheckBinding, reason: String) = Unit
     fun mayBeginAttempt(): Boolean = true
+    /** Presentation only: unresolved metadata/read is not permission to start a measurement. */
+    fun startupVerificationPending(): Boolean = false
     fun candidatePresent(): Boolean
     fun restore(binding: PostLoginDeviceCheckResultBinding): PersistedPostLoginDeviceCheckResult?
     /** Retain an already displayed measurement during consumer handoff; never opens a feature gate. */

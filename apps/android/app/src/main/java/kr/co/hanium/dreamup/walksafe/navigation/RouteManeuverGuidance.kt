@@ -19,6 +19,11 @@ data class RouteSpeechCueToken(
     val directionGraceEpisodeId: Long? = null,
     val directionGraceStartedAtElapsedRealtimeMs: Long? = null,
     val directionGraceDeadlineElapsedRealtimeMs: Long? = null,
+    /** A short, verified no-check maneuver in the route's frame, not the user's facing frame. */
+    val isMappedTurn: Boolean = false,
+    /** A route-relative landmark, not an action that suppresses obstacle feedback. */
+    val isCrosswalkApproach: Boolean = false,
+    val isVerifiedTurnApproach: Boolean = false,
 ) {
     internal fun hasCurrentFacingEvidence(nowMs: Long): Boolean {
         if (!requiresFacingEvidence) return true
@@ -70,15 +75,19 @@ internal fun WalkingRouteGuidePoint.maneuverInstruction(): String? = when (turnT
     126 -> "지하보도 진입 지점입니다."
     128 -> "경사로 진입 지점입니다."
     218 -> "엘리베이터 진입 지점입니다."
-    // These describe the crossing relative to the incoming route, never permission to cross.
-    212 -> "다음 횡단보도는 9시 방향입니다."
-    213 -> "다음 횡단보도는 3시 방향입니다."
-    214 -> "다음 횡단보도는 8시 방향입니다."
-    215 -> "다음 횡단보도는 10시 방향입니다."
-    216 -> "다음 횡단보도는 2시 방향입니다."
-    217 -> "다음 횡단보도는 4시 방향입니다."
     201 -> "목적지 근처 안내 지점입니다. 실제 목적지를 확인해 주세요."
-    // Provider text is not verified as a motion instruction, whether the code is missing or unknown.
+    // Never promote unverified provider text to a movement command.
+    else -> directionalCrosswalkHour()?.let { "다음 횡단보도는 ${it}시 방향입니다." }
+}
+
+/** These provider codes describe direction relative to the route, not permission to cross. */
+internal fun WalkingRouteGuidePoint.directionalCrosswalkHour(): Int? = when (turnType) {
+    212 -> 9
+    213 -> 3
+    214 -> 8
+    215 -> 10
+    216 -> 2
+    217 -> 4
     else -> null
 }
 

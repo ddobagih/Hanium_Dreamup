@@ -19,14 +19,16 @@ internal object GuidanceRecognitionDisplay {
         val distanceM: Float? = null,
         val distanceUntilMs: Long? = null,
         val distanceKind: String = "판단 거리",
+        val distanceDisclaimer: String = "",
     ) {
         fun current(nowMs: Long) = nowMs >= capturedAtMs && nowMs <= validUntilMs
         fun label(nowMs: Long): String {
             val distance = distanceM?.takeIf { current(nowMs) && distanceUntilMs?.let { nowMs <= it } == true }
             val confidence = score.takeIf { it.isFinite() && it in 0f..1f }
                 ?.let { String.format(Locale.KOREA, " · 분류 %.0f%%", it * 100) }.orEmpty()
-            return name + confidence + (distance?.let { String.format(Locale.KOREA, " · %s %.2fm", distanceKind, it) }
-                ?: " · 거리 미확인")
+            return name + confidence + (distance?.let {
+                String.format(Locale.KOREA, " · %s %.2fm%s", distanceKind, it, distanceDisclaimer)
+            } ?: " · 거리 미확인")
         }
     }
 
@@ -45,6 +47,28 @@ internal object GuidanceRecognitionDisplay {
             trusted?.riskDistanceM?.takeIf { remaining != null }, remaining?.let { minOf(validUntilMs, capturedAtMs + it) },
             if (output?.source == DepthSource.ARCORE_FULL_DEPTH) "판단 거리(Full 추정)" else "판단 거리(Raw)")
     }
+
+    /** Historical panel text only. Neither displaying it nor rendering it again renews the source. */
+    fun captureDistanceUntil(output: TrackedObjectDepth, capturedAtMs: Long, nowMs: Long): Long? {
+        if (output.depthAvailability != DepthAvailability.MEASURED || output.validSampleCount <= 0 ||
+            !(output.confidence.hardGate > 0f && output.confidence.freshnessQuality > 0f)) return null
+        val remaining = ProximityDepthDisplay.remainingMs(output, capturedAtMs, nowMs) ?: return null
+        val observed = output.sourceObservedAtElapsedRealtimeMs ?: return null
+        val budget = output.sourceMaxAgeMs ?: return null
+        val lease = output.sourceValidUntilElapsedRealtimeMs ?: return null
+        if (budget <= 0L || observed > Long.MAX_VALUE - budget || nowMs > Long.MAX_VALUE - remaining) return null
+        // Use the earlier physical observation if the source clock attributes it earlier than the
+        // camera capture does, and never let the panel outlive the producer's own lease/budget.
+        val frameAge = output.timestampMs - requireNotNull(output.depthObservedAtMs)
+        val originalObservedAt = minOf(observed, capturedAtMs - frameAge)
+        return minOf(nowMs + remaining, originalObservedAt + budget, lease).takeIf { it >= nowMs }
+    }
+
+    fun captureItem(output: TrackedObjectDepth, rect: RectNorm?, capturedAtMs: Long, distanceUntilMs: Long): Item =
+        Item(ObstacleLabels.labelFor(output.className), output.detectionConfidence, rect, capturedAtMs,
+            capturedAtMs + MAX_AGE_MS, output.riskDistanceM, distanceUntilMs,
+            if (output.source == DepthSource.ARCORE_FULL_DEPTH) "촬영 당시 거리(Full 추정)" else "촬영 당시 거리(Raw)",
+            " · 현재 경고 판단 아님")
 
     fun status(frame: Frame?, nowMs: Long, cameraFresh: Boolean, running: Boolean): String {
         if (!running) return "인식 현황 · 실행 중인 보행 인식 없음\n화면을 열어도 카메라나 모델을 새로 시작하지 않습니다."

@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.feedback.delivery
 
+import kr.co.hanium.dreamup.walksafe.feedback.NamedWarningProbe
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.feedback.*
 import kr.co.hanium.dreamup.walksafe.navigation.*
@@ -15,6 +16,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
     private val scheduler: RiskFeedbackScheduler,
     private val log: RiskFeedbackLog,
     private val frames: RiskFeedbackFrameDelivery<Receipt>,
+    private val publishMeasuredWarningTarget: ((SelectedMeasuredWarning, Long) -> Unit)? = null,
 ) {
     private data class SpeechReadyRiskInput<Receipt>(
         val frame: TactileSnapshotFrameResult,
@@ -43,6 +45,17 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         val runnable: Runnable,
     )
 
+    private data class PendingRiskReevaluation<Receipt>(
+        val input: SpeechReadyRiskInput<Receipt>,
+        val dispatch: TactileFrameFeedbackDispatch,
+        val producerScope: FeedbackRejectionProducerScope?,
+        val startIsCurrent: (() -> Boolean)?,
+        val producerIsCurrent: () -> Boolean,
+    )
+
+    private var pendingRiskReevaluation: PendingRiskReevaluation<Receipt>? = null
+    private var riskReevaluationTask: Runnable? = null
+
     private var latestSpeechReadyRiskInput: SpeechReadyRiskInput<Receipt>? = null
 
     @Volatile
@@ -58,6 +71,34 @@ internal class RiskFeedbackDeliveryController<Receipt>(
 
     private var pendingFeedbackTerminalResolution: PendingFeedbackTerminalResolution? = null
 
+    private fun logDeliveryRejection(dispatch: TactileFrameFeedbackDispatch, reason: String) {
+        if (!ObstacleOutputDiagnostics.enabled) return
+        val action = dispatch.action ?: return
+        ObstacleOutputDiagnostics.record(dispatch.distanceOutputsByDeliveryKey[action.deliveryKey], "delivery", reason)
+    }
+
+    /** Receipt publication lane; unrelated/immediate feedback keeps the original entry. */
+    fun emitConsumedTactileFrameFeedback(
+        dispatch: TactileFrameFeedbackDispatch,
+        producerScope: FeedbackRejectionProducerScope? = null,
+        startIsCurrent: (() -> Boolean)? = null,
+        producerIsCurrent: () -> Boolean,
+    ) {
+        val input = synchronized(frameStateLock) { latestSpeechReadyRiskInput }
+        if (input?.sourceReceipt == null || input.producerIsCurrent !== producerIsCurrent) {
+            logDeliveryRejection(dispatch, "RECEIPT_NOT_CURRENT")
+            dispatch.action?.let { feedbackPolicy.rejectUndeliveredFeedback(it, dispatch.policyEvaluatedAtMs) }
+            return
+        }
+        val turnPending = synchronized(frameStateLock) { riskReevaluationTask != null }
+        if (!scheduler.isMainThread() || turnPending) {
+            enqueueRiskReevaluation(PendingRiskReevaluation(input, dispatch, producerScope,
+                startIsCurrent, producerIsCurrent))
+        } else {
+            emitTactileFrameFeedback(dispatch, producerScope, startIsCurrent, producerIsCurrent)
+        }
+    }
+
     fun emitTactileFrameFeedback(
         dispatch: TactileFrameFeedbackDispatch,
         producerScope: FeedbackRejectionProducerScope? = null,
@@ -67,15 +108,20 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         val feedbackGeneration = admission.generation()
         val activeRiskTrackIds = dispatch.activeRiskTrackIds
         val feedbackAction = dispatch.action
+        val namedOwner = feedbackAction?.deliveryOwner
         val elapsedRealtimeMs = dispatch.policyEvaluatedAtMs
         scheduler.runOnUiThread {
             if (!admission.lifecycleCurrent(feedbackGeneration)) {
+                logDeliveryRejection(dispatch, "LIFECYCLE_BLOCKED")
+                namedOwner?.namedWarningProbe?.deliveryStage(namedOwner, NamedWarningProbe.LIFECYCLE_BLOCKED)
                 feedbackAction?.let { action ->
                     feedbackPolicy.rejectUndeliveredFeedback(action, elapsedRealtimeMs)
                 }
                 return@runOnUiThread
             }
             if (producerIsCurrent?.invoke() == false) {
+                logDeliveryRejection(dispatch, "PRODUCER_BLOCKED")
+                namedOwner?.namedWarningProbe?.deliveryStage(namedOwner, NamedWarningProbe.PRODUCER_BLOCKED)
                 feedbackAction?.let { action ->
                     feedbackPolicy.rejectUndeliveredFeedback(action, elapsedRealtimeMs)
                 }
@@ -119,7 +165,109 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 }
             }
             output.reconcileTalkBackRiskTracks(activeRiskTrackIds)
+            publishMeasuredWarningTargets(dispatch, feedbackGeneration, startIsCurrent)
             feedbackAction?.let { emitFeedbackAction(it, elapsedRealtimeMs, startIsCurrent) }
+        }
+    }
+
+    private fun publishMeasuredWarningTargets(
+        dispatch: TactileFrameFeedbackDispatch,
+        feedbackGeneration: Int,
+        sourceIsCurrent: (() -> Boolean)?,
+    ) {
+        val publish = publishMeasuredWarningTarget ?: return
+        if (dispatch.measuredWarningTargets.isEmpty() || !dispatch.deviceGateAllowsAlerts ||
+            sourceIsCurrent?.invoke() == false || !admission.deviceGateAllowsAlerts()
+        ) return
+        val epoch = admission.runtimeEpochOrNull() ?: return
+        val nowMs = scheduler.nowMs()
+        if (!admission.evaluateSafety(nowMs).permitsDemoObstacleWarning(epoch) ||
+            !admission.runtimeEpochCurrent(epoch) || !admission.lifecycleCurrent(feedbackGeneration)
+        ) return
+        for (target in dispatch.measuredWarningTargets) {
+            if (nowMs in target.observedAtMs..target.validUntilMs) publish(target, nowMs)
+        }
+    }
+
+    private fun rejectPendingRisk(pending: PendingRiskReevaluation<Receipt>) {
+        pending.dispatch.action?.let {
+            feedbackPolicy.rejectUndeliveredFeedback(it, pending.dispatch.policyEvaluatedAtMs)
+        }
+    }
+
+    private fun enqueueRiskReevaluation(pending: PendingRiskReevaluation<Receipt>) {
+        var post: Runnable? = null
+        val discarded = synchronized(frameStateLock) {
+            if (latestSpeechReadyRiskInput !== pending.input) pending else {
+                val old = pendingRiskReevaluation
+                pendingRiskReevaluation = pending
+                if (riskReevaluationTask == null) {
+                    val task = newRiskReevaluationTask()
+                    riskReevaluationTask = task
+                    post = task
+                }
+                old
+            }
+        }
+        discarded?.let { logDeliveryRejection(it.dispatch, "REEVALUATION_SUPERSEDED") }
+        discarded?.let(::rejectPendingRisk)
+        post?.let(scheduler::postRiskReevaluation)
+    }
+
+    private fun newRiskReevaluationTask(): Runnable {
+        lateinit var task: Runnable
+        task = Runnable {
+            val pending = synchronized(frameStateLock) {
+                if (riskReevaluationTask !== task) return@Runnable
+                pendingRiskReevaluation.also { pendingRiskReevaluation = null }
+            }
+            try {
+                if (pending != null) consumeRiskReevaluation(pending)
+            } finally {
+                // Never loop in a main turn, even if a producer replenishes while consuming.
+                val next = synchronized(frameStateLock) {
+                    if (riskReevaluationTask !== task) null else {
+                        riskReevaluationTask = null
+                        if (pendingRiskReevaluation == null) null else newRiskReevaluationTask().also {
+                            riskReevaluationTask = it
+                        }
+                    }
+                }
+                next?.let(scheduler::postRiskReevaluation)
+            }
+        }
+        return task
+    }
+
+    private fun consumeRiskReevaluation(pending: PendingRiskReevaluation<Receipt>) {
+        val input = pending.input
+        fun current() = admission.lifecycleCurrent(input.feedbackGeneration) &&
+            synchronized(frameStateLock) { latestSpeechReadyRiskInput === input } &&
+            pending.producerIsCurrent() && pending.startIsCurrent?.invoke() != false &&
+            synchronized(frameStateLock) { latestSpeechReadyRiskInput === input }
+        if (!current()) {
+            logDeliveryRejection(pending.dispatch, "REEVALUATION_NOT_CURRENT")
+            rejectPendingRisk(pending)
+            return
+        }
+        // The exact current receipt may carry no action because an older queued proposal held
+        // a reservation. Release this proposal too, publish only its current gate/key facts,
+        // then ask the real receipt coordinator/policy again at the UI clock. No old action is
+        // promoted to a newer receipt and no capture deadline is extended.
+        val info = pending.dispatch.action?.level?.let { it < MessageLevel.CAUTION } == true
+        if (info) {
+            emitTactileFrameFeedback(pending.dispatch, pending.producerScope,
+                pending.startIsCurrent, pending.producerIsCurrent)
+            return
+        }
+        rejectPendingRisk(pending)
+        emitTactileFrameFeedback(pending.dispatch.copy(action = null), pending.producerScope,
+            pending.startIsCurrent, pending.producerIsCurrent)
+        if (!current()) return
+        val actor = output.currentActor() ?: output.ensureActor()
+        reevaluateRiskInputAfterSpeechReady(actor, input.feedbackGeneration, scheduler.nowMs()) { dispatch, current ->
+            emitTactileFrameFeedback(dispatch.copy(measuredWarningTargets = emptyList()), pending.producerScope,
+                { current() && pending.startIsCurrent?.invoke() != false }, pending.producerIsCurrent)
         }
     }
 
@@ -133,12 +281,20 @@ internal class RiskFeedbackDeliveryController<Receipt>(
     private fun emitFeedbackAction(
         action: FeedbackAction,
         policyEvaluatedAtMs: Long,
-        startIsCurrent: (() -> Boolean)? = null,
+        startIsCurrent: (() -> Boolean)?,
     ) {
+        val demoWarning = isDemoMeasuredWarning(action)
+        val namedOwner = action.deliveryOwner
+        val debugOutput = if (ObstacleOutputDiagnostics.enabled)
+            latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey] else null
+        fun logRejection(reason: String) {
+            if (debugOutput != null) ObstacleOutputDiagnostics.record(debugOutput, "delivery", reason)
+        }
         val generation = admission.generation()
         if (!scheduler.isMainThread()) {
             scheduler.runOnUiThread {
                 if (!admission.lifecycleCurrent(generation)) {
+                    logRejection("LIFECYCLE_BLOCKED")
                     feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
                     return@runOnUiThread
                 }
@@ -146,36 +302,62 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             }
             return
         }
-        if (!admission.lifecycleCurrent(generation) || startIsCurrent?.invoke() == false ||
-            !isFeedbackActionStillDeliverable(action)) {
+        val startRejection = when {
+            !admission.lifecycleCurrent(generation) -> "LIFECYCLE_BLOCKED"
+            startIsCurrent?.invoke() == false -> "START_RECEIPT_NOT_CURRENT"
+            else -> feedbackStartRejection(action)
+        }
+        if (startRejection != null) {
+            logRejection(startRejection)
+            namedOwner?.namedWarningProbe?.deliveryStage(namedOwner, NamedWarningProbe.START_BLOCKED)
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             return
         }
         // A nonurgent caution waits for a fresh observation after the current sentence. Do not
         // claim it or confirm vibration-only delivery, which would consume its speech retry.
         if (action.level == MessageLevel.CAUTION && output.currentActor()?.isAppSpeechActive() == true) {
+            logRejection("CAUTION_DEFERRED_WHILE_SPEAKING")
+            feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
+            return
+        }
+        // Re-evaluate a fresh frame after the turn; do not consume this speech reservation.
+        if (demoWarning && action.level == MessageLevel.WARNING && output.currentActor()?.isMappedTurnPending() == true) {
+            logRejection("ORDINARY_WARNING_DEFERRED_DURING_MAPPED_TURN")
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             return
         }
         // A rejected replacement proposal must leave the accepted old waveform's timer intact.
         if (action.replacesDeliveryOwner == null) cancelPendingFeedbackTerminalResolution()
-        if (!feedbackPolicy.claimFeedbackDelivery(action, policyEvaluatedAtMs, scheduler.nowMs())) return
+        if (!feedbackPolicy.claimFeedbackDelivery(action, policyEvaluatedAtMs, scheduler.nowMs())) {
+            logRejection("DELIVERY_CLAIM_REJECTED")
+            return
+        }
         if (!feedbackPolicy.hasClaimedFeedbackDelivery(action)) {
+            logRejection("DELIVERY_OWNERSHIP_LOST")
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             return
         }
+        namedOwner?.namedWarningProbe?.deliveryStage(namedOwner, NamedWarningProbe.CLAIMED)
         val expectedWalkEpoch = admission.runtimeEpochOrNull()
         var cancelled = false
         val completionCurrent: () -> Boolean = {
             !cancelled && expectedWalkEpoch != null &&
                 admission.lifecycleCurrent(generation) &&
                 admission.runtimeEpochOrNull() == expectedWalkEpoch &&
-                feedbackPolicy.hasClaimedFeedbackDelivery(action)
+                feedbackPolicy.hasClaimedFeedbackDelivery(action).also { claimed ->
+                    if (!claimed) logRejection("DELIVERY_OWNERSHIP_LOST")
+                }
         }
-        val outputCurrent: () -> Boolean = {
-            completionCurrent() && startIsCurrent?.invoke() != false && isFeedbackActionStillDeliverable(action) &&
-                (action.level != MessageLevel.INFO || !output.guidanceVoiceInputActive())
+        var demoSpeechSubmitted = false
+        val submittedScreenSource = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey]
+        fun outputRejection(): String? = when {
+            !completionCurrent() -> "DELIVERY_OWNERSHIP_LOST"
+            !demoSpeechSubmitted && startIsCurrent?.invoke() == false -> "START_RECEIPT_NOT_CURRENT"
+            action.level == MessageLevel.INFO && output.guidanceVoiceInputActive() -> "VOICE_INPUT_ACTIVE"
+            else -> feedbackStartRejection(action, useSubmittedCapture = demoSpeechSubmitted,
+                submittedScreenSource = submittedScreenSource)
         }
+        val outputCurrent: () -> Boolean = { outputRejection() == null }
         val cancelDelivery: () -> Unit = {
             scheduler.runOnUiThread {
                 cancelled = true
@@ -187,14 +369,18 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             }
         }
-        if (!outputCurrent()) {
+        outputRejection()?.let { reason ->
+            logRejection(reason)
             cancelDelivery()
             return
         }
         val isRisk = action.level != MessageLevel.INFO
         if (isRisk) output.cancelGatewaySpeechInteraction("risk_feedback")
         if (isRisk && output.recognitionActive()) output.cancelVoiceCommandRecognition()
-        if (shouldSuppressFeedbackDuringVoiceRecognition(output.guidanceVoiceInputActive(), isRisk) || !outputCurrent()) {
+        val recognitionSuppressesOutput = shouldSuppressFeedbackDuringVoiceRecognition(output.guidanceVoiceInputActive(), isRisk)
+        val afterVoiceRejection = if (recognitionSuppressesOutput) "VOICE_RECOGNITION_SUPPRESSED" else outputRejection()
+        if (afterVoiceRejection != null) {
+            logRejection(afterVoiceRejection)
             cancelDelivery()
             return
         }
@@ -202,9 +388,17 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         if (isRisk) {
             val feedbackStartedAtMs = scheduler.nowMs()
             var vibrationAccepted = false
+            var validatedSpeechStart = false
             val dispatch = actuator.emit(
                 action = action,
-                isStillValidAtStart = outputCurrent,
+                isStillValidAtStart = {
+                    val current = outputRejection()
+                    val allowed = current == null &&
+                        (validatedSpeechStart || feedbackPolicy.obstacleSpeechAllowed(scheduler.nowMs()))
+                    if (!allowed) logRejection(current ?: OBSTACLE_SPEECH_COOLDOWN_REASON)
+                    if (allowed && actuator.validatingStartedSpeech) validatedSpeechStart = true
+                    allowed
+                },
                 onSpeechCompleted = {
                     scheduler.runOnUiThread {
                         if (completionCurrent()) {
@@ -229,12 +423,15 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                                     ).coerceAtLeast(1L),
                             )
                         } else {
+                            logRejection("SPEECH_FAILED_WITHOUT_VIBRATION")
                             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
                         }
                     }
                 },
                 onSpeechCancelled = cancelDelivery,
                 distanceAfterWarning = {
+                    if (feedbackPolicy.proximityOnly && action.message == kr.co.hanium.dreamup.walksafe.feedback.PROXIMITY_WARNING_MESSAGE)
+                        return@emit null
                     val source = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey]
                     val refreshed = source?.sourceValidUntilElapsedRealtimeMs?.let { action.copy(validUntilMs = it) }
                     val detailCurrent = {
@@ -252,7 +449,11 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     }
                 },
             )
+            // Receipt identity binds submission, not playback of an already queued generic warning.
+            // Its original deadline and live session/camera/safety checks still fence native START.
+            demoSpeechSubmitted = demoWarning && dispatch.speech == NavigationSpeechDispatchResult.ACCEPTED
             vibrationAccepted = dispatch.vibrationAccepted
+            if (vibrationAccepted) namedOwner?.namedWarningProbe?.deliveryStage(namedOwner, NamedWarningProbe.VIBRATION_ACCEPTED)
             if (dispatch.speech != NavigationSpeechDispatchResult.ACCEPTED && !cancelled) {
                 if (vibrationAccepted) {
                     scheduleFeedbackTerminalResolution(
@@ -264,6 +465,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                             ).coerceAtLeast(1L),
                     )
                 } else {
+                    logRejection("OUTPUT_NOT_ACCEPTED")
                     feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
                 }
             }
@@ -284,40 +486,58 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 onFailed = cancelDelivery,
                 onCancelled = cancelDelivery,
             )
-            if (speech != NavigationSpeechDispatchResult.ACCEPTED) cancelDelivery()
+            if (speech != NavigationSpeechDispatchResult.ACCEPTED) {
+                logRejection("OUTPUT_NOT_ACCEPTED")
+                cancelDelivery()
+            }
         }
     }
 
-    private fun isFeedbackActionStillDeliverable(action: FeedbackAction): Boolean {
+    private fun isFeedbackActionStillDeliverable(action: FeedbackAction): Boolean = feedbackStartRejection(action) == null
+
+    private fun isDemoMeasuredWarning(action: FeedbackAction): Boolean =
+        feedbackPolicy.proximityOnly && action.message == PROXIMITY_WARNING_MESSAGE &&
+            action.reason == "fresh_metric_depth_alert"
+
+    private fun feedbackStartRejection(action: FeedbackAction, useSubmittedCapture: Boolean = false,
+        submittedScreenSource: TrackedObjectDepth? = null): String? {
         val current = latestFeedbackDeliveryState
         val nowMs = scheduler.nowMs()
+        if (isDemoMeasuredWarning(action)) {
+            val source = if (useSubmittedCapture) submittedScreenSource else current.distanceOutputsByDeliveryKey[action.deliveryKey]
+            if (source == null || !admission.screenCenterAllows(source)) return "OUTSIDE_SCREEN_CENTER_BAND"
+        }
         val requiresRuntimeSafetyPermission = action.reason == "fresh_metric_depth_alert" ||
             action.reason == "fresh_metric_path_guidance" ||
             action.reason == "fresh_qualitative_depth_caution"
         if (requiresRuntimeSafetyPermission) {
-            val epoch = admission.runtimeEpochOrNull() ?: return false
+            val epoch = admission.runtimeEpochOrNull() ?: return "WALK_EPOCH_MISSING"
             val decision = admission.evaluateSafety(nowMs)
-            if (!admission.runtimeEpochCurrent(epoch) ||
-                decision.epoch != epoch || !decision.safetyOutputsAllowed
-            ) return false
+            if (!admission.runtimeEpochCurrent(epoch) || decision.epoch != epoch) return "WALK_EPOCH_RETIRED"
+            if (if (isDemoMeasuredWarning(action)) !decision.permitsDemoObstacleWarning(epoch) else !decision.safetyOutputsAllowed)
+                return "SAFETY_${decision.disposition.name}"
         }
-        if (action.trackId.startsWith("unknown:") && admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
+        if (!useSubmittedCapture && action.trackId.startsWith("unknown:") && admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
                 batch.outputs.any { output ->
-                    output.trackId == action.trackId && output.userFacing.message == action.message &&
-                        output.userFacing.messageLevel == action.level
+                    val currentOutput = if (feedbackPolicy.proximityOnly) output.proximityFeedbackOutput(nowMs) else output
+                    currentOutput?.trackId == action.trackId && currentOutput.userFacing.message == action.message &&
+                        currentOutput.userFacing.messageLevel == action.level
                 }
             }
-        ) return false
+        ) return "FASTSAM_BATCH_NOT_CURRENT"
         val currentDeliveryGateAllowsAlerts = if (action.reason == "fresh_qualitative_depth_caution") {
             admission.qualitativeAllowsWork(nowMs)
         } else {
             admission.deviceGateAllowsAlerts()
         }
-        return nowMs <= action.validUntilMs &&
-            action.deliveryKey in current.activeFeedbackDeliveryKeys &&
-            current.deviceGateAllowsAlerts &&
-            current.observedAtMs <= nowMs &&
-            currentDeliveryGateAllowsAlerts
+        return when {
+            nowMs > action.validUntilMs -> "CAPTURE_EXPIRED"
+            !useSubmittedCapture && action.deliveryKey !in current.activeFeedbackDeliveryKeys -> "DELIVERY_KEY_NOT_CURRENT"
+            !current.deviceGateAllowsAlerts -> "FRAME_DEVICE_GATE_BLOCKED"
+            current.observedAtMs > nowMs -> "FRAME_CLOCK_INVALID"
+            !currentDeliveryGateAllowsAlerts -> "LIVE_CAMERA_BLOCKED"
+            else -> null
+        }
     }
 
     private fun vibrationDurationMs(action: FeedbackAction): Long =
@@ -411,6 +631,13 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         expectedActuator: AndroidFeedbackActuator,
         expectedLifecycleGeneration: Int,
         nowMs: Long,
+    ) = reevaluateRiskInputAfterSpeechReady(expectedActuator, expectedLifecycleGeneration, nowMs, null)
+
+    private fun reevaluateRiskInputAfterSpeechReady(
+        expectedActuator: AndroidFeedbackActuator,
+        expectedLifecycleGeneration: Int,
+        nowMs: Long,
+        deliveryOverride: ((TactileFrameFeedbackDispatch, () -> Boolean) -> Unit)?,
     ) {
         val input = synchronized(frameStateLock) { latestSpeechReadyRiskInput } ?: return
         fun inputCurrent(atMs: Long): Boolean {
@@ -428,15 +655,20 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         // Keep the complete original capture for warning-region continuity. Only risk actions
         // may leave this READY evaluation; INFO/AWARE are never replayed as deferred speech.
         val independentRisk = if (input.qualitativeMode) emptyList() else admission.freshUnknownFeedbackBatches(nowMs)
-        if (input.frame.guidance.outputs.none { it.userFacing.messageLevel >= MessageLevel.CAUTION } &&
-            independentRisk.none { batch -> batch.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION } }) return
+        fun needsRisk(output: TrackedObjectDepth): Boolean {
+            val candidate = if (feedbackPolicy.proximityOnly) output.proximityFeedbackOutput(nowMs) else output
+            return candidate?.userFacing?.messageLevel?.let { it >= MessageLevel.CAUTION } == true
+        }
+        if (input.frame.guidance.outputs.none(::needsRisk) &&
+            independentRisk.none { batch -> batch.outputs.any(::needsRisk) }) return
         if (!inputCurrent(nowMs)) return
         val delivery = TactileFrameFeedbackActuator { dispatch ->
             if (!inputCurrent(nowMs) || dispatch.action?.level?.let { it < MessageLevel.CAUTION } == true) {
+                logDeliveryRejection(dispatch, "READY_REEVALUATION_NOT_DELIVERABLE")
                 dispatch.action?.let { feedbackPolicy.rejectUndeliveredFeedback(it, dispatch.policyEvaluatedAtMs) }
             } else {
                 val stillCurrent = { inputCurrent(input.nowElapsedRealtimeMs()) }
-                val guarded = input.guardedFeedbackDelivery
+                val guarded = deliveryOverride ?: input.guardedFeedbackDelivery
                 if (guarded != null) guarded(dispatch, stillCurrent)
                 else (input.feedbackActuatorOverride ?: TactileFrameFeedbackActuator {
                     frames.deliver(it)
@@ -490,11 +722,26 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             sourceReceipt = sourceReceipt,
             nowElapsedRealtimeMs = nowElapsedRealtimeMs,
         )
-        synchronized(frameStateLock) { latestSpeechReadyRiskInput = input }
+        synchronized(frameStateLock) {
+            if (!qualitativeMode && sourceReceipt != null) {
+                val proof = frame.namedReceipt
+                input.frame.namedReceipt = proof?.capture?.origin?.probe?.readyCopy(proof, sourceReceipt)
+            }
+            latestSpeechReadyRiskInput = input
+        }
     }
 
     fun clearSpeechReadyRiskInput() {
-        synchronized(frameStateLock) { latestSpeechReadyRiskInput = null }
+        val (pending, task) = synchronized(frameStateLock) {
+            latestSpeechReadyRiskInput = null
+            val old = pendingRiskReevaluation to riskReevaluationTask
+            pendingRiskReevaluation = null
+            riskReevaluationTask = null
+            old
+        }
+        pending?.let { logDeliveryRejection(it.dispatch, "READY_INPUT_CLEARED") }
+        pending?.let(::rejectPendingRisk)
+        task?.let(scheduler::removeRiskReevaluation)
     }
 
     fun cancelTerminalForTrackPrefix(prefix: String) {

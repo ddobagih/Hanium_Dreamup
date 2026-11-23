@@ -70,7 +70,7 @@ internal class PostLoginDeviceInteractionController(
             )
 
     fun currentPostLoginDisabledFeatures(): Set<PostLoginDeviceCheckFeature> = buildSet {
-        if (!facts.quickStart) {
+        if (!kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && !facts.quickStart) {
             addAll(facts.snapshot.disabledFeatures)
             if (!facts.snapshot.passesFeatureGate) return@buildSet
         }
@@ -117,11 +117,11 @@ internal class PostLoginDeviceInteractionController(
 
     fun postLoginDeviceFeatureEnabled(feature: PostLoginDeviceCheckFeature): Boolean =
         facts.bypass ||
-            ((facts.quickStart || facts.passesFeatureGate()) &&
+            ((kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK || facts.quickStart || facts.passesFeatureGate()) &&
                 feature !in currentPostLoginDisabledFeatures())
 
     fun deferredCameraDependentChecksCanBeRetried(): Boolean =
-        facts.snapshot.passesFeatureGate &&
+        (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK || facts.snapshot.passesFeatureGate) &&
             (
                 facts.cameraChecksDeferred ||
                     // S03-6: obstacle detection gates every walk, so a stored limit stays re-checkable.

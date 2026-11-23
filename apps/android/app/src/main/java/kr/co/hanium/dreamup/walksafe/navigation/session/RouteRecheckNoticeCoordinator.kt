@@ -3,7 +3,7 @@ package kr.co.hanium.dreamup.walksafe.navigation.session
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Delivers idle environment/direction explanations after the route's ACTION and INFO reservations.
+ * Delivers idle environment/direction/recovery explanations after route ACTION and INFO reservations.
  * A stale active attempt keeps its native terminal owner, but can no longer mark delivery. Replacing
  * a pending notice never cancels or impersonates that attempt's STOP/ERROR/DONE callback.
  */
@@ -37,6 +37,7 @@ internal class RouteRecheckNoticeCoordinator(
     private var directionEpisodeId: Long? = null
     private var pendingDirection: Notice? = null
     private var pendingEnvironment: Notice? = null
+    private var pendingRecovery: Notice? = null
     private var activeNotice: Notice? = null
     private var retryTimer: Runnable? = null
     val active: Boolean get() = activeNotice != null
@@ -47,6 +48,15 @@ internal class RouteRecheckNoticeCoordinator(
             val current = captureOwner(isStillCurrent) ?: return
             if (!current()) return
             pendingEnvironment = Notice(message, current, onDelivered)
+        }
+        drain()
+    }
+
+    fun offerRecovery(isStillCurrent: () -> Boolean, onDelivered: () -> Unit) {
+        if (pendingRecovery?.current?.invoke() != true) {
+            val current = captureOwner(isStillCurrent) ?: return
+            if (!current()) return
+            pendingRecovery = Notice("위치가 다시 확인되어 방향 안내를 이어갑니다.", current, onDelivered)
         }
         drain()
     }
@@ -66,16 +76,16 @@ internal class RouteRecheckNoticeCoordinator(
     }
 
     fun resumeAfterRouteTerminal() {
-        if (listOfNotNull(pendingEnvironment, pendingDirection).any { !it.delivered && it.current() }) {
+        if (listOfNotNull(pendingEnvironment, pendingDirection, pendingRecovery).any { !it.delivered && it.current() }) {
             // ACTION completion enables INFO later in the same stack. Let INFO enqueue first.
             scheduleRetry(1L)
         }
     }
 
-    fun drain() {
+    fun drain(allowRecovery: Boolean = true) {
         refreshDirection()
         if (activeNotice != null) return
-        val candidates = listOfNotNull(pendingEnvironment, pendingDirection)
+        val candidates = listOfNotNull(pendingEnvironment, pendingDirection, pendingRecovery.takeIf { allowRecovery })
             .filter { !it.delivered && it.current() }
         if (candidates.isEmpty()) return
         // Includes a queued ACTION before native START, even while the speech port is idle.

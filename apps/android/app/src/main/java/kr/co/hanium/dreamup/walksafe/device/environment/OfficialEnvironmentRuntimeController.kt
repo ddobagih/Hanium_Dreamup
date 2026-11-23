@@ -113,6 +113,19 @@ internal class OfficialEnvironmentRuntimeController(
     fun applyDecision(decision: OfficialEnvironmentRuntimeDecision) {
         if (bypassEnabled() || !facts.isRuntimeEpochCurrent(decision.epoch)) return
         val now = nowMs()
+        if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) {
+            // Optional perception keeps the original actual environment decision. It cannot
+            // cancel the independent route speech or stop its session merely for missing camera.
+            outputsAllowed = decision.action == OfficialEnvironmentRuntimeAction.CONTINUE
+            if (OfficialEnvironmentFactor.GPS_QUALITY in decision.unavailableFactors)
+                effects.restrictGpsNavigationAndCancelFeedback()
+            else if (OfficialEnvironmentFactor.GPS_QUALITY in lastUnavailableFactors)
+                effects.resumeGpsNavigation()
+            lastAction = decision.action
+            lastUnavailableFactors = decision.unavailableFactors
+            scheduleWatchdog(decision.epoch)
+            return
+        }
         reconcileRecheckEpisodes(decision, now)
         val camera = OfficialEnvironmentFactor.CAMERA_QUALITY
         val boundaryRechecking = evidence.cameraQualityGate.current(now)?.let {

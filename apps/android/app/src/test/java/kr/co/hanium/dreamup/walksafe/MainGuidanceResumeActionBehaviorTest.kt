@@ -62,9 +62,11 @@ class MainGuidanceResumeActionBehaviorTest {
         f.base.lifecycle.handle(WalkSessionEvent.EnteredForeground)
         assertNotEquals(previous?.epoch, f.base.lifecycle.snapshot().epoch)
         assertNull(f.base.lifecycle.snapshot().confirmationToken)
-        assertEquals(DestinationGuidanceResumeAction.NONE, f.main.currentNativeGuidanceResumeAction())
-        assertFalse(f.click())
+        assertEquals(DestinationGuidanceResumeAction.RECHECK, f.main.currentNativeGuidanceResumeAction())
+        assertTrue(f.click())
+        assertEquals(1, f.rechecks)
         assertEquals(0, f.confirmations)
+        assertNull(f.base.lifecycle.snapshot().confirmationToken)
         f.ready()
         val current = f.base.lifecycle.snapshot().confirmationToken
         assertNotEquals(previous, current)
@@ -87,17 +89,19 @@ class MainGuidanceResumeActionBehaviorTest {
         assertEquals(0, f.confirmations)
     }
 
-    @Test fun currentReadinessTokenDoesNotOfferResumeBeforeActualCalibrationAndNoticeCompletion() {
+    @Test fun currentReadinessTokenRequiresNoticeAndCalibrationOnlyWhenItIsInThePlan() {
         val f = Fixture(calibrationReady = false, noticeConfirmed = false)
         assertNotNull(f.base.lifecycle.snapshot().confirmationToken)
-        assertEquals(DestinationGuidanceResumeAction.PREPARING, f.main.currentNativeGuidanceResumeAction())
-        assertTrue(f.click()); assertEquals(0, f.confirmations)
-        f.done!!()
-        f.base.now += 3_000L
-        // Presentation cannot promote OBSERVING to READY merely because its clock has advanced.
-        repeat(3) { assertEquals(DestinationGuidanceResumeAction.PREPARING, f.main.currentNativeGuidanceResumeAction()) }
-        assertEquals(1, f.prompts)
-        assertTrue(f.session.advance(f.request))
+        if (!BuildConfig.NO_DEVICE_CHECK) {
+            assertEquals(DestinationGuidanceResumeAction.PREPARING, f.main.currentNativeGuidanceResumeAction())
+            assertTrue(f.click()); assertEquals(0, f.confirmations)
+            f.done!!()
+            f.base.now += 3_000L
+            // A clock tick alone cannot promote observation to an actual calibration result.
+            repeat(3) { assertEquals(DestinationGuidanceResumeAction.PREPARING, f.main.currentNativeGuidanceResumeAction()) }
+            assertEquals(1, f.prompts)
+            assertTrue(f.session.advance(f.request))
+        }
         assertEquals(DestinationGuidanceResumeAction.NOTICE, f.main.currentNativeGuidanceResumeAction())
         assertTrue(f.click()); assertEquals(1, f.confirmations)
         f.confirmNotice()
@@ -106,16 +110,20 @@ class MainGuidanceResumeActionBehaviorTest {
         assertEquals(WalkSessionState.PAUSED, f.base.lifecycle.snapshot().state)
     }
 
-    @Test fun retiredCalibrationOrMissingRequestCannotConsumeTheOrdinaryPreparationRetry() {
+    @Test fun missingOrRetiredCalibrationNeverRoutesPausedWalkIntoNewDestinationStart() {
         val f = Fixture()
         f.base.set("nativePhoneMountingCheckRequest", null)
-        assertEquals(DestinationGuidanceResumeAction.NONE, f.main.currentNativeGuidanceResumeAction())
-        assertFalse(f.click())
-        assertEquals(0, f.confirmations)
-        f.base.set("nativePhoneMountingCheckRequest", f.request.copy())
-        assertEquals(DestinationGuidanceResumeAction.PREPARING, f.main.currentNativeGuidanceResumeAction())
+        val needsCalibration = !BuildConfig.NO_DEVICE_CHECK
+        assertEquals(if (needsCalibration) DestinationGuidanceResumeAction.RECHECK else DestinationGuidanceResumeAction.CONFIRM,
+            f.main.currentNativeGuidanceResumeAction())
         assertTrue(f.click())
-        assertEquals(0, f.confirmations)
+        assertEquals(if (needsCalibration) 1 else 0, f.rechecks)
+        assertEquals(if (needsCalibration) 0 else 1, f.confirmations)
+        f.base.set("nativePhoneMountingCheckRequest", f.request.copy())
+        assertEquals(if (needsCalibration) DestinationGuidanceResumeAction.PREPARING else DestinationGuidanceResumeAction.CONFIRM,
+            f.main.currentNativeGuidanceResumeAction())
+        assertTrue(f.click())
+        assertEquals(if (needsCalibration) 0 else 2, f.confirmations)
     }
 
     @Test fun actualMainResumeOwnerExposesTouchOnlyAfterItsCurrentQuestionDone() {
@@ -227,6 +235,7 @@ class MainGuidanceResumeActionBehaviorTest {
             NativeGuidanceCalibrationSession::class.java.getDeclaredField(name).apply { isAccessible = true }.set(session, value)
         }
         fun confirmNotice() { base.set("confirmedStartupCapabilityDecision", decision) }
-        fun click() = main.handleNativeGuidanceResumeAction { confirmations++ }
+        var rechecks = 0
+        fun click() = main.handleNativeGuidanceResumeAction(recheck = { rechecks++ }, confirm = { confirmations++ })
     }
 }

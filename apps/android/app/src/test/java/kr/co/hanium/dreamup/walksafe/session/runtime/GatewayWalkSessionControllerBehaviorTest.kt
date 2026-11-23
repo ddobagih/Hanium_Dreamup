@@ -160,14 +160,15 @@ class GatewayWalkSessionControllerBehaviorTest {
     }
 }
 
-internal class GatewayFixture : GatewayWalkRuntime, GatewayWalkIdentity, GatewayWalkOutput, GatewayWalkScheduler, GatewayWalkRequests {
+internal class GatewayFixture(actorId: String = "actor-test") :
+    GatewayWalkRuntime, GatewayWalkIdentity, GatewayWalkOutput, GatewayWalkScheduler, GatewayWalkRequests {
     var now = 1_000L
     private var requestSequence = 0
     private var walkSequence = 0
     val events = mutableListOf<String>()
     val lifecycle = WalkSessionLifecycle(sessionIdFactory = { "walk-${++walkSequence}" }, clock = { now }, elapsedRealtimeClock = { now })
     val authority = GatewayWalkAuthorityController(requestIdFactory = { "request-${++requestSequence}" }, elapsedClock = { now })
-    val account = GatewayFieldSession.longLivedSession("https://gateway.example.test", "actor-test", "device-0001", "f".repeat(32), 1L,
+    val account = GatewayFieldSession.longLivedSession("https://gateway.example.test", actorId, "device-0001", "f".repeat(32), 1L,
         "${GatewayFieldSession.COOKIE_NAME}=${"a".repeat(32)}", "r".repeat(64), Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE)
     val controller = GatewayWalkSessionController(authority, this, this, this, this, this, 30_000L, "restart", false)
     val background = mutableListOf<() -> Unit>()

@@ -11,6 +11,7 @@ internal object NativeContentAssembly {
         val cameraControls: T,
         val recognitionOverlay: T? = null,
         val recognitionControls: T? = null,
+        val recognitionWarningOverlay: T? = null,
     )
 
     interface Target<T> {
@@ -34,6 +35,8 @@ internal object NativeContentAssembly {
         target.addFullscreen(content, layers.walkSafety, true)
         target.addCameraControls(content, layers.cameraControls)
         layers.recognitionControls?.let { target.addCameraControls(content, it) }
+        // An actual warning can occupy the screen region behind the informational panel.
+        layers.recognitionWarningOverlay?.let { target.addFullscreen(content, it, false) }
         val root = target.createRootFrame()
         val column = target.createStatusColumn()
         // A separate row keeps semantic updates from covering camera or controls.

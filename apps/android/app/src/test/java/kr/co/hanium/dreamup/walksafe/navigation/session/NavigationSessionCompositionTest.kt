@@ -22,6 +22,33 @@ import org.junit.Test
 
 /** Real navigation owners; only Activity/SDK ports are controlled by this fixture. */
 class NavigationSessionCompositionTest {
+    @Test fun noCheckCompositionAdmitsRealLowMatchAndControllerSubmitsAction() {
+        val f=Fixture(noCheckTest=true)
+        val navigator=f.graph.run.navigator
+        val guide=f.point(80.0)
+        navigator.setRoute(WalkingRoute("test",WalkingRouteSummary(300,300),
+            listOf(f.point(0.0),f.point(300.0)),
+            listOf(WalkingRouteGuidePoint(0,guide,null,80,220,turnType=13))))
+        val p=f.point(50.0)
+        navigator.update(f.fix(50.0),f.now,false,
+            kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition(p,2.0,f.now,
+                heading=kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteHeadingEstimate(0.0,8.0)),
+            facingObservation=RouteFacingObservation(90.0,3.0,f.now))
+        assertEquals(kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchQuality.LOW,navigator.currentRouteMatch()?.quality)
+        assertNotNull("composition must actually propagate the separate no-check policy",navigator.currentAcceptedRouteMatchFor(f.now))
+        val controllerFixture=GuidanceFixture(suppliedRun=f.graph.run)
+        controllerFixture.now=f.now
+        controllerFixture.heading=controllerFixture.heading.copy(observation=RouteFacingObservation(90.0,3.0,f.now))
+        controllerFixture.run.markRequestActive()
+        controllerFixture.run.selectDestination(f.point(300.0))
+        controllerFixture.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+        val speech=controllerFixture.sent.single()
+        assertTrue(speech.message,speech.message.contains("3시 방향으로 꺾으세요"))
+        assertTrue(speech.current())
+        speech.done()
+        assertEquals(listOf(speech.message),controllerFixture.lastResults)
+    }
+
     @Test fun eagerRunAndColdLazyGraphDoNotQueryAnyActivitySdkOrClock() {
         val f = Fixture()
         assertFalse(f.graph.run.active)
@@ -317,7 +344,7 @@ class NavigationSessionCompositionTest {
         source.captureRemoval(); assertEquals(2, instanceReads)
     }
 
-    private class Fixture {
+    private class Fixture(noCheckTest: Boolean = false) {
         val events = java.util.Collections.synchronizedList(mutableListOf<String>())
         val calls = mutableListOf<String>(); var clockReads = 0; var now = 2000L
         var mockInput: Location? = null; val gpsObservationTimes = mutableListOf<Long>()
@@ -394,7 +421,7 @@ class NavigationSessionCompositionTest {
                 override val onboardingInitialized get() = onboarded
                 override fun verifiedActorId() = verifiedActor
                 override fun deletionBlocked() = this@Fixture.deletionBlocked
-            }, { clockReads++; now }, { clockReads++; 9000L }, { true }, { calls += "mainPost" })
+            }, { clockReads++; now }, { clockReads++; 9000L }, { true }, { calls += "mainPost" }, noCheckNavigationTest = noCheckTest)
         fun point(eastM: Double) = RoutePoint(0.0, eastM / 111_194.92664455874)
         fun fix(eastM: Double) = point(eastM).let { TrustedLocation(it.latitude, it.longitude, 2f, now) }
         fun installRoute() {
