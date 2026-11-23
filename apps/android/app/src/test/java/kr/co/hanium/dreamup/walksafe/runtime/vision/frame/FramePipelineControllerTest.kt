@@ -216,11 +216,48 @@ class FramePipelineControllerTest {
         assertEquals(0, other.gateTextReads)
     }
 
+    @Test fun freshNamedSightingSurvivesMissingTrackingOrRejectedReferenceWithoutBoxesOrDistances() {
+        for (accept in listOf(false, true)) {
+            val f = Fixture()
+            f.frame.tracking = true
+            f.recognitionGeneration = 1L
+            f.acceptReference = accept
+            f.publishNamedDetection()
+            f.draw()
+            f.drainUi()
+            val frame = requireNotNull(f.recognitionDisplay)
+            val person = frame.items.single()
+            assertEquals("사람", person.name)
+            assertEquals(99_900L, person.capturedAtMs)
+            assertNull(person.rect)
+            assertNull(person.distanceM)
+            assertTrue(frame.visibleItems(99_901L + GuidanceRecognitionDisplay.MAX_AGE_MS).isEmpty())
+            if (!accept) assertNull(f.dispatched)
+        }
+    }
+
+    @Test fun staleFutureAndWrongGeometryStayPendingWhileFreshEmptyIsZero() {
+        for ((captured, geometry, expectedCount) in listOf(
+            Triple(97_000L, 0L, null), Triple(100_001L, 0L, null),
+            Triple(99_900L, 1L, null), Triple(99_900L, 0L, 0))) {
+            val f = Fixture()
+            f.frame.tracking = true
+            f.recognitionGeneration = 1L
+            f.publishNamedDetection(captured, geometry, empty = expectedCount == 0)
+            f.draw()
+            f.drainUi()
+            val frame = requireNotNull(f.recognitionDisplay)
+            assertEquals(expectedCount, frame.count)
+            assertTrue(frame.items.isEmpty())
+        }
+    }
+
     private class Fixture {
         val trace = mutableListOf<String>(); val ui = ArrayDeque<() -> Unit>()
         val epoch = WalkRuntimeEpoch("walk", 7L); val lease = Any(); val receipt = Any(); val lock = Any()
         var current = true; var metric = true; var visual = true; var startup = true; var epochPresent = true
         var cameraVisible = false; var reportAllowed = true; var onMetric: () -> Unit = {}; var onSource: () -> Unit = {}; var onReport: () -> Unit = {}
+        var acceptReference = true
         var gateTextReads = 0; var lastVisualTimestamp: Long? = null
         var unknownNative: Frame? = null; var primaryNative: Frame? = null
         var unknownInput: FrameRecognitionInput? = null; var primaryInput: FrameRecognitionInput? = null
@@ -310,7 +347,7 @@ class FramePipelineControllerTest {
                 trace += "consume"; if (!admissionIsCurrent()) return false
                 result = frame; accepted(frame, receipt); return true
             }
-            override fun publishReference(frame: TactileSnapshotFrameResult, owner: TactileDotReferenceDeliveryOwner, receipt: Any) = current
+            override fun publishReference(frame: TactileSnapshotFrameResult, owner: TactileDotReferenceDeliveryOwner, receipt: Any) = current && acceptReference
             override fun resultIsCurrent(receipt: Any) = current
             override fun consumeCurrent(receipt: Any, block: () -> Unit) { if (current) block() }
             override fun crosswalkReference(owner: TactileDotReferenceDeliveryOwner, lease: Any, current: () -> Boolean) { trace += "crosswalk" }
@@ -451,6 +488,19 @@ class FramePipelineControllerTest {
         }
 
         fun draw() = pipeline.draw()
+        fun publishNamedDetection(capturedAt: Long = 99_900L, geometryVersion: Long = 0L,
+            box: RectNorm = RectNorm(.1f, .1f, .4f, .5f), empty: Boolean = false,
+        ) {
+            val frameId = 900_000_000L
+            val evidence = DetectionFrameEvidence(frameId, 900L, DepthFrameSnapshot(frameId, null, null, null), null,
+                TactileProjectionContext(frameId, null, null, null, null, null, null, null, capturedAt),
+                MotionContext(), false, false, geometryVersion = geometryVersion)
+            check(synthesis.publishSourceSnapshot(DetectionSnapshot.empty().copy(
+                detections = if (empty) emptyList() else listOf(DetectionCandidate("person", .9f, box)),
+                identity = AndroidDetectionSnapshotFrameIdentity(frameId, 900L),
+                capturedAtMs = 6900L, completedAtMs = 6950L, imageWidth = 2, imageHeight = 2,
+                frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAt), null, null))
+        }
         fun drainUi() { var count = 0; while (ui.isNotEmpty()) { check(count++ < 10); ui.removeFirst().invoke() } }
     }
 

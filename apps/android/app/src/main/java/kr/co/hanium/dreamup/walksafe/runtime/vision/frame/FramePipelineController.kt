@@ -13,6 +13,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.TactileSnapshotFrameResult
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionFrameEvidence
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
 
 /** Actual frame transaction: acquire, qualify, synthesize and publish, all on the original GL call. */
 internal class FramePipelineController<L : Any, Q, S, R>(
@@ -158,15 +159,21 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         val sourceLease = issued ?: return null
         var frame: TactileSnapshotFrameResult? = null
         var receipt: R? = null
-        if (!tactile.consume(sourceLease.issued, raw, {
+        val uiScope = FramePresentationScope(generation, epoch, lease, arGeneration, source.capturedElapsedMs,
+            source.originalFrameTimestampNs, currentFrameTracking)
+        val consumed = tactile.consume(sourceLease.issued, raw, {
                 sourceLease.geometryVersion == synthesis.geometryVersion &&
                     sourceLease.owner.feedbackLifecycleGeneration == tactile.feedbackLifecycleGeneration() &&
                     runtime.ownsFrame(generation, epoch) && runtime.visualOutputAllowsWork(lease, native.timestamp, currentFrameTracking)
             }) { accepted, token ->
                 if (tactile.publishReference(accepted, sourceLease.owner, token)) { frame = accepted; receipt = token }
-            }) return null
-        val result = frame ?: return null
-        val token = receipt ?: return null
+            }
+        val result = frame
+        val token = receipt
+        if (!consumed || result == null || token == null) {
+            showRecentNames(q, uiScope)
+            return null
+        }
         // This closure retains only the actual receipt and scalar/lease context, never native or source.
         val sourceCurrent = { tactile.resultIsCurrent(token) && runtime.ownsFrame(generation, epoch) && runtime.leaseIsCurrent(lease) }
         tactile.crosswalkReference(sourceLease.owner, lease, sourceCurrent)
@@ -181,15 +188,14 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         val prioritized = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(outputs + independent.flatMap { it.outputs })
         val gate = prioritized.firstOrNull { it.source.metric && it.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE }
         val qualitativeGate = outputs.firstOrNull { it.isCurrentQualitativeCaution(clock.elapsedRealtimeMs()) }
-        val uiScope = FramePresentationScope(generation, epoch, lease, arGeneration, source.capturedElapsedMs,
-            source.originalFrameTimestampNs, currentFrameTracking)
         diagnostics = presentation().showOverlay(FrameOverlayPresentationInput(uiScope, observation != null, q.gray?.key?.frameId,
             detection.capturedAtElapsedRealtimeMs, q.gray?.key?.capturedAtElapsedRealtimeMs, best, diagnostics,
             overlays.size), { native.timestamp }) { overlayOutput ->
             geometry.buildDebugOverlayBoxes(native, overlays, overlayOutput, q.gray?.sourceWidth, q.gray?.sourceHeight,
                 q.gray?.key?.capturedAtElapsedRealtimeMs)
         } ?: return null
-        presentation().showRecognition(uiScope) {
+        if (overlays.isEmpty() && outputs.isEmpty()) showRecentNames(q, uiScope)
+        else presentation().showRecognition(uiScope) {
             geometry.recognitionFrame(native, overlays, outputs, q.gray?.sourceWidth, q.gray?.sourceHeight,
                 detection.capturedAtElapsedRealtimeMs ?: source.capturedElapsedMs, source.capturedElapsedMs,
                 detection.completedAtMs != null, "기존 인식 결과 · 숫자는 위험 판단에 사용된 거리")
@@ -201,6 +207,28 @@ internal class FramePipelineController<L : Any, Q, S, R>(
             frozenOutputs, outputs, best, report, automatic, independent, gate, qualitativeGate, diagnostics,
             overlays.size, depthInputs)
     }
+
+    /** A detector sighting may name a recent object without establishing a current position or distance. */
+    private fun showRecentNames(q: Qualified<L, Q>, scope: FramePresentationScope<L>) =
+        presentation().showRecognition(scope) {
+            val detection = q.detection
+            val evidence = detection.frameEvidence
+            val captured = detection.capturedAtElapsedRealtimeMs
+            val current = synchronized(frameStateLock) {
+                runtime.ownsFrame(scope.frameGeneration, scope.walkEpoch) &&
+                    synthesis.detectionSnapshot === detection && !detection.partial &&
+                    evidence != null && evidence.frameId == detection.captureFrameId &&
+                    evidence.frameId in 1L..scope.originalFrameTimestampNs &&
+                    evidence.geometryVersion == synthesis.geometryVersion &&
+                    captured != null && scope.elapsedMs - captured in 0L..GuidanceRecognitionDisplay.MAX_AGE_MS &&
+                    detection.staleReason(q.source.wallClockMs, q.source.timestampMs,
+                        MAX_OVERLAY_AGE_MS, MAX_OVERLAY_DELTA_MS) == null
+            }
+            if (current && captured != null) {
+                geometry.recognitionFrame(q.source.frame, detection.detections, emptyList(), null, null,
+                    captured, scope.elapsedMs, true, "최근 인식 · 현재 위치와 거리 미확인")
+            } else GuidanceRecognitionDisplay.Frame(scope.elapsedMs, null, emptyList(), "최신 인식 결과 갱신 대기")
+        }
 
     private companion object {
         const val MAX_OVERLAY_AGE_MS = 1_200L
