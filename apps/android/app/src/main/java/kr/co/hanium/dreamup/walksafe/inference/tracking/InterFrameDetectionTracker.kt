@@ -600,6 +600,9 @@ class InterFrameDetectionTracker(
     private fun visibleBoundaryBox(original: DetectionCandidate, moved: DetectionCandidate, frame: GrayTrackingFrame,
         estimate: VisualMotionEstimate): DetectionCandidate? {
         if (original.className != "truck" && original.className != "passenger_car") return null
+        // A successful motion fit can follow the wrong vehicle class. Keep the source detector's
+        // low-score rows available on their own capture, but do not extend their name past the edge.
+        if (original.detectionConfidence < BOUNDARY_DISPLAY_MIN_SOURCE_SCORE) return null
         val fit = estimate.transformNorm
         val determinant = fit.a * fit.d - fit.b * fit.c
         if (original.polygonNorm.isNotEmpty() || original.maskAreaNorm != null ||
@@ -729,6 +732,7 @@ class InterFrameDetectionTracker(
     }
 
     private companion object {
+        const val BOUNDARY_DISPLAY_MIN_SOURCE_SCORE = 0.50f
         const val COMPETITION_IOU = 0.65f
         const val MATERIAL_POINT_MIN_QUALITY = 0.65f
 

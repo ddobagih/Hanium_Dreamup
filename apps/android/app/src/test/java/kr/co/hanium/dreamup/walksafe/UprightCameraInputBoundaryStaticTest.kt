@@ -23,11 +23,14 @@ class UprightCameraInputBoundaryStaticTest {
             "if (turns == null) null else DetectionFrameEvidence(", "imageQuarterTurns = turns)")
         assertEquals(1, occurrences(evidence, "DetectionFrameEvidence("))
         assertTrue(evidence.endsWith("} else null"))
-        val observation = compact(section(synthesis, "val observation =", "val overlays ="))
+        val observation = compact(section(synthesis, "val observation =", "val displayOnly ="))
         assertInOrder(observation, "tracking != null && evidence != null",
             "CurrentTrackedFrameEvidence.fromTrackingResult(", "tracking, evidence,")
         assertEquals(1, occurrences(observation, "CurrentTrackedFrameEvidence.fromTrackingResult("))
         assertTrue(observation.endsWith("else null"))
+        val overlays = compact(section(synthesis, "val displayOnly =", "var diagnostics ="))
+        assertInOrder(overlays, "observation?.observation?.displayOnlyDetections.orEmpty()",
+            "observation?.observation?.overlayDetections.orEmpty()", "observation?.observation?.trackedObservations.orEmpty()")
     }
 
     @Test

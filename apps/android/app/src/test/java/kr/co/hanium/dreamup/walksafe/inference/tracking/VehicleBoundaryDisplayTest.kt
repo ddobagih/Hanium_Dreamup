@@ -71,6 +71,19 @@ class VehicleBoundaryDisplayTest {
         assertNull(row(left.copy(detectionConfidence=Float.NaN),VisualAffineTransform(tx=-dx)).displayGeometry)
     }
 
+    @Test fun onlyTheAdditionalEdgeDisplayRequiresAStrongSourceClass() {
+        val outward = VisualAffineTransform(tx = -dx)
+        val weakTruck = left.copy(detectionConfidence = .18f)
+        assertNull(row(weakTruck, outward).displayGeometry)
+        assertNull(row(left.copy(detectionConfidence = Math.nextDown(.50f)), outward).displayGeometry)
+        val boundary = row(left.copy(detectionConfidence = .50f), outward)
+        assertEquals(VisualTrackingFailure.OUT_OF_FRAME, boundary.failure)
+        assertNotNull(boundary.displayGeometry)
+        val ordinary = row(weakTruck, VisualAffineTransform())
+        assertEquals(VisualTrackingStatus.TRACKED, ordinary.status)
+        assertEquals(weakTruck, ordinary.geometry)
+    }
+
     @Test fun currentDisplayDoesNotConsumeTheReleasedSlotOrCreateDepthAndCannotAdvance() {
         val regular = left.copy(className="passenger_car",bboxNorm=RectNorm(.55f,.3f,.25f,.25f))
         val ds = listOf(left, regular)
