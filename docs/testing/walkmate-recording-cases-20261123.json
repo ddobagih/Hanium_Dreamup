@@ -3,7 +3,9 @@
   "installedProductApkSha256": {
     "baseline": "43b95b6790b8db06232183bd485e0e5c3ad93f50181b944a6a66e628ac0698f6",
     "pedestrianTrackingAndArPixels": "79406c9c3dfced0d2d1a87b635ab132d1b0b8fca7168477f9ddcc08f83fc4e4d",
-    "final": "6dcaf7dd131c97be5058728ff7ea01b92cd9152a56640cb8a184adb977a60740"
+    "final": "26bee4a62375068f2b871c506955e6d16e5f3b1cf1a18698fb7d5ff08e248a21",
+    "cadence": "6dcaf7dd131c97be5058728ff7ea01b92cd9152a56640cb8a184adb977a60740",
+    "firstVehicleBoundary": "49d958bbbe690a8c273664d817a1047746aac604ea34a191c2c801e70c351948"
   },
   "primaryModelSha256": "41ec417342f6aea7f4735de009e257ffe92071a055647b9a981f451089d3e79c",
   "secondaryCocoSha256": "776cafdaf1e0bc585a076d4ee3dd71d62f653e0bc2f8504f287e7b5a76c689e1",
@@ -1994,14 +1996,88 @@
     "track-isolation/edge-mask-audit/independent/selection-stats.json": "aa0f3b6b471a8fd7a2ffaf594097c19e2f7feafa060440633a749e6d08669019",
     "track-isolation/edge-mask-audit/independent/summary.json": "b2010a2f5a501180476301eaf2d90c2e378dead043f957a3c61402dd81c9f2d1",
     "track-isolation/edge-mask-audit/independent/scores.json": "57fe66479b314f5ec875c752c5fe5e76f92f56fc1a1d0997492f2fbf629f83dd",
-    "track-isolation/edge-mask-audit/independent/manifests.sha256": "7c7d8e798067dcc8b95b147562c283bdc9a302ff895232c76df76a0bf4380ff9"
+    "track-isolation/edge-mask-audit/independent/manifests.sha256": "7c7d8e798067dcc8b95b147562c283bdc9a302ff895232c76df76a0bf4380ff9",
+    "resource-run/border-validation/installed-final.txt": "651dcc8a088fb4e095b45a3ecbb8a9b7a6b178979eec39e96ab66307000d5ec4",
+    "resource-run/border-validation/product-source-identity.json": "fe21740ccc9836ef92510e79f1afeaa46ce856a88d74505716689caf92e1f4ea",
+    "resource-run/border-validation/jvm-focused/junit.log": "775e197bb9220e590b2ac7d4c4441510ad95541686cda08af2865793f38d87e4",
+    "resource-run/border-validation/walking/comparison/all.json": "d31caca8f9517d4c076b1280e6edcd646821affe5351a5cfd1cb78a78c89b119",
+    "resource-run/border-validation/walking/ui/harness-compatibility.json": "00084d985deed83e0172c313028a56b24ae8d5b4d6a579e567b28e07cd3c5292",
+    "resource-run/border-validation/vehicle/measured-comparison.json": "93958e2e829f54e8f555915759e3b5604fbd3ced4a361257eefcb1a5acd275ce",
+    "track-isolation/edge-mask-audit/product-ab/scored/summary.json": "98cbe6fb0177eea61dad760045e674e9af2a1160791bffeaba3c2c71004bdbb6",
+    "track-isolation/edge-mask-audit/product-ab/scored/new-display-cases.json": "66c77d6d4b660a21b1023d305fde335dfd1fcb13dab78aa2793a628f923ee771",
+    "track-isolation/edge-mask-audit/product-ab/scored/actual-screen-cases.json": "2ae9e8bf80f3d06d12edd63c945cb9c8006c6d3f84fa7aa3aebd7762401768ed",
+    "track-isolation/edge-mask-audit/product-ab/scored/existing-display-regressions.json": "6d2ce6f0193a7071364a2a790fd4b433dfed293649eefc0cbd290468d0ff7ad0",
+    "track-isolation/edge-mask-audit/product-ab/scored/depth-differences.json": "b964445771c977b68044d3dd9bf55e25c5a992ff459670bb4f9f0372cbd2f70c",
+    "comparisons/경계_차량_대표노출.json": "1e4d68ee677ee4c895dbcbd13ab416ba6dbd4f99915f0f9fdc7f3ff9725930a0",
+    "track-isolation/edge-mask-audit/final-ab/plan.json": "1f7fd30a122b5c1051488e14d9bc928cb9c024fac282b6950d2c1641a7811ae8",
+    "track-isolation/edge-mask-audit/final-ab/frozen.json": "8fda4605423ff4d22594c2b5f4697879208df28620e9b386b570c45d981f41d4",
+    "track-isolation/edge-mask-audit/final-ab/independent-keys.json": "2050750afb7922a4cfd5072f740310064943ffca0ff355ef2878fb7d760592f2",
+    "track-isolation/edge-mask-audit/final-ab/manifests.sha256": "1be61a42c204d16123735c95cbbb241b0d55a14e94140057fd77009e0b1d4e75",
+    "track-isolation/edge-mask-audit/final-ab/baseline/ui.json": "1b0ab67b4ed4c61e5ff0112bb00f7adbbb0418a9cf8174afbc731945369cf9f3",
+    "track-isolation/edge-mask-audit/final-ab/intermediate/ui.json": "f693553f57dcfd3b757072cf05cdeae3b24ba3d8664e1eaa83acc74b47c602e5",
+    "track-isolation/edge-mask-audit/final-ab/candidate/ui.json": "fc8d6f54e1ff8ac5ab076204b0fccacecfdf57a52f3a9fa7d2ab5ebbed366b4e",
+    "resource-run/border-confirmed/installed-final.txt": "0fbbceeae8d7ee6e2c040e9809da19d8c01f3d625b807d4b3bb829df39ac04e5",
+    "resource-run/border-confirmed/product-source-identity.json": "38b6ff4cfe6a884d4f612438656489ad65d4cbe5658ea7c1bd03d1325d06aecc",
+    "resource-run/border-confirmed/jvm-focused/junit.log": "1cfd0c7adfcc9f268b6f2ffef75ae4f707a0a901626c07f156dfd5b1e981d602",
+    "resource-run/border-confirmed/model-parity.json": "5f6bc976a3f48d89cccb1805342c81855f8a729bc4de4bb4d8d6f943d400d5c8",
+    "resource-run/border-confirmed/walking/comparison/all.json": "cf5ad7656407cec088ce0c9f783116176baae4004e4d0b4d705931c20660e745",
+    "resource-run/border-confirmed/walking/comparison-v1/all.json": "ace08aad50fc0cc80caee15933229527d9e085f9418f6f2286704d8198be5c76",
+    "resource-run/border-confirmed/walking/device-finished.json": "2d551f6ff3e386047368b88dbc78b403a76c2fc35abd54db5fb152cc1b5da390",
+    "resource-run/border-confirmed/walking/ui/harness-compatibility.json": "e8ab365c9a3e4d412644b908b712aae83ec355af2e8d469cfe6cade1c3904525",
+    "resource-run/border-confirmed/vehicle/measured-comparison.json": "5adaa7c7d877e4a80b18914c14b2cb1f9c504ac192fac33751b0aa840b302568",
+    "resource-run/border-confirmed/lk-cross-apk.json": "8729eb7413c1a1c7de1736b9d6e6f7e41682e3d54c6c8541ac39c2150ff3c99f",
+    "resource-run/border-confirmed/lk-other-cuboids.json": "3e176f5379c6cef5ca62ec875428b91bbfd965dff5ce6e283bb5e4b4812e659f",
+    "resource-run/border-confirmed/ar.json": "0ddf0dffd000d528a4666bef10c6b1d2f6800d2f90a8d2299dc7e1cfc730bdf5",
+    "resource-run/border-confirmed/headroom.json": "5c988d851cb1dc75f7b46cc1a1a7fbad58fc224cd3b6a84dfe294f6b6f6725d7",
+    "resource-run/border-confirmed/final-checks.json": "ddb771a89a0b220be95ecf3a65d18781618a8d322b65aa9025a7cc7af97a6355",
+    "resource-run/border-confirmed/boundary-verified.json": "23fea164a7a3d2ff164b3eebdd565f1e8e32cc12091833f8d1c0c299b1321abd",
+    "track-isolation/edge-mask-audit/final-ab/scored/summary.json": "9d367e7264ee7c4a4e2b449224f4ec05ef0895c8c71694eef95398cefddd2c0d",
+    "track-isolation/edge-mask-audit/final-ab/scored/direct-cohorts.json": "361a100a8169c44fd42a9f1bae6ec43d9dc02ec43e9d323dff3d78f08e20392f",
+    "track-isolation/edge-mask-audit/final-ab/scored/actual-screen-cases.json": "5cb1b1239eda899e2d02e7b480f4afbed7101b0c47468b243bd450cb791caa73",
+    "track-isolation/edge-mask-audit/final-ab/scored/new-display-cases.json": "4b29143d629e1d38d1a7e526065ea3ca5e55c2322affde292841416340de90be",
+    "track-isolation/edge-mask-audit/final-ab/scored/old-weak-tradeoff.json": "41b60914fc40d2b888ab15dcc9deafe40d46ea67745d473606d593693e0b6644",
+    "track-isolation/edge-mask-audit/final-ab/scored/weak-opportunities.json": "8a2ac72c6d91522f8dff84fe5975dd67b98bfe9def4232084ea93bc0003ab44c",
+    "track-isolation/edge-mask-audit/final-ab/scored/repeatable-losses-all.json": "863e8ffa68fd625405698dc5731385036501ec07f5f0809cadfc0cd7c07b7762",
+    "track-isolation/edge-mask-audit/final-ab/scored/depth-differences.json": "94f6881a3ddf45174588787ba9572c5eeb3d4c7ea5a54fdf8ed97d707d903eaa",
+    "track-isolation/edge-mask-audit/final-ab/scored/ordinary-loss-bus.jpg": "54b810b2f3fe7091e3a32231833bb51a4e1e41cbc7beca79d332477e6987972f",
+    "track-isolation/edge-mask-audit/final-ab/bus-repeat/protocol.json": "b3db3571fb9bfdcd0c9ad8fa12be138c1a3141ab5d639e243c1269951465d714",
+    "track-isolation/edge-mask-audit/final-ab/bus-repeat/frozen.json": "314dee2bf706bf4b8b4a1f78e745b13517b48ec798b3b4222390aeddf0eaab7f",
+    "track-isolation/edge-mask-audit/final-ab/bus-repeat/manifest.json": "895ded274174a023ca42824e75de12de457c34a95149096390e97eb58e22d04c",
+    "track-isolation/point-ownership-review/summary.json": "9259d1f3cfc9c228f3454a349284dffb18ab53ed98304b064fb067ffb2794411",
+    "track-isolation/point-ownership-review/strict-125-points.json": "af92c6ead6801c516781f3887494f90b062faf2c0b094d12da3225012c564b77",
+    "track-isolation/point-ownership-review/owner49-876-to-877.json": "72a34ee1ad48e811c0ab193b82c878bd84ce062d71a1106e193d36acd0d21997",
+    "track-isolation/point-ownership-review/independent-10-13-points.json": "ab30d9b5f7a22e6a799f78f15f5b51999fca102064043767a021d9ea72702952",
+    "track-isolation/point-ownership-review/대표점_소유_재검토.md": "23739e3832807760d2735c5919820e9ec37efc07f459538ec1d62b85fb4c2dc9",
+    "comparisons/경계_차량_최종_대표노출.json": "d23e4d0b07cfb039fb9af25aaa45cd4cf872e3ee67f4c85fdd60174da354d13c",
+    "resource-run/border-confirmed/c114-independent.json": "85c13d07fb882b95d8a0e74fd0e4af20e178158e7f6ebe66768674247204f08b",
+    "resource-run/border-confirmed/walking/comparison/main-candidate-object-frames.csv": "34fd618d78015163ca5ef150413d84daa5575cd85ba4ae3f43257cfa463ffbc1",
+    "resource-run/border-confirmed/walking/comparison/independent-candidate-object-frames.csv": "ae7e1eb9a9f14ac93ff46df40dbd5679708d3898c6bc51947318355cff0354ca",
+    "track-isolation/edge-mask-audit/final-ab/bus-repeat/summary.json": "d07a28245943b94a39b410e5296cc7125bb60a93e6fb668f5797418ca520e637",
+    "track-isolation/edge-mask-audit/final-ab/bus-repeat/observed.json": "4b201437e2292997b8c66d872289c07b501df45284181483e68050da7c61ea72",
+    "track-isolation/edge-mask-audit/final-ab/weak-review/measured-rule.json": "ab2f45871476ea7e933a623dec7415c46aa3df7ae617855b22551ccf943d94a1",
+    "track-isolation/edge-mask-audit/final-ab/bus-repeat/next-captures.json": "7b2528062fd12c5ebc04dfadfa40c366631a39c90176103b3e9cc38d3fd6202e",
+    "resource-run/border-confirmed/walking/comparison-v1/main-candidate-object-frames.csv": "34fd618d78015163ca5ef150413d84daa5575cd85ba4ae3f43257cfa463ffbc1",
+    "track-isolation/edge-mask-audit/final-ab/scored/검증결과.md": "aaeaf4b39e01f012dd84d97c1df1ba2c66fc58cd1a367082a33a145f955afc94",
+    "track-isolation/edge-mask-audit/final-ab/evidence.sha256": "7b49471c0bfdc7c5d57860078cc3055d06be0c53aa1ef18d2cca8d7d86b2a0bb",
+    "track-isolation/edge-mask-audit/final-ab/scored/stable-depth-details.json": "46f51af4f881bd1a0eb02608c9c06a480ba576cd266a33613e5d8c037135a686",
+    "track-isolation/edge-mask-audit/final-ab/scored/overlap-review/judgements.json": "bfe36e18b99fda3b367f0401c72aecd15958233d07bfcae0f16a95f2176c3e37",
+    "track-isolation/edge-mask-audit/final-ab/bus-repeat/code-observed.json": "e16437f447318a0ac35726974949dde1422475c23e2bdab5e3a79dcb64e3ab89",
+    "resource-run/border-confirmed/walking/tts-repeat/plan.json": "9982263d4cf1b36b0c95a89878ec76063054eeeaf05d9faa2defb75a2b430440",
+    "resource-run/border-confirmed/walking/tts-repeat/finished.json": "e4038d4184fc8a4bf964db64b736061be7b51f468be702e4e2d66cb461bed735",
+    "resource-run/border-confirmed/walking/tts-repeat/latency-report.json": "4cefa4168a90550f927a23df188b1ccf6cf1a5ee80630c992bc828469f6cafa1",
+    "resource-run/border-confirmed/walking/tts-repeat/latency-trials.csv": "13eac3eac1a87a8df95646c05730649263cc81023b51cc4240233c1f7fab9b2c",
+    "resource-run/border-confirmed/walking/tts-repeat/음성_반복_결과.md": "3d2b5f899ff1521f4d49997b0c8b2ee8da195badf6147095bcbe42581b9eb96f",
+    "resource-run/border-confirmed/walking/최종_보행검증.md": "5533a30efe5a7adc38cfb1ed2a10b989d20e81238497dece5bf2a4c24a9edb9d",
+    "resource-run/border-confirmed/vehicle/차량-거리-전후.md": "f8c0740466cb3e34e316a6d555215b41caf16c6000f6d5d39a0c342e172dec1b"
   },
   "sourceRevisions": {
     "baseline": "9d1f8e74b9df0207b48964f978786c1f7c8facd1",
     "pedestrianTrackingAndArPixels": "bbbec519effcaeabc61c2e6b506ead1423dc475b",
-    "finalProduct": "7a35f3f01d5ec23e0bd41aa316e9aed89fe4bff3"
+    "finalProduct": "de8cbec37cf057ee6ae11e1bca8f22836091fa3b",
+    "cadence": "7a35f3f01d5ec23e0bd41aa316e9aed89fe4bff3",
+    "firstVehicleBoundary": "77662d0d82ea9bb5f5bce03041b993726e66637a"
   },
-  "finalTestApkSha256": "3404e80fbc4c6256b114b1b069c6b1646f73a7a8ac635f72d8ed7dd574e76d7f",
+  "finalTestApkSha256": "90121aba57addda6ec1ed9194ca53814406aeabd41eee7ed4b8064dc2c46a004",
   "cpuModelParityAcrossThreeApks": {
     "walkmate_yolo26n_21cls_768_float32": "41ec417342f6aea7f4735de009e257ffe92071a055647b9a981f451089d3e79c",
     "coco_yolo26n_float32": "776cafdaf1e0bc585a076d4ee3dd71d62f653e0bc2f8504f287e7b5a76c689e1",
@@ -2068,119 +2144,6 @@
           "medianMs": 3.985648,
           "p90Ms": 5.942071,
           "maximumMs": 7.814692
-        }
-      }
-    }
-  },
-  "finalProductChecks": {
-    "argb": {
-      "rows": 12,
-      "copies": 4,
-      "reuses": 8
-    },
-    "dev": {
-      "frames": 183,
-      "allIdentifiersMatchedTrackingRevision": true
-    },
-    "independent": {
-      "frames": 249,
-      "allIdentifiersMatchedTrackingRevision": true
-    },
-    "audit": {
-      "frames": 120,
-      "allIdentifiersMatchedTrackingRevision": true
-    },
-    "walking-main": {
-      "matchedOutputs": 591,
-      "unchangedRiskNumbers": 220,
-      "framesWithOutputOrderChanged": 9,
-      "tts": {
-        "station": {
-          "before": [],
-          "final": []
-        },
-        "park": {
-          "before": [
-            {
-              "class": "unnamed-obstacle",
-              "box": [
-                0.38858697,
-                0.8695652,
-                0.68115944,
-                0.99838966
-              ],
-              "sourceFrameId": 6600000000,
-              "text": "멈추세요. 물체가 감지됐습니다. 주변을 확인하세요.",
-              "captureToStartMs": 28,
-              "captureToDoneMs": 5007
-            }
-          ],
-          "final": [
-            {
-              "class": "unnamed-obstacle",
-              "box": [
-                0.38858697,
-                0.8695652,
-                0.68115944,
-                0.99838966
-              ],
-              "sourceFrameId": 6600000000,
-              "text": "멈추세요. 물체가 감지됐습니다. 주변을 확인하세요.",
-              "captureToStartMs": 16,
-              "captureToDoneMs": 4962
-            }
-          ]
-        },
-        "clear": {
-          "before": [],
-          "final": []
-        }
-      }
-    },
-    "walking-control": {
-      "matchedOutputs": 596,
-      "unchangedRiskNumbers": 192,
-      "framesWithOutputOrderChanged": 3,
-      "tts": {
-        "glass": {
-          "before": [],
-          "final": []
-        },
-        "cross": {
-          "before": [],
-          "final": []
-        },
-        "walkers": {
-          "before": [
-            {
-              "class": "person",
-              "box": [
-                0.00014609098,
-                0.1700149,
-                0.16741422,
-                0.99044764
-              ],
-              "sourceFrameId": 10800000000,
-              "text": "멈추세요. 사람이 감지됐습니다. 주변을 확인하세요.",
-              "captureToStartMs": 7,
-              "captureToDoneMs": 4715
-            }
-          ],
-          "final": [
-            {
-              "class": "person",
-              "box": [
-                0.00014609098,
-                0.1700149,
-                0.16741422,
-                0.99044764
-              ],
-              "sourceFrameId": 10800000000,
-              "text": "멈추세요. 사람이 감지됐습니다. 주변을 확인하세요.",
-              "captureToStartMs": 8,
-              "captureToDoneMs": 4740
-            }
-          ]
         }
       }
     }
@@ -2325,36 +2288,68 @@
   },
   "resourceMonitor": {
     "samples": {
-      "avd": {
-        "samples": 1201,
+      "emulator": {
+        "samples": 2003,
+        "firstSample": "2026-11-22T23:57:00+0900",
+        "lastSample": "2026-11-23T14:20:10+0900",
         "minAvailableMiB": 20805,
         "minFreeSwapMiB": 4850,
         "maxCgroupMiB": 4800,
         "maxWholeSystemMemoryPressureFullAvg10": 0.56,
         "stops": 0
       },
-      "build1": {
+      "personTrackingAndPixelsBuild": {
         "samples": 182,
+        "firstSample": "2026-11-23T00:07:27+0900",
+        "lastSample": "2026-11-23T00:16:32+0900",
         "minAvailableMiB": 20459,
         "minFreeSwapMiB": 5369,
         "maxCgroupMiB": 4465,
         "maxWholeSystemMemoryPressureFullAvg10": 0.0,
         "stops": 0
       },
-      "build2": {
+      "cadenceBuild": {
         "samples": 37,
+        "firstSample": "2026-11-23T00:46:26+0900",
+        "lastSample": "2026-11-23T00:48:14+0900",
         "minAvailableMiB": 21086,
         "minFreeSwapMiB": 5653,
         "maxCgroupMiB": 4607,
         "maxWholeSystemMemoryPressureFullAvg10": 0.0,
         "stops": 0
+      },
+      "initialBorderBuild": {
+        "samples": 39,
+        "firstSample": "2026-11-23T13:38:18+0900",
+        "lastSample": "2026-11-23T13:40:13+0900",
+        "minAvailableMiB": 22155,
+        "minFreeSwapMiB": 7278,
+        "maxCgroupMiB": 3555,
+        "maxWholeSystemMemoryPressureFullAvg10": 0.0,
+        "stops": 0
+      },
+      "finalBorderBuild": {
+        "samples": 36,
+        "firstSample": "2026-11-23T13:54:06+0900",
+        "lastSample": "2026-11-23T13:55:51+0900",
+        "minAvailableMiB": 22094,
+        "minFreeSwapMiB": 7320,
+        "maxCgroupMiB": 4252,
+        "maxWholeSystemMemoryPressureFullAvg10": 0.0,
+        "stops": 0
       }
     },
-    "finish": "2026-11-23T01:21:43+0900",
-    "finishAvailableMiB": 24290,
-    "finishSwapFreeMiB": 5653,
-    "emulatorsRemaining": 0,
-    "preservedOverlays": 12804096000
+    "finish": "2026-11-23T14:20:13+09:00",
+    "finishAvailableMiB": 25603,
+    "finishSwapFreeMiB": 7320,
+    "dedicatedEmulatorRemaining": false,
+    "emulatorProcessesAtFinish": 0,
+    "preservedOverlaysBytes": 12804096000,
+    "observedKernelOomLogLines": 0,
+    "journalReadStatus": 1,
+    "journalDiagnostic": "",
+    "ssdSampleStartLocal": "2026-11-22T23:57",
+    "scope": "SSD-backed dedicated build and emulator sessions; earlier failed warmup is outside these minima"
   },
   "furtherFindingSources": {
     "c29_c30_c31": "triage/tile-followup/tile-evidence.json",
@@ -2401,6 +2396,32 @@
       "presentationFrames": 16,
       "presentationDurationSec": 2.666667,
       "presentationFrameRate": "6/1"
+    },
+    {
+      "localEvidencePath": "comparisons/경계_차량_제품_전후.mp4",
+      "sourceSegments": [
+        "av2-train-truck-06852209-front-center-025",
+        "av2-val-truck-185d3943-rear-left-018 to av2-val-truck-185d3943-rear-left-036"
+      ],
+      "comparison": "First border-display candidate versus cadence product; captured Android list and reported overlay boxes. The source confidence restriction had not yet been applied.",
+      "sha256": "6a70f988372b55dd3cf4e4c8eff2a56cee7e1c99819426a8d1fdbeebcfbecf7f",
+      "presentationFrames": 204,
+      "presentationDurationSec": 10.2,
+      "presentationFrameRate": "20/1"
+    },
+    {
+      "localEvidencePath": "comparisons/경계_차량_최종_제품_전후.mp4",
+      "sourceSegments": [
+        "av2-train-truck-06852209-front-center-025",
+        "av2-train-truck-0526e68e-front-right-001",
+        "av2-train-truck-0526e68e-front-right-011",
+        "av2-train-truck-0526e68e-front-right-009"
+      ],
+      "comparison": "Final confirmed source-score restriction, with baseline, first candidate and final product UI for chosen cases. Real View rectangles, tracker-returned boxes and official reference boxes are labelled separately.",
+      "sha256": "2de8ad683ba9c5a1a5e0827ab66c2eb1e25dcd84bc368235da87dda8c7be2557",
+      "presentationFrames": 379,
+      "presentationDurationSec": 18.95,
+      "presentationFrameRate": "20/1"
     }
   ],
   "tactileRangeSelection": {
@@ -2429,5 +2450,2671 @@
       "truck": 9
     },
     "comparisonUsesPublishedOverlay": false
+  },
+  "testApkSha256": {
+    "cadence": "3404e80fbc4c6256b114b1b069c6b1646f73a7a8ac635f72d8ed7dd574e76d7f",
+    "firstVehicleBoundary": "f47f0ea7020585db7cfcdad123941a9ccd3d077f9c91293c4185f4af4cc3aba4",
+    "final": "90121aba57addda6ec1ed9194ca53814406aeabd41eee7ed4b8064dc2c46a004"
+  },
+  "cadenceProductChecks": {
+    "argb": {
+      "rows": 12,
+      "copies": 4,
+      "reuses": 8
+    },
+    "dev": {
+      "frames": 183,
+      "allIdentifiersMatchedTrackingRevision": true
+    },
+    "independent": {
+      "frames": 249,
+      "allIdentifiersMatchedTrackingRevision": true
+    },
+    "audit": {
+      "frames": 120,
+      "allIdentifiersMatchedTrackingRevision": true
+    },
+    "walking-main": {
+      "matchedOutputs": 591,
+      "unchangedRiskNumbers": 220,
+      "framesWithOutputOrderChanged": 9,
+      "tts": {
+        "station": {
+          "before": [],
+          "final": []
+        },
+        "park": {
+          "before": [
+            {
+              "class": "unnamed-obstacle",
+              "box": [
+                0.38858697,
+                0.8695652,
+                0.68115944,
+                0.99838966
+              ],
+              "sourceFrameId": 6600000000,
+              "text": "멈추세요. 물체가 감지됐습니다. 주변을 확인하세요.",
+              "captureToStartMs": 28,
+              "captureToDoneMs": 5007
+            }
+          ],
+          "final": [
+            {
+              "class": "unnamed-obstacle",
+              "box": [
+                0.38858697,
+                0.8695652,
+                0.68115944,
+                0.99838966
+              ],
+              "sourceFrameId": 6600000000,
+              "text": "멈추세요. 물체가 감지됐습니다. 주변을 확인하세요.",
+              "captureToStartMs": 16,
+              "captureToDoneMs": 4962
+            }
+          ]
+        },
+        "clear": {
+          "before": [],
+          "final": []
+        }
+      }
+    },
+    "walking-control": {
+      "matchedOutputs": 596,
+      "unchangedRiskNumbers": 192,
+      "framesWithOutputOrderChanged": 3,
+      "tts": {
+        "glass": {
+          "before": [],
+          "final": []
+        },
+        "cross": {
+          "before": [],
+          "final": []
+        },
+        "walkers": {
+          "before": [
+            {
+              "class": "person",
+              "box": [
+                0.00014609098,
+                0.1700149,
+                0.16741422,
+                0.99044764
+              ],
+              "sourceFrameId": 10800000000,
+              "text": "멈추세요. 사람이 감지됐습니다. 주변을 확인하세요.",
+              "captureToStartMs": 7,
+              "captureToDoneMs": 4715
+            }
+          ],
+          "final": [
+            {
+              "class": "person",
+              "box": [
+                0.00014609098,
+                0.1700149,
+                0.16741422,
+                0.99044764
+              ],
+              "sourceFrameId": 10800000000,
+              "text": "멈추세요. 사람이 감지됐습니다. 주변을 확인하세요.",
+              "captureToStartMs": 8,
+              "captureToDoneMs": 4740
+            }
+          ]
+        }
+      }
+    }
+  },
+  "primaryCocoAndFastSamAcrossFiveProductApks": {
+    "before": {
+      "walkmate_yolo26n_21cls_768_float32": "41ec417342f6aea7f4735de009e257ffe92071a055647b9a981f451089d3e79c",
+      "coco_yolo26n_float32": "776cafdaf1e0bc585a076d4ee3dd71d62f653e0bc2f8504f287e7b5a76c689e1",
+      "fastsam_s_768_float32": "7e65b23c52bc4a78f45c7a26ac49a8b0a3f9fc8b8ba8c98ef40f2bf45f738609"
+    },
+    "tracking": {
+      "walkmate_yolo26n_21cls_768_float32": "41ec417342f6aea7f4735de009e257ffe92071a055647b9a981f451089d3e79c",
+      "coco_yolo26n_float32": "776cafdaf1e0bc585a076d4ee3dd71d62f653e0bc2f8504f287e7b5a76c689e1",
+      "fastsam_s_768_float32": "7e65b23c52bc4a78f45c7a26ac49a8b0a3f9fc8b8ba8c98ef40f2bf45f738609"
+    },
+    "final": {
+      "walkmate_yolo26n_21cls_768_float32": "41ec417342f6aea7f4735de009e257ffe92071a055647b9a981f451089d3e79c",
+      "coco_yolo26n_float32": "776cafdaf1e0bc585a076d4ee3dd71d62f653e0bc2f8504f287e7b5a76c689e1",
+      "fastsam_s_768_float32": "7e65b23c52bc4a78f45c7a26ac49a8b0a3f9fc8b8ba8c98ef40f2bf45f738609"
+    },
+    "borderDisplay": {
+      "walkmate_yolo26n_21cls_768_float32": "41ec417342f6aea7f4735de009e257ffe92071a055647b9a981f451089d3e79c",
+      "coco_yolo26n_float32": "776cafdaf1e0bc585a076d4ee3dd71d62f653e0bc2f8504f287e7b5a76c689e1",
+      "fastsam_s_768_float32": "7e65b23c52bc4a78f45c7a26ac49a8b0a3f9fc8b8ba8c98ef40f2bf45f738609"
+    },
+    "confirmedBorderDisplay": {
+      "walkmate_yolo26n_21cls_768_float32": "41ec417342f6aea7f4735de009e257ffe92071a055647b9a981f451089d3e79c",
+      "coco_yolo26n_float32": "776cafdaf1e0bc585a076d4ee3dd71d62f653e0bc2f8504f287e7b5a76c689e1",
+      "fastsam_s_768_float32": "7e65b23c52bc4a78f45c7a26ac49a8b0a3f9fc8b8ba8c98ef40f2bf45f738609"
+    }
+  },
+  "cadenceStageResourceMonitor": {
+    "samples": {
+      "avd": {
+        "samples": 1201,
+        "minAvailableMiB": 20805,
+        "minFreeSwapMiB": 4850,
+        "maxCgroupMiB": 4800,
+        "maxWholeSystemMemoryPressureFullAvg10": 0.56,
+        "stops": 0
+      },
+      "build1": {
+        "samples": 182,
+        "minAvailableMiB": 20459,
+        "minFreeSwapMiB": 5369,
+        "maxCgroupMiB": 4465,
+        "maxWholeSystemMemoryPressureFullAvg10": 0.0,
+        "stops": 0
+      },
+      "build2": {
+        "samples": 37,
+        "minAvailableMiB": 21086,
+        "minFreeSwapMiB": 5653,
+        "maxCgroupMiB": 4607,
+        "maxWholeSystemMemoryPressureFullAvg10": 0.0,
+        "stops": 0
+      }
+    },
+    "finish": "2026-11-23T01:21:43+0900",
+    "finishAvailableMiB": 24290,
+    "finishSwapFreeMiB": 5653,
+    "emulatorsRemaining": 0,
+    "preservedOverlays": 12804096000
+  },
+  "finalProductChecks": {
+    "initialBoundary": {
+      "baselineProductSha256": "6dcaf7dd131c97be5058728ff7ea01b92cd9152a56640cb8a184adb977a60740",
+      "testedProductSha256": "49d958bbbe690a8c273664d817a1047746aac604ea34a191c2c801e70c351948",
+      "pedestrians": {
+        "dev": {
+          "frames": 183,
+          "sameAllNamedFrames": 183,
+          "namedObservations": 943,
+          "personObservations": 544,
+          "realTimeFlowTransitions": 177,
+          "realTimeFlowChanged": 9,
+          "realTimeFlowOrHistoryChanged": 29
+        },
+        "independent": {
+          "frames": 249,
+          "sameAllNamedFrames": 249,
+          "namedObservations": 1002,
+          "personObservations": 936,
+          "realTimeFlowTransitions": 243,
+          "realTimeFlowChanged": 4,
+          "realTimeFlowOrHistoryChanged": 24
+        },
+        "audit": {
+          "frames": 120,
+          "sameAllNamedFrames": 120,
+          "namedObservations": 1276,
+          "personObservations": 706,
+          "realTimeFlowTransitions": 118,
+          "realTimeFlowChanged": 1,
+          "realTimeFlowOrHistoryChanged": 1
+        }
+      },
+      "walking": {
+        "station": {
+          "frames": 40,
+          "namedObjects": 279,
+          "riskNumbers": 96,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [],
+          "newWarnings": []
+        },
+        "park": {
+          "frames": 48,
+          "namedObjects": 308,
+          "riskNumbers": 124,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [
+            {
+              "frame": "park-000075",
+              "kind": "unnamed-obstacle",
+              "korean": "멈추세요. 물체가 감지됐습니다. 주변을 확인하세요.",
+              "captureToSynthesizerStartMs": 16,
+              "synthesisEnd": "DONE"
+            }
+          ],
+          "newWarnings": [
+            {
+              "frame": "park-000075",
+              "kind": "unnamed-obstacle",
+              "korean": "멈추세요. 물체가 감지됐습니다. 주변을 확인하세요.",
+              "captureToSynthesizerStartMs": 14,
+              "synthesisEnd": "DONE"
+            }
+          ]
+        },
+        "clear": {
+          "frames": 31,
+          "namedObjects": 4,
+          "riskNumbers": 0,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [],
+          "newWarnings": []
+        },
+        "glass": {
+          "frames": 35,
+          "namedObjects": 155,
+          "riskNumbers": 20,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [],
+          "newWarnings": []
+        },
+        "cross": {
+          "frames": 37,
+          "namedObjects": 200,
+          "riskNumbers": 56,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [],
+          "newWarnings": []
+        },
+        "walkers": {
+          "frames": 55,
+          "namedObjects": 241,
+          "riskNumbers": 116,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [
+            {
+              "frame": "walkers-000047",
+              "kind": "person",
+              "korean": "멈추세요. 사람이 감지됐습니다. 주변을 확인하세요.",
+              "captureToSynthesizerStartMs": 8,
+              "synthesisEnd": "DONE"
+            }
+          ],
+          "newWarnings": [
+            {
+              "frame": "walkers-000047",
+              "kind": "person",
+              "korean": "멈추세요. 사람이 감지됐습니다. 주변을 확인하세요.",
+              "captureToSynthesizerStartMs": 8,
+              "synthesisEnd": "DONE"
+            }
+          ]
+        }
+      },
+      "screens": {
+        "main": {
+          "frames": 119,
+          "changedFullRecognitionText": [],
+          "sameNumericValueOrBothUnavailable": 647,
+          "referencePeople": 647,
+          "displayed": 189,
+          "within5PercentOfStereoCameraZ": 187
+        },
+        "independent": {
+          "frames": 58,
+          "changedFullRecognitionText": [],
+          "sameNumericValueOrBothUnavailable": 184,
+          "referencePeople": 184,
+          "displayed": 44,
+          "within5PercentOfStereoCameraZ": 43
+        }
+      }
+    },
+    "confirmedBoundary": {
+      "baselineProductSha256": "6dcaf7dd131c97be5058728ff7ea01b92cd9152a56640cb8a184adb977a60740",
+      "testedProductSha256": "26bee4a62375068f2b871c506955e6d16e5f3b1cf1a18698fb7d5ff08e248a21",
+      "pedestrians": {
+        "dev": {
+          "frames": 183,
+          "sameAllNamedFrames": 183,
+          "namedObservations": 943,
+          "personObservations": 544,
+          "realTimeFlowTransitions": 177,
+          "realTimeFlowChanged": 20,
+          "realTimeFlowOrHistoryChanged": 33
+        },
+        "independent": {
+          "frames": 249,
+          "sameAllNamedFrames": 249,
+          "namedObservations": 1002,
+          "personObservations": 936,
+          "realTimeFlowTransitions": 243,
+          "realTimeFlowChanged": 1,
+          "realTimeFlowOrHistoryChanged": 19
+        },
+        "audit": {
+          "frames": 120,
+          "sameAllNamedFrames": 120,
+          "namedObservations": 1276,
+          "personObservations": 706,
+          "realTimeFlowTransitions": 118,
+          "realTimeFlowChanged": 0,
+          "realTimeFlowOrHistoryChanged": 0
+        }
+      },
+      "walking": {
+        "station": {
+          "frames": 40,
+          "namedObjects": 279,
+          "riskNumbers": 96,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [],
+          "newWarnings": []
+        },
+        "park": {
+          "frames": 48,
+          "namedObjects": 308,
+          "riskNumbers": 124,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [
+            {
+              "frame": "park-000075",
+              "kind": "unnamed-obstacle",
+              "korean": "멈추세요. 물체가 감지됐습니다. 주변을 확인하세요.",
+              "captureToSynthesizerStartMs": 16,
+              "synthesisEnd": "DONE"
+            }
+          ],
+          "newWarnings": [
+            {
+              "frame": "park-000075",
+              "kind": "unnamed-obstacle",
+              "korean": "멈추세요. 물체가 감지됐습니다. 주변을 확인하세요.",
+              "captureToSynthesizerStartMs": 33,
+              "synthesisEnd": "DONE"
+            }
+          ]
+        },
+        "clear": {
+          "frames": 31,
+          "namedObjects": 4,
+          "riskNumbers": 0,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [],
+          "newWarnings": []
+        },
+        "glass": {
+          "frames": 35,
+          "namedObjects": 155,
+          "riskNumbers": 20,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [],
+          "newWarnings": []
+        },
+        "cross": {
+          "frames": 37,
+          "namedObjects": 200,
+          "riskNumbers": 56,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [],
+          "newWarnings": []
+        },
+        "walkers": {
+          "frames": 55,
+          "namedObjects": 241,
+          "riskNumbers": 116,
+          "sameWarningSourceAndMessage": true,
+          "addedRelativeToBaseline": 0,
+          "missedRelativeToBaseline": 0,
+          "oldWarnings": [
+            {
+              "frame": "walkers-000047",
+              "kind": "person",
+              "korean": "멈추세요. 사람이 감지됐습니다. 주변을 확인하세요.",
+              "captureToSynthesizerStartMs": 8,
+              "synthesisEnd": "DONE"
+            }
+          ],
+          "newWarnings": [
+            {
+              "frame": "walkers-000047",
+              "kind": "person",
+              "korean": "멈추세요. 사람이 감지됐습니다. 주변을 확인하세요.",
+              "captureToSynthesizerStartMs": 9,
+              "synthesisEnd": "DONE"
+            }
+          ]
+        }
+      },
+      "screens": {
+        "main": {
+          "frames": 119,
+          "changedFullRecognitionText": [],
+          "sameNumericValueOrBothUnavailable": 647,
+          "referencePeople": 647,
+          "displayed": 189,
+          "within5PercentOfStereoCameraZ": 187
+        },
+        "independent": {
+          "frames": 58,
+          "changedFullRecognitionText": [],
+          "sameNumericValueOrBothUnavailable": 184,
+          "referencePeople": 184,
+          "displayed": 44,
+          "within5PercentOfStereoCameraZ": 43
+        }
+      }
+    },
+    "rangeOfMovingVehicle": {
+      "full": {
+        "before": {
+          "n": 6,
+          "tracks": 4,
+          "physicallyMeasured": 6,
+          "vehicleBox": 6,
+          "correctSubtype": 4,
+          "anyVehicleFinalRows": 5,
+          "correctSubtypeFinalRows": 3,
+          "anyVehicleFinalNumbers": 0,
+          "correctSubtypeFinalNumbers": 0,
+          "computedSurfaceRays": 0,
+          "screenZScored": 0,
+          "screenZWithin5": 0,
+          "correctSubtypescreenZScored": 0,
+          "correctSubtypescreenZWithin5": 0,
+          "screenZMaxErrorPct": null,
+          "surfaceRayScored": 0,
+          "surfaceRayWithin5": 0,
+          "correctSubtypesurfaceRayScored": 0,
+          "correctSubtypesurfaceRayWithin5": 0,
+          "surfaceRayMaxErrorPct": null,
+          "missReasons": {
+            "no_numeric_depth_internal": 6
+          }
+        },
+        "after": {
+          "n": 6,
+          "tracks": 4,
+          "physicallyMeasured": 6,
+          "vehicleBox": 6,
+          "correctSubtype": 4,
+          "anyVehicleFinalRows": 5,
+          "correctSubtypeFinalRows": 3,
+          "anyVehicleFinalNumbers": 0,
+          "correctSubtypeFinalNumbers": 0,
+          "computedSurfaceRays": 0,
+          "screenZScored": 0,
+          "screenZWithin5": 0,
+          "correctSubtypescreenZScored": 0,
+          "correctSubtypescreenZWithin5": 0,
+          "screenZMaxErrorPct": null,
+          "surfaceRayScored": 0,
+          "surfaceRayWithin5": 0,
+          "correctSubtypesurfaceRayScored": 0,
+          "correctSubtypesurfaceRayWithin5": 0,
+          "surfaceRayMaxErrorPct": null,
+          "missReasons": {
+            "no_numeric_depth_internal": 6
+          }
+        },
+        "changedScreenShots": 0,
+        "changedPhysicalTargets": 0
+      },
+      "raw": {
+        "before": {
+          "n": 6,
+          "tracks": 4,
+          "physicallyMeasured": 6,
+          "vehicleBox": 6,
+          "correctSubtype": 4,
+          "anyVehicleFinalRows": 5,
+          "correctSubtypeFinalRows": 3,
+          "anyVehicleFinalNumbers": 4,
+          "correctSubtypeFinalNumbers": 2,
+          "computedSurfaceRays": 5,
+          "screenZScored": 4,
+          "screenZWithin5": 0,
+          "correctSubtypescreenZScored": 2,
+          "correctSubtypescreenZWithin5": 0,
+          "screenZMaxErrorPct": 9.419808247354977,
+          "surfaceRayScored": 5,
+          "surfaceRayWithin5": 1,
+          "correctSubtypesurfaceRayScored": 3,
+          "correctSubtypesurfaceRayWithin5": 1,
+          "surfaceRayMaxErrorPct": 10.990259672046065,
+          "missReasons": {
+            "numeric_below_top5": 1,
+            "final_number": 4,
+            "no_numeric_depth_internal": 1
+          }
+        },
+        "after": {
+          "n": 6,
+          "tracks": 4,
+          "physicallyMeasured": 6,
+          "vehicleBox": 6,
+          "correctSubtype": 4,
+          "anyVehicleFinalRows": 5,
+          "correctSubtypeFinalRows": 3,
+          "anyVehicleFinalNumbers": 4,
+          "correctSubtypeFinalNumbers": 2,
+          "computedSurfaceRays": 5,
+          "screenZScored": 4,
+          "screenZWithin5": 0,
+          "correctSubtypescreenZScored": 2,
+          "correctSubtypescreenZWithin5": 0,
+          "screenZMaxErrorPct": 9.419808247354977,
+          "surfaceRayScored": 5,
+          "surfaceRayWithin5": 1,
+          "correctSubtypesurfaceRayScored": 3,
+          "correctSubtypesurfaceRayWithin5": 1,
+          "surfaceRayMaxErrorPct": 10.990259672046065,
+          "missReasons": {
+            "numeric_below_top5": 1,
+            "final_number": 4,
+            "no_numeric_depth_internal": 1
+          }
+        },
+        "changedScreenShots": 0,
+        "changedPhysicalTargets": 0
+      }
+    },
+    "cadenceOnFinalApk": {
+      "change": {
+        "uniquePairs": 24,
+        "repetitionsPerArm": 96,
+        "before": {
+          "lost:TIME_BUDGET_EXCEEDED": 11,
+          "lost:OUT_OF_FRAME": 24,
+          "correct": 61
+        },
+        "final": {
+          "correct": 72,
+          "lost:OUT_OF_FRAME": 23,
+          "lost:TIME_BUDGET_EXCEEDED": 1
+        },
+        "beforeTypicalPairs": 17,
+        "afterTypicalPairs": 18,
+        "index": [
+          "av2-train-truck-06852209-front-center-006"
+        ],
+        "strongLosses": []
+      },
+      "control": {
+        "uniquePairs": 9,
+        "repetitionsPerArm": 36,
+        "before": {
+          "lost:TIME_BUDGET_EXCEEDED": 3,
+          "correct": 25,
+          "lost:OUT_OF_FRAME": 8
+        },
+        "final": {
+          "correct": 26,
+          "lost:OUT_OF_FRAME": 8,
+          "lost:TIME_BUDGET_EXCEEDED": 2
+        },
+        "beforeTypicalPairs": 7,
+        "afterTypicalPairs": 7,
+        "index": [],
+        "strongLosses": []
+      }
+    },
+    "arCapture": {
+      "observations": 12,
+      "sameCaptureFullCopies": 4,
+      "reuses": 8,
+      "qualityReads": 12,
+      "all12ArgbHashesMatchOriginal": true
+    },
+    "sourceTests": {
+      "edgeFocused": 101,
+      "broaderFocusedOnCompiledFinalProduct": 357
+    },
+    "limitations": "Distances in the walking and vehicle recordings use a camera reference. TTS timestamps are Android callbacks in the dedicated emulator.",
+    "repeatedSynthesisStart": {
+      "summary": {
+        "park": {
+          "baseline": {
+            "counts": {
+              "sameTargetRequests": 4,
+              "unexpectedRequests": 0,
+              "duplicateTarget": 0,
+              "missingTarget": 0,
+              "requests": 4,
+              "started": 4,
+              "done": 4,
+              "errors": 0,
+              "unpairedCallbackCount": 0
+            },
+            "distributions": {
+              "captureToStartMs": {
+                "n": 4,
+                "min": 7,
+                "median": 15.0,
+                "max": 22,
+                "mean": 14.75
+              },
+              "requestToStartMs": {
+                "n": 4,
+                "min": 5,
+                "median": 13.0,
+                "max": 20,
+                "mean": 12.75
+              },
+              "captureToDoneMs": {
+                "n": 4,
+                "min": 4948,
+                "median": 4966.5,
+                "max": 4988,
+                "mean": 4967.25
+              }
+            },
+            "orderedStartMs": [
+              17,
+              22,
+              13,
+              7
+            ],
+            "captureToStartAbove800ms": 0
+          },
+          "final": {
+            "counts": {
+              "sameTargetRequests": 4,
+              "unexpectedRequests": 0,
+              "duplicateTarget": 0,
+              "missingTarget": 0,
+              "requests": 4,
+              "started": 4,
+              "done": 4,
+              "errors": 0,
+              "unpairedCallbackCount": 0
+            },
+            "distributions": {
+              "captureToStartMs": {
+                "n": 4,
+                "min": 7,
+                "median": 11.5,
+                "max": 15,
+                "mean": 11.25
+              },
+              "requestToStartMs": {
+                "n": 4,
+                "min": 4,
+                "median": 10.0,
+                "max": 13,
+                "mean": 9.25
+              },
+              "captureToDoneMs": {
+                "n": 4,
+                "min": 4946,
+                "median": 4955.5,
+                "max": 4974,
+                "mean": 4957.75
+              }
+            },
+            "orderedStartMs": [
+              11,
+              7,
+              12,
+              15
+            ],
+            "captureToStartAbove800ms": 0
+          }
+        },
+        "walkers": {
+          "baseline": {
+            "counts": {
+              "sameTargetRequests": 4,
+              "unexpectedRequests": 0,
+              "duplicateTarget": 0,
+              "missingTarget": 0,
+              "requests": 4,
+              "started": 4,
+              "done": 4,
+              "errors": 0,
+              "unpairedCallbackCount": 0
+            },
+            "distributions": {
+              "captureToStartMs": {
+                "n": 4,
+                "min": 6,
+                "median": 7.5,
+                "max": 10,
+                "mean": 7.75
+              },
+              "requestToStartMs": {
+                "n": 4,
+                "min": 4,
+                "median": 5.5,
+                "max": 8,
+                "mean": 5.75
+              },
+              "captureToDoneMs": {
+                "n": 4,
+                "min": 4705,
+                "median": 4735.5,
+                "max": 4738,
+                "mean": 4728.5
+              }
+            },
+            "orderedStartMs": [
+              10,
+              7,
+              8,
+              6
+            ],
+            "captureToStartAbove800ms": 0
+          },
+          "final": {
+            "counts": {
+              "sameTargetRequests": 4,
+              "unexpectedRequests": 0,
+              "duplicateTarget": 0,
+              "missingTarget": 0,
+              "requests": 4,
+              "started": 4,
+              "done": 4,
+              "errors": 0,
+              "unpairedCallbackCount": 0
+            },
+            "distributions": {
+              "captureToStartMs": {
+                "n": 4,
+                "min": 7,
+                "median": 8.5,
+                "max": 9,
+                "mean": 8.25
+              },
+              "requestToStartMs": {
+                "n": 4,
+                "min": 4,
+                "median": 6.5,
+                "max": 7,
+                "mean": 6
+              },
+              "captureToDoneMs": {
+                "n": 4,
+                "min": 4713,
+                "median": 4716.5,
+                "max": 4737,
+                "mean": 4720.75
+              }
+            },
+            "orderedStartMs": [
+              9,
+              7,
+              8,
+              9
+            ],
+            "captureToStartAbove800ms": 0
+          }
+        }
+      },
+      "pairedOrder": {
+        "park": [
+          {
+            "pair": 1,
+            "order": "baseline-to-final",
+            "baselineMs": 17,
+            "finalMs": 11,
+            "finalMinusBaselineMs": -6
+          },
+          {
+            "pair": 2,
+            "order": "final-to-baseline",
+            "baselineMs": 22,
+            "finalMs": 7,
+            "finalMinusBaselineMs": -15
+          },
+          {
+            "pair": 3,
+            "order": "final-to-baseline",
+            "baselineMs": 13,
+            "finalMs": 12,
+            "finalMinusBaselineMs": -1
+          },
+          {
+            "pair": 4,
+            "order": "baseline-to-final",
+            "baselineMs": 7,
+            "finalMs": 15,
+            "finalMinusBaselineMs": 8
+          }
+        ],
+        "walkers": [
+          {
+            "pair": 1,
+            "order": "baseline-to-final",
+            "baselineMs": 10,
+            "finalMs": 9,
+            "finalMinusBaselineMs": -1
+          },
+          {
+            "pair": 2,
+            "order": "final-to-baseline",
+            "baselineMs": 7,
+            "finalMs": 7,
+            "finalMinusBaselineMs": 0
+          },
+          {
+            "pair": 3,
+            "order": "final-to-baseline",
+            "baselineMs": 8,
+            "finalMs": 8,
+            "finalMinusBaselineMs": 0
+          },
+          {
+            "pair": 4,
+            "order": "baseline-to-final",
+            "baselineMs": 6,
+            "finalMs": 9,
+            "finalMinusBaselineMs": 3
+          }
+        ]
+      },
+      "byOrderDifference": {
+        "park": {
+          "baseline-to-final": {
+            "values": [
+              -6,
+              8
+            ],
+            "n": 2,
+            "min": -6,
+            "median": 1.0,
+            "max": 8,
+            "mean": 1
+          },
+          "final-to-baseline": {
+            "values": [
+              -15,
+              -1
+            ],
+            "n": 2,
+            "min": -15,
+            "median": -8.0,
+            "max": -1,
+            "mean": -8
+          }
+        },
+        "walkers": {
+          "baseline-to-final": {
+            "values": [
+              -1,
+              3
+            ],
+            "n": 2,
+            "min": -1,
+            "median": 1.0,
+            "max": 3,
+            "mean": 1
+          },
+          "final-to-baseline": {
+            "values": [
+              0,
+              0
+            ],
+            "n": 2,
+            "min": 0,
+            "median": 0.0,
+            "max": 0,
+            "mean": 0
+          }
+        }
+      },
+      "primaryChangesFromSameFixture": [],
+      "physicalAudioOnsetMeasurements": 0,
+      "predeclaredSessionsPerProduct": 4,
+      "totalSuppliedFrames": 1720,
+      "engine": "com.reecedunn.espeak"
+    },
+    "threeWayBoundaryDisplay": {
+      "nativeComparatorProbeSha256": "222e6e290ffccca1cdcf03649ac4f7f5285aeb511b59e48f158c70965b810507",
+      "firstCandidate14Partitions": {
+        "scenarioPairs": 887,
+        "repetitionsPerArm": 2,
+        "selectedMainActivityExposuresPerArm": 7,
+        "reproducibleNewObjectFrames": 63,
+        "fourLowConfidenceWorkMachineExposures": [
+          {
+            "id": "av2-train-truck-0526e68e-front-right-004",
+            "idx": 3,
+            "detector": "truck",
+            "score": 0.1626899391412735,
+            "official": {
+              "verdict": "unverified-source"
+            },
+            "manual": {
+              "decision": "visible-machine-unverified-subtype",
+              "visibleObject": "One partly visible yellow compact track-loader/construction machine on the right; black cab, yellow arm, tracks. The blue dump truck tracked as the official focal vehicle is separate on the left.",
+              "weakInputLabel": "truck",
+              "nativeDisplayMeaning": "ordinary vehicle when displayed; source subtype is unreliable",
+              "officialAssociation": "No eligible official source-box match at IoU 0.5. A neighboring LARGE_VEHICLE amodal projection overlaps this machine but is substantially larger than the visible region; exact instance is not certified.",
+              "sourceId": "av2-train-truck-0526e68e-front-right-003",
+              "sourceIndex": 3,
+              "rawScore": 0.1626899391412735,
+              "rgb": "track-isolation/edge-mask-audit/product-ab/scored/rgb-review/cases-01.jpg"
+            },
+            "finalNew": false
+          },
+          {
+            "id": "av2-train-truck-0526e68e-front-right-006",
+            "idx": 1,
+            "detector": "truck",
+            "score": 0.15708622336387634,
+            "official": {
+              "verdict": "unverified-source"
+            },
+            "manual": {
+              "decision": "visible-machine-unverified-subtype",
+              "visibleObject": "One partly visible yellow compact track-loader/construction machine on the right; black cab, yellow arm, tracks. The blue dump truck tracked as the official focal vehicle is separate on the left.",
+              "weakInputLabel": "truck",
+              "nativeDisplayMeaning": "ordinary vehicle when displayed; source subtype is unreliable",
+              "officialAssociation": "No eligible official source-box match at IoU 0.5. A neighboring LARGE_VEHICLE amodal projection overlaps this machine but is substantially larger than the visible region; exact instance is not certified.",
+              "sourceId": "av2-train-truck-0526e68e-front-right-005",
+              "sourceIndex": 1,
+              "rawScore": 0.15708622336387634,
+              "rgb": "track-isolation/edge-mask-audit/product-ab/scored/rgb-review/cases-01.jpg"
+            },
+            "finalNew": false
+          },
+          {
+            "id": "av2-train-truck-0526e68e-front-right-009",
+            "idx": 2,
+            "detector": "truck",
+            "score": 0.18825273215770721,
+            "official": {
+              "verdict": "unverified-source"
+            },
+            "manual": {
+              "decision": "confirmed-duplicate-display",
+              "visibleObject": "One partly visible yellow compact track-loader/construction machine on the right; black cab, yellow arm, tracks. The blue dump truck tracked as the official focal vehicle is separate on the left.",
+              "weakInputLabel": "truck",
+              "nativeDisplayMeaning": "ordinary vehicle when displayed; source subtype is unreliable",
+              "officialAssociation": "No eligible official source-box match at IoU 0.5. A neighboring LARGE_VEHICLE amodal projection overlaps this machine but is substantially larger than the visible region; exact instance is not certified.",
+              "sourceId": "av2-train-truck-0526e68e-front-right-008",
+              "sourceIndex": 2,
+              "rawScore": 0.18825273215770721,
+              "rgb": "track-isolation/edge-mask-audit/product-ab/scored/rgb-review/009-full.jpg",
+              "competingOrdinarySource": 4,
+              "ordinaryRawClass": "motorcycle",
+              "interpretation": "Both boxes describe parts of the same tracked machine, in both new runs. Only the regular motorcycle box covered that machine before. The other physical blue truck remains distinct. The V1 normal screen is checked separately in final-ab/intermediate.",
+              "trials": {
+                "av-pair-01": {
+                  "baseline": [
+                    {
+                      "trial": 0,
+                      "indices": [
+                        0,
+                        1,
+                        4
+                      ],
+                      "detectorTruckBox": null,
+                      "detectorMotorcycleBox": [
+                        0.7294400930404663,
+                        0.5541133880615234,
+                        0.9998435378074646,
+                        0.999773383140564
+                      ],
+                      "intersection": null
+                    },
+                    {
+                      "trial": 1,
+                      "indices": [
+                        0,
+                        1,
+                        4
+                      ],
+                      "detectorTruckBox": null,
+                      "detectorMotorcycleBox": [
+                        0.7294400930404663,
+                        0.5541133880615234,
+                        0.9998435378074646,
+                        0.999773383140564
+                      ],
+                      "intersection": null
+                    }
+                  ],
+                  "candidate": [
+                    {
+                      "trial": 0,
+                      "indices": [
+                        0,
+                        1,
+                        2,
+                        4
+                      ],
+                      "detectorTruckBox": [
+                        0.7617585062980652,
+                        0.3265644609928131,
+                        1,
+                        0.9998350143432617
+                      ],
+                      "detectorMotorcycleBox": [
+                        0.7294400930404663,
+                        0.5541133880615234,
+                        0.9998435378074646,
+                        0.999773383140564
+                      ],
+                      "intersection": 0.6069939487319297
+                    },
+                    {
+                      "trial": 1,
+                      "indices": [
+                        0,
+                        1,
+                        2,
+                        4
+                      ],
+                      "detectorTruckBox": [
+                        0.7617585062980652,
+                        0.3265644609928131,
+                        1,
+                        0.9998350143432617
+                      ],
+                      "detectorMotorcycleBox": [
+                        0.7294400930404663,
+                        0.5541133880615234,
+                        0.9998435378074646,
+                        0.999773383140564
+                      ],
+                      "intersection": 0.6069939487319297
+                    }
+                  ]
+                },
+                "av-sequence-train": {
+                  "baseline": [
+                    {
+                      "trial": 0,
+                      "indices": [
+                        0,
+                        1,
+                        4
+                      ],
+                      "detectorTruckBox": null,
+                      "detectorMotorcycleBox": [
+                        0.7294400930404663,
+                        0.5541133880615234,
+                        0.9998435378074646,
+                        0.999773383140564
+                      ],
+                      "intersection": null
+                    },
+                    {
+                      "trial": 1,
+                      "indices": [
+                        0,
+                        1,
+                        4
+                      ],
+                      "detectorTruckBox": null,
+                      "detectorMotorcycleBox": [
+                        0.7294400930404663,
+                        0.5541133880615234,
+                        0.9998435378074646,
+                        0.999773383140564
+                      ],
+                      "intersection": null
+                    }
+                  ],
+                  "candidate": [
+                    {
+                      "trial": 0,
+                      "indices": [
+                        0,
+                        1,
+                        2,
+                        4
+                      ],
+                      "detectorTruckBox": [
+                        0.7617585062980652,
+                        0.3265644609928131,
+                        1,
+                        0.9998350143432617
+                      ],
+                      "detectorMotorcycleBox": [
+                        0.7294400930404663,
+                        0.5541133880615234,
+                        0.9998435378074646,
+                        0.999773383140564
+                      ],
+                      "intersection": 0.6069939487319297
+                    },
+                    {
+                      "trial": 1,
+                      "indices": [
+                        0,
+                        1,
+                        2,
+                        4
+                      ],
+                      "detectorTruckBox": [
+                        0.7617585062980652,
+                        0.3265644609928131,
+                        1,
+                        0.9998350143432617
+                      ],
+                      "detectorMotorcycleBox": [
+                        0.7294400930404663,
+                        0.5541133880615234,
+                        0.9998435378074646,
+                        0.999773383140564
+                      ],
+                      "intersection": 0.6069939487319297
+                    }
+                  ]
+                }
+              }
+            },
+            "finalNew": false
+          },
+          {
+            "id": "av2-train-truck-0526e68e-front-right-011",
+            "idx": 2,
+            "detector": "truck",
+            "score": 0.1660265028476715,
+            "official": {
+              "verdict": "unverified-source"
+            },
+            "manual": {
+              "decision": "visible-machine-unverified-subtype",
+              "visibleObject": "One partly visible yellow compact track-loader/construction machine on the right; black cab, yellow arm, tracks. The blue dump truck tracked as the official focal vehicle is separate on the left.",
+              "weakInputLabel": "truck",
+              "nativeDisplayMeaning": "ordinary vehicle when displayed; source subtype is unreliable",
+              "officialAssociation": "No eligible official source-box match at IoU 0.5. A neighboring LARGE_VEHICLE amodal projection overlaps this machine but is substantially larger than the visible region; exact instance is not certified.",
+              "sourceId": "av2-train-truck-0526e68e-front-right-010",
+              "sourceIndex": 2,
+              "rawScore": 0.1660265028476715,
+              "rgb": "track-isolation/edge-mask-audit/product-ab/scored/rgb-review/cases-01.jpg"
+            },
+            "finalNew": false
+          }
+        ]
+      },
+      "final17Partitions": {
+        "eachArmAdjacentPairsIncludingContext": 1367,
+        "eachArmRepetitions": 2,
+        "selectedMainActivityExposuresPerArm": 11,
+        "initialTruck7": {
+          "uniqueAny": 5,
+          "uniqueRepeatConfirmed": 5,
+          "officialUnique": {
+            "correct": 5
+          },
+          "officialRepeatConfirmedUnique": {
+            "correct": 5
+          },
+          "sourceLabelsUnique": {
+            "truck": 5
+          },
+          "overlappingUnique": 0
+        },
+        "separateOfficialVehicles244": {
+          "uniqueAny": 44,
+          "uniqueRepeatConfirmed": 43,
+          "officialUnique": {
+            "correct": 44
+          },
+          "officialRepeatConfirmedUnique": {
+            "correct": 43
+          },
+          "sourceLabelsUnique": {
+            "passenger_car": 36,
+            "truck": 8
+          },
+          "overlappingUnique": 0
+        },
+        "gainsAll": {
+          "uniqueAny": 61,
+          "uniqueRepeatConfirmed": 60,
+          "officialUnique": {
+            "correct": 60,
+            "unverified-source": 1
+          },
+          "officialRepeatConfirmedUnique": {
+            "correct": 59,
+            "unverified-source": 1
+          },
+          "sourceLabelsUnique": {
+            "passenger_car": 36,
+            "truck": 25
+          },
+          "overlappingUnique": 0
+        },
+        "officialGainsFromFirstCandidatePreserved": 60,
+        "unverifiedOfficial": {
+          "id": "av2-train-truck-0526e68e-front-right-014",
+          "sourceIndex": 0,
+          "rgb": "Visible blue dump truck. Official source/target assignment is ambiguous."
+        },
+        "fullCohortPairedIdentity": {
+          "commonAdjacentSameTruth": 2372,
+          "baselineBreak": 906,
+          "candidateBreak": 906
+        },
+        "crossIdentityTransfers": {
+          "baseline": 0,
+          "candidate": 0,
+          "new": [],
+          "removed": []
+        },
+        "stableInternalDepthChanges": 7,
+        "depthVariables": "two missing pseudo-depth rows for one bus, one ordinary newly measured person (3.473m), five later ID / history changes; independent from the 177 real MainActivity screens",
+        "independentNew379": {
+          "data": {
+            "pairs": 379,
+            "rawSources": 3031,
+            "beforeEvaluations": 758,
+            "beforeOverruns": 24,
+            "beforeRedetect": 747,
+            "beforePublishedRows": 1477,
+            "beforeRegularTracked": 1477,
+            "beforeAllOverlayRows": 1477,
+            "beforeDisplayOnly": 0,
+            "afterEvaluations": 758,
+            "afterOverruns": 30,
+            "afterRedetect": 747,
+            "afterPublishedRows": 1459,
+            "afterRegularTracked": 1459,
+            "afterAllOverlayRows": 1459,
+            "afterDisplayOnly": 0,
+            "anyComparisonLoss": 21,
+            "confirmedRawBorderVehicleSources": 19,
+            "weakRawBorderVehicleSources": 29,
+            "confirmedSourceOfficialMatched": 1,
+            "repeatableLoss": 2,
+            "weakSourceOfficialMatched": 1
+          },
+          "additionalDisplayOnly": {
+            "uniqueAny": 0,
+            "uniqueRepeatConfirmed": 0,
+            "officialUnique": {},
+            "officialRepeatConfirmedUnique": {},
+            "sourceLabelsUnique": {},
+            "overlappingUnique": 0
+          },
+          "timingMs": {
+            "before": {
+              "n": 758,
+              "medianMs": 3.7139,
+              "p90Ms": 5.6135,
+              "p99Ms": 8.6268
+            },
+            "after": {
+              "n": 758,
+              "medianMs": 3.7369,
+              "p90Ms": 5.7266,
+              "p99Ms": 10.7215
+            }
+          },
+          "weakBoundaryOverrunsGrayGridPixels": [
+            4.402,
+            4.419,
+            1.124
+          ]
+        }
+      },
+      "actualScreenSubset": {
+        "baseline": {
+          "av2-train-truck-06852209-front-center-025": {
+            "rows": [],
+            "capturedViewBoxes": 0
+          },
+          "av2-train-truck-0526e68e-front-right-001": {
+            "rows": [],
+            "capturedViewBoxes": 0
+          },
+          "av2-train-truck-0526e68e-front-right-004": {
+            "rows": [
+              "차량 · 분류 55% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 1
+          },
+          "av2-train-truck-0526e68e-front-right-006": {
+            "rows": [],
+            "capturedViewBoxes": 0
+          },
+          "av2-train-truck-0526e68e-front-right-009": {
+            "rows": [
+              "차량 · 분류 66% · 거리 미확인",
+              "차량 · 분류 52% · 거리 미확인",
+              "차량 · 분류 15% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 0
+          },
+          "av2-train-truck-0526e68e-front-right-011": {
+            "rows": [
+              "차량 · 분류 59% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 1
+          }
+        },
+        "intermediate": {
+          "av2-train-truck-0526e68e-front-right-004": {
+            "rows": [],
+            "capturedViewBoxes": 0
+          },
+          "av2-train-truck-0526e68e-front-right-006": {
+            "rows": [
+              "차량 · 분류 70% · 거리 미확인",
+              "차량 · 분류 16% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 0
+          },
+          "av2-train-truck-0526e68e-front-right-009": {
+            "rows": [
+              "차량 · 분류 66% · 거리 미확인",
+              "차량 · 분류 52% · 거리 미확인",
+              "차량 · 분류 15% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 3
+          },
+          "av2-train-truck-0526e68e-front-right-011": {
+            "rows": [
+              "차량 · 분류 59% · 거리 미확인",
+              "차량 · 분류 17% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 2
+          }
+        },
+        "candidate": {
+          "av2-train-truck-06852209-front-center-025": {
+            "rows": [
+              "차량 · 분류 87% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 0
+          },
+          "av2-train-truck-0526e68e-front-right-001": {
+            "rows": [
+              "차량 · 분류 70% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 1
+          },
+          "av2-train-truck-0526e68e-front-right-004": {
+            "rows": [
+              "차량 · 분류 55% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 0
+          },
+          "av2-train-truck-0526e68e-front-right-006": {
+            "rows": [
+              "차량 · 분류 70% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 1
+          },
+          "av2-train-truck-0526e68e-front-right-009": {
+            "rows": [
+              "차량 · 분류 66% · 거리 미확인",
+              "차량 · 분류 52% · 거리 미확인",
+              "차량 · 분류 15% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 3
+          },
+          "av2-train-truck-0526e68e-front-right-011": {
+            "rows": [
+              "차량 · 분류 59% · 거리 미확인"
+            ],
+            "capturedViewBoxes": 1
+          }
+        }
+      },
+      "normalBusBudgetRepeat": {
+        "primary": "ordinary published source6 on the outlined bus; source4 overlaps the same actual vehicle",
+        "A": {
+          "all": {
+            "n": 48,
+            "source6NativeCount": 44,
+            "eitherNativeCount": 44,
+            "source6ScreenRowCount": 44,
+            "eitherScreenRowCount": 44,
+            "source4NativeCount": 44,
+            "bothSameBusBoxesCount": 44,
+            "overrun": 30,
+            "source6Status": {
+              "TRACKED": 44,
+              "TIME_BUDGET_EXCEEDED": 4
+            },
+            "source4Status": {
+              "TRACKED": 44,
+              "TIME_BUDGET_EXCEEDED": 4
+            },
+            "minMs": 4.6067,
+            "medianMs": 5.0621,
+            "p90Ms": 5.207,
+            "maxMs": 5.3024
+          },
+          "first": {
+            "n": 4,
+            "source6NativeCount": 4,
+            "eitherNativeCount": 4,
+            "source6ScreenRowCount": 4,
+            "eitherScreenRowCount": 4,
+            "source4NativeCount": 4,
+            "bothSameBusBoxesCount": 4,
+            "overrun": 4,
+            "source6Status": {
+              "TRACKED": 4
+            },
+            "source4Status": {
+              "TRACKED": 4
+            },
+            "minMs": 5.0278,
+            "medianMs": 5.0949,
+            "p90Ms": 5.207,
+            "maxMs": 5.207
+          },
+          "remaining": {
+            "n": 44,
+            "source6NativeCount": 40,
+            "eitherNativeCount": 40,
+            "source6ScreenRowCount": 40,
+            "eitherScreenRowCount": 40,
+            "source4NativeCount": 40,
+            "bothSameBusBoxesCount": 40,
+            "overrun": 26,
+            "source6Status": {
+              "TRACKED": 40,
+              "TIME_BUDGET_EXCEEDED": 4
+            },
+            "source4Status": {
+              "TRACKED": 40,
+              "TIME_BUDGET_EXCEEDED": 4
+            },
+            "minMs": 4.6067,
+            "medianMs": 5.0621,
+            "p90Ms": 5.1976,
+            "maxMs": 5.3024
+          },
+          "blockShown": [
+            11,
+            11,
+            11,
+            11
+          ]
+        },
+        "B": {
+          "all": {
+            "n": 48,
+            "source6NativeCount": 39,
+            "eitherNativeCount": 39,
+            "source6ScreenRowCount": 39,
+            "eitherScreenRowCount": 39,
+            "source4NativeCount": 39,
+            "bothSameBusBoxesCount": 39,
+            "overrun": 30,
+            "source6Status": {
+              "TIME_BUDGET_EXCEEDED": 9,
+              "TRACKED": 39
+            },
+            "source4Status": {
+              "TIME_BUDGET_EXCEEDED": 9,
+              "TRACKED": 39
+            },
+            "minMs": 4.6227,
+            "medianMs": 5.0503,
+            "p90Ms": 5.2393,
+            "maxMs": 5.2827
+          },
+          "first": {
+            "n": 4,
+            "source6NativeCount": 3,
+            "eitherNativeCount": 3,
+            "source6ScreenRowCount": 3,
+            "eitherScreenRowCount": 3,
+            "source4NativeCount": 3,
+            "bothSameBusBoxesCount": 3,
+            "overrun": 4,
+            "source6Status": {
+              "TIME_BUDGET_EXCEEDED": 1,
+              "TRACKED": 3
+            },
+            "source4Status": {
+              "TIME_BUDGET_EXCEEDED": 1,
+              "TRACKED": 3
+            },
+            "minMs": 5.0457,
+            "medianMs": 5.1139,
+            "p90Ms": 5.2028,
+            "maxMs": 5.2028
+          },
+          "remaining": {
+            "n": 44,
+            "source6NativeCount": 36,
+            "eitherNativeCount": 36,
+            "source6ScreenRowCount": 36,
+            "eitherScreenRowCount": 36,
+            "source4NativeCount": 36,
+            "bothSameBusBoxesCount": 36,
+            "overrun": 26,
+            "source6Status": {
+              "TRACKED": 36,
+              "TIME_BUDGET_EXCEEDED": 8
+            },
+            "source4Status": {
+              "TRACKED": 36,
+              "TIME_BUDGET_EXCEEDED": 8
+            },
+            "minMs": 4.6227,
+            "medianMs": 5.0327,
+            "p90Ms": 5.2393,
+            "maxMs": 5.2827
+          },
+          "blockShown": [
+            10,
+            8,
+            10,
+            11
+          ]
+        },
+        "perBlock": [
+          {
+            "number": 1,
+            "version": "B",
+            "first": {
+              "n": 1,
+              "source6NativeCount": 0,
+              "eitherNativeCount": 0,
+              "source6ScreenRowCount": 0,
+              "eitherScreenRowCount": 0,
+              "source4NativeCount": 0,
+              "bothSameBusBoxesCount": 0,
+              "overrun": 1,
+              "source6Status": {
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 5.0761,
+              "medianMs": 5.0761,
+              "p90Ms": 5.0761,
+              "maxMs": 5.0761
+            },
+            "remaining": {
+              "n": 11,
+              "source6NativeCount": 10,
+              "eitherNativeCount": 10,
+              "source6ScreenRowCount": 10,
+              "eitherScreenRowCount": 10,
+              "source4NativeCount": 10,
+              "bothSameBusBoxesCount": 10,
+              "overrun": 5,
+              "source6Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6261,
+              "medianMs": 4.9526,
+              "p90Ms": 5.2107,
+              "maxMs": 5.2612
+            },
+            "all": {
+              "n": 12,
+              "source6NativeCount": 10,
+              "eitherNativeCount": 10,
+              "source6ScreenRowCount": 10,
+              "eitherScreenRowCount": 10,
+              "source4NativeCount": 10,
+              "bothSameBusBoxesCount": 10,
+              "overrun": 6,
+              "source6Status": {
+                "TIME_BUDGET_EXCEEDED": 2,
+                "TRACKED": 10
+              },
+              "source4Status": {
+                "TIME_BUDGET_EXCEEDED": 2,
+                "TRACKED": 10
+              },
+              "minMs": 4.6261,
+              "medianMs": 4.9843,
+              "p90Ms": 5.2107,
+              "maxMs": 5.2612
+            }
+          },
+          {
+            "number": 2,
+            "version": "A",
+            "first": {
+              "n": 1,
+              "source6NativeCount": 1,
+              "eitherNativeCount": 1,
+              "source6ScreenRowCount": 1,
+              "eitherScreenRowCount": 1,
+              "source4NativeCount": 1,
+              "bothSameBusBoxesCount": 1,
+              "overrun": 1,
+              "source6Status": {
+                "TRACKED": 1
+              },
+              "source4Status": {
+                "TRACKED": 1
+              },
+              "minMs": 5.0518,
+              "medianMs": 5.0518,
+              "p90Ms": 5.0518,
+              "maxMs": 5.0518
+            },
+            "remaining": {
+              "n": 11,
+              "source6NativeCount": 10,
+              "eitherNativeCount": 10,
+              "source6ScreenRowCount": 10,
+              "eitherScreenRowCount": 10,
+              "source4NativeCount": 10,
+              "bothSameBusBoxesCount": 10,
+              "overrun": 6,
+              "source6Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6298,
+              "medianMs": 5.0977,
+              "p90Ms": 5.1976,
+              "maxMs": 5.2139
+            },
+            "all": {
+              "n": 12,
+              "source6NativeCount": 11,
+              "eitherNativeCount": 11,
+              "source6ScreenRowCount": 11,
+              "eitherScreenRowCount": 11,
+              "source4NativeCount": 11,
+              "bothSameBusBoxesCount": 11,
+              "overrun": 7,
+              "source6Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6298,
+              "medianMs": 5.0747,
+              "p90Ms": 5.1976,
+              "maxMs": 5.2139
+            }
+          },
+          {
+            "number": 3,
+            "version": "A",
+            "first": {
+              "n": 1,
+              "source6NativeCount": 1,
+              "eitherNativeCount": 1,
+              "source6ScreenRowCount": 1,
+              "eitherScreenRowCount": 1,
+              "source4NativeCount": 1,
+              "bothSameBusBoxesCount": 1,
+              "overrun": 1,
+              "source6Status": {
+                "TRACKED": 1
+              },
+              "source4Status": {
+                "TRACKED": 1
+              },
+              "minMs": 5.0278,
+              "medianMs": 5.0278,
+              "p90Ms": 5.0278,
+              "maxMs": 5.0278
+            },
+            "remaining": {
+              "n": 11,
+              "source6NativeCount": 10,
+              "eitherNativeCount": 10,
+              "source6ScreenRowCount": 10,
+              "eitherScreenRowCount": 10,
+              "source4NativeCount": 10,
+              "bothSameBusBoxesCount": 10,
+              "overrun": 7,
+              "source6Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6291,
+              "medianMs": 5.0701,
+              "p90Ms": 5.1923,
+              "maxMs": 5.2864
+            },
+            "all": {
+              "n": 12,
+              "source6NativeCount": 11,
+              "eitherNativeCount": 11,
+              "source6ScreenRowCount": 11,
+              "eitherScreenRowCount": 11,
+              "source4NativeCount": 11,
+              "bothSameBusBoxesCount": 11,
+              "overrun": 8,
+              "source6Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6291,
+              "medianMs": 5.0621,
+              "p90Ms": 5.1923,
+              "maxMs": 5.2864
+            }
+          },
+          {
+            "number": 4,
+            "version": "B",
+            "first": {
+              "n": 1,
+              "source6NativeCount": 1,
+              "eitherNativeCount": 1,
+              "source6ScreenRowCount": 1,
+              "eitherScreenRowCount": 1,
+              "source4NativeCount": 1,
+              "bothSameBusBoxesCount": 1,
+              "overrun": 1,
+              "source6Status": {
+                "TRACKED": 1
+              },
+              "source4Status": {
+                "TRACKED": 1
+              },
+              "minMs": 5.2028,
+              "medianMs": 5.2028,
+              "p90Ms": 5.2028,
+              "maxMs": 5.2028
+            },
+            "remaining": {
+              "n": 11,
+              "source6NativeCount": 7,
+              "eitherNativeCount": 7,
+              "source6ScreenRowCount": 7,
+              "eitherScreenRowCount": 7,
+              "source4NativeCount": 7,
+              "bothSameBusBoxesCount": 7,
+              "overrun": 7,
+              "source6Status": {
+                "TIME_BUDGET_EXCEEDED": 4,
+                "TRACKED": 7
+              },
+              "source4Status": {
+                "TIME_BUDGET_EXCEEDED": 4,
+                "TRACKED": 7
+              },
+              "minMs": 4.6227,
+              "medianMs": 5.0704,
+              "p90Ms": 5.2498,
+              "maxMs": 5.2779
+            },
+            "all": {
+              "n": 12,
+              "source6NativeCount": 8,
+              "eitherNativeCount": 8,
+              "source6ScreenRowCount": 8,
+              "eitherScreenRowCount": 8,
+              "source4NativeCount": 8,
+              "bothSameBusBoxesCount": 8,
+              "overrun": 8,
+              "source6Status": {
+                "TRACKED": 8,
+                "TIME_BUDGET_EXCEEDED": 4
+              },
+              "source4Status": {
+                "TRACKED": 8,
+                "TIME_BUDGET_EXCEEDED": 4
+              },
+              "minMs": 4.6227,
+              "medianMs": 5.08,
+              "p90Ms": 5.2498,
+              "maxMs": 5.2779
+            }
+          },
+          {
+            "number": 5,
+            "version": "A",
+            "first": {
+              "n": 1,
+              "source6NativeCount": 1,
+              "eitherNativeCount": 1,
+              "source6ScreenRowCount": 1,
+              "eitherScreenRowCount": 1,
+              "source4NativeCount": 1,
+              "bothSameBusBoxesCount": 1,
+              "overrun": 1,
+              "source6Status": {
+                "TRACKED": 1
+              },
+              "source4Status": {
+                "TRACKED": 1
+              },
+              "minMs": 5.138,
+              "medianMs": 5.138,
+              "p90Ms": 5.138,
+              "maxMs": 5.138
+            },
+            "remaining": {
+              "n": 11,
+              "source6NativeCount": 10,
+              "eitherNativeCount": 10,
+              "source6ScreenRowCount": 10,
+              "eitherScreenRowCount": 10,
+              "source4NativeCount": 10,
+              "bothSameBusBoxesCount": 10,
+              "overrun": 7,
+              "source6Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6067,
+              "medianMs": 5.052,
+              "p90Ms": 5.1967,
+              "maxMs": 5.2344
+            },
+            "all": {
+              "n": 12,
+              "source6NativeCount": 11,
+              "eitherNativeCount": 11,
+              "source6ScreenRowCount": 11,
+              "eitherScreenRowCount": 11,
+              "source4NativeCount": 11,
+              "bothSameBusBoxesCount": 11,
+              "overrun": 8,
+              "source6Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6067,
+              "medianMs": 5.0685,
+              "p90Ms": 5.1967,
+              "maxMs": 5.2344
+            }
+          },
+          {
+            "number": 6,
+            "version": "B",
+            "first": {
+              "n": 1,
+              "source6NativeCount": 1,
+              "eitherNativeCount": 1,
+              "source6ScreenRowCount": 1,
+              "eitherScreenRowCount": 1,
+              "source4NativeCount": 1,
+              "bothSameBusBoxesCount": 1,
+              "overrun": 1,
+              "source6Status": {
+                "TRACKED": 1
+              },
+              "source4Status": {
+                "TRACKED": 1
+              },
+              "minMs": 5.0457,
+              "medianMs": 5.0457,
+              "p90Ms": 5.0457,
+              "maxMs": 5.0457
+            },
+            "remaining": {
+              "n": 11,
+              "source6NativeCount": 9,
+              "eitherNativeCount": 9,
+              "source6ScreenRowCount": 9,
+              "eitherScreenRowCount": 9,
+              "source4NativeCount": 9,
+              "bothSameBusBoxesCount": 9,
+              "overrun": 7,
+              "source6Status": {
+                "TRACKED": 9,
+                "TIME_BUDGET_EXCEEDED": 2
+              },
+              "source4Status": {
+                "TRACKED": 9,
+                "TIME_BUDGET_EXCEEDED": 2
+              },
+              "minMs": 4.6361,
+              "medianMs": 5.0549,
+              "p90Ms": 5.093,
+              "maxMs": 5.2827
+            },
+            "all": {
+              "n": 12,
+              "source6NativeCount": 10,
+              "eitherNativeCount": 10,
+              "source6ScreenRowCount": 10,
+              "eitherScreenRowCount": 10,
+              "source4NativeCount": 10,
+              "bothSameBusBoxesCount": 10,
+              "overrun": 8,
+              "source6Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 2
+              },
+              "source4Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 2
+              },
+              "minMs": 4.6361,
+              "medianMs": 5.0503,
+              "p90Ms": 5.093,
+              "maxMs": 5.2827
+            }
+          },
+          {
+            "number": 7,
+            "version": "B",
+            "first": {
+              "n": 1,
+              "source6NativeCount": 1,
+              "eitherNativeCount": 1,
+              "source6ScreenRowCount": 1,
+              "eitherScreenRowCount": 1,
+              "source4NativeCount": 1,
+              "bothSameBusBoxesCount": 1,
+              "overrun": 1,
+              "source6Status": {
+                "TRACKED": 1
+              },
+              "source4Status": {
+                "TRACKED": 1
+              },
+              "minMs": 5.1517,
+              "medianMs": 5.1517,
+              "p90Ms": 5.1517,
+              "maxMs": 5.1517
+            },
+            "remaining": {
+              "n": 11,
+              "source6NativeCount": 10,
+              "eitherNativeCount": 10,
+              "source6ScreenRowCount": 10,
+              "eitherScreenRowCount": 10,
+              "source4NativeCount": 10,
+              "bothSameBusBoxesCount": 10,
+              "overrun": 7,
+              "source6Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6807,
+              "medianMs": 5.0934,
+              "p90Ms": 5.2254,
+              "maxMs": 5.2393
+            },
+            "all": {
+              "n": 12,
+              "source6NativeCount": 11,
+              "eitherNativeCount": 11,
+              "source6ScreenRowCount": 11,
+              "eitherScreenRowCount": 11,
+              "source4NativeCount": 11,
+              "bothSameBusBoxesCount": 11,
+              "overrun": 8,
+              "source6Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6807,
+              "medianMs": 5.1027,
+              "p90Ms": 5.2254,
+              "maxMs": 5.2393
+            }
+          },
+          {
+            "number": 8,
+            "version": "A",
+            "first": {
+              "n": 1,
+              "source6NativeCount": 1,
+              "eitherNativeCount": 1,
+              "source6ScreenRowCount": 1,
+              "eitherScreenRowCount": 1,
+              "source4NativeCount": 1,
+              "bothSameBusBoxesCount": 1,
+              "overrun": 1,
+              "source6Status": {
+                "TRACKED": 1
+              },
+              "source4Status": {
+                "TRACKED": 1
+              },
+              "minMs": 5.207,
+              "medianMs": 5.207,
+              "p90Ms": 5.207,
+              "maxMs": 5.207
+            },
+            "remaining": {
+              "n": 11,
+              "source6NativeCount": 10,
+              "eitherNativeCount": 10,
+              "source6ScreenRowCount": 10,
+              "eitherScreenRowCount": 10,
+              "source4NativeCount": 10,
+              "bothSameBusBoxesCount": 10,
+              "overrun": 6,
+              "source6Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 10,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6174,
+              "medianMs": 5.011,
+              "p90Ms": 5.1947,
+              "maxMs": 5.3024
+            },
+            "all": {
+              "n": 12,
+              "source6NativeCount": 11,
+              "eitherNativeCount": 11,
+              "source6ScreenRowCount": 11,
+              "eitherScreenRowCount": 11,
+              "source4NativeCount": 11,
+              "bothSameBusBoxesCount": 11,
+              "overrun": 7,
+              "source6Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "source4Status": {
+                "TRACKED": 11,
+                "TIME_BUDGET_EXCEEDED": 1
+              },
+              "minMs": 4.6174,
+              "medianMs": 5.0634,
+              "p90Ms": 5.207,
+              "maxMs": 5.3024
+            }
+          }
+        ],
+        "pairedEqual": 43,
+        "hashes": {
+          "A": "6dcaf7dd131c97be5058728ff7ea01b92cd9152a56640cb8a184adb977a60740",
+          "B": "26bee4a62375068f2b871c506955e6d16e5f3b1cf1a18698fb7d5ff08e248a21",
+          "probe": "222e6e290ffccca1cdcf03649ac4f7f5285aeb511b59e48f158c70965b810507"
+        },
+        "noFieldAudio": true,
+        "noMetricDistance": true,
+        "nextFullDetectionAndRegularTrack": {
+          "f001SameCaptureRawScore": 0.795,
+          "f001OfficialIoU": 0.717,
+          "f002AfterMs": 50.0,
+          "f002BothCorrect": true,
+          "f002IoU": 0.717,
+          "f003AfterMs": 100,
+          "f003BothCorrect": true,
+          "f003IoU": 0.923,
+          "newEdgeVetoOutOfFrameOccurrencesAcrossAll96Runs": 0,
+          "previousIncompleteBatchWithheldAlreadyCompletedFocalTrack": true,
+          "directRealTextViewRunsInThe96": 0,
+          "sourceBoxesIoU": 0.564,
+          "publishedOverlapIoU": 0.557
+        }
+      },
+      "interpretation": "Tracking-returned positions use ground-truth comparisons. MainActivity rows and actually drawn boxes use separate surface captures. The repeated five-millisecond bus test scores ordinary product-selected rows.",
+      "personPointOwnership": {
+        "strictRows": 125,
+        "properOriginalPixelsConfirmed": 112,
+        "neighborOriginalPixels": 1,
+        "peerTrackedBoxCoveredPoint": 0,
+        "correctPixelsLostWithSameImageDetectorGate": 38,
+        "confirmedPavingAfter": 1,
+        "trueNeighborRemoved": 1,
+        "independentClips": [
+          "MOT17-10",
+          "MOT17-13"
+        ],
+        "independentFrames": 120,
+        "independentPersonPoints": 1,
+        "independentPixelOwnersAvailable": false
+      },
+      "nineConsecutiveTruck": {
+        "sourceHashes": {
+          "comparisons/차량_추가독립_프레임.json": "ae9a45ac23cf5e2779930661bf777286afe39532ffd8491ad0fc1749f21b118f",
+          "vehicle-extra/audit-references.json": "13c7e6ecbd42655a5d59132f2c98f7bab3d5a32b5b6ae7be73fe5c892e308e47",
+          "vehicle/av2audit-tracking.json": "7f9990d7dac41c72c6ad252516c2b657f19dd7a9d5d3f8424e33ffc8685611ef",
+          "vehicle/av2audit-primary.json": "73c3c333d22182f390a61e46c86f409c3bed248a2652d8d181e6204d1901649a",
+          "vehicle/av2audit-decisions.json": "bd1ac65b437555fc080fc7b7a080cbf0f9f137d1d8cdeef20db24d86f28c00c3"
+        },
+        "focalVehicles": 6,
+        "focalTrucks": 3,
+        "focalTruckFrames": 123,
+        "rawTruckFrameVerdicts": {
+          "bus": 27,
+          "missing": 14,
+          "truck": 79,
+          "passenger_car": 3
+        },
+        "longest": 41,
+        "runsFromNine": [
+          {
+            "length": 21,
+            "first": "av2-audit-truck-280269f9-rear-left-000",
+            "last": "av2-audit-truck-280269f9-rear-left-020",
+            "track": "track-4",
+            "official": "eaeec320-f231-4277-9621-2ab5d752af7c",
+            "ninthOnward": [
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck"
+            ],
+            "priorPassengerCarFramesSameTruckAndApp": []
+          },
+          {
+            "length": 41,
+            "first": "av2-audit-truck-20d47f81-front-left-000",
+            "last": "av2-audit-truck-20d47f81-front-left-040",
+            "track": "track-1",
+            "official": "443788c0-69dd-4b98-9427-2f35946914f8",
+            "ninthOnward": [
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck",
+              "truck"
+            ],
+            "priorPassengerCarFramesSameTruckAndApp": []
+          }
+        ],
+        "afterNinth": {
+          "truck": 46
+        },
+        "wrongPassengerCar": 0
+      }
+    },
+    "perReferencePersonScreenRange": {
+      "main": {
+        "park/#1": {
+          "referenceObjectFrames": 48,
+          "screenNumeric": 34,
+          "screenWithin5": 34,
+          "screenMaxAbsErrorPercent": 4.089922878829877
+        },
+        "park/#2": {
+          "referenceObjectFrames": 44,
+          "screenNumeric": 31,
+          "screenWithin5": 31,
+          "screenMaxAbsErrorPercent": 1.3207671600808268
+        },
+        "park/#5": {
+          "referenceObjectFrames": 41,
+          "screenNumeric": 37,
+          "screenWithin5": 37,
+          "screenMaxAbsErrorPercent": 2.837021162234621
+        },
+        "park/#6": {
+          "referenceObjectFrames": 37,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "park/#7": {
+          "referenceObjectFrames": 26,
+          "screenNumeric": 21,
+          "screenWithin5": 21,
+          "screenMaxAbsErrorPercent": 1.089520386386611
+        },
+        "park/#8": {
+          "referenceObjectFrames": 1,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "station/#3": {
+          "referenceObjectFrames": 39,
+          "screenNumeric": 5,
+          "screenWithin5": 5,
+          "screenMaxAbsErrorPercent": 2.447380375529984
+        },
+        "station/#4": {
+          "referenceObjectFrames": 19,
+          "screenNumeric": 4,
+          "screenWithin5": 4,
+          "screenMaxAbsErrorPercent": 0.7684796195750021
+        },
+        "station/#5": {
+          "referenceObjectFrames": 8,
+          "screenNumeric": 1,
+          "screenWithin5": 1,
+          "screenMaxAbsErrorPercent": 0.7138901012514132
+        },
+        "station/#6": {
+          "referenceObjectFrames": 40,
+          "screenNumeric": 7,
+          "screenWithin5": 7,
+          "screenMaxAbsErrorPercent": 1.7130769682757507
+        },
+        "station/#7": {
+          "referenceObjectFrames": 36,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "station/#8": {
+          "referenceObjectFrames": 23,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "station/#9": {
+          "referenceObjectFrames": 40,
+          "screenNumeric": 8,
+          "screenWithin5": 8,
+          "screenMaxAbsErrorPercent": 2.1375802576490743
+        },
+        "station/#10": {
+          "referenceObjectFrames": 40,
+          "screenNumeric": 13,
+          "screenWithin5": 13,
+          "screenMaxAbsErrorPercent": 2.0416314458414075
+        },
+        "station/#11": {
+          "referenceObjectFrames": 40,
+          "screenNumeric": 5,
+          "screenWithin5": 5,
+          "screenMaxAbsErrorPercent": 0.9873469917606625
+        },
+        "station/#12": {
+          "referenceObjectFrames": 39,
+          "screenNumeric": 9,
+          "screenWithin5": 7,
+          "screenMaxAbsErrorPercent": 6.699902982062311
+        },
+        "station/#14": {
+          "referenceObjectFrames": 4,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "station/#15": {
+          "referenceObjectFrames": 18,
+          "screenNumeric": 4,
+          "screenWithin5": 4,
+          "screenMaxAbsErrorPercent": 0.8009205334453595
+        },
+        "station/#16": {
+          "referenceObjectFrames": 32,
+          "screenNumeric": 7,
+          "screenWithin5": 7,
+          "screenMaxAbsErrorPercent": 1.7206703910614518
+        },
+        "station/#17": {
+          "referenceObjectFrames": 5,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "station/#18": {
+          "referenceObjectFrames": 35,
+          "screenNumeric": 3,
+          "screenWithin5": 3,
+          "screenMaxAbsErrorPercent": 0.7660554563457156
+        },
+        "station/#19": {
+          "referenceObjectFrames": 13,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "station/#20": {
+          "referenceObjectFrames": 13,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "station/#23": {
+          "referenceObjectFrames": 6,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        }
+      },
+      "independent": {
+        "plaza2/#1": {
+          "referenceObjectFrames": 4,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "plaza2/#2": {
+          "referenceObjectFrames": 15,
+          "screenNumeric": 6,
+          "screenWithin5": 6,
+          "screenMaxAbsErrorPercent": 2.6477410670288304
+        },
+        "plaza2/#3": {
+          "referenceObjectFrames": 23,
+          "screenNumeric": 9,
+          "screenWithin5": 9,
+          "screenMaxAbsErrorPercent": 1.8333333333333424
+        },
+        "plaza2/#6": {
+          "referenceObjectFrames": 4,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#9": {
+          "referenceObjectFrames": 33,
+          "screenNumeric": 24,
+          "screenWithin5": 24,
+          "screenMaxAbsErrorPercent": 1.2335495481984315
+        },
+        "urban2/#14": {
+          "referenceObjectFrames": 1,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#15": {
+          "referenceObjectFrames": 15,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#16": {
+          "referenceObjectFrames": 11,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#18": {
+          "referenceObjectFrames": 16,
+          "screenNumeric": 2,
+          "screenWithin5": 1,
+          "screenMaxAbsErrorPercent": 10.251281044714421
+        },
+        "urban2/#21": {
+          "referenceObjectFrames": 2,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#22": {
+          "referenceObjectFrames": 13,
+          "screenNumeric": 1,
+          "screenWithin5": 1,
+          "screenMaxAbsErrorPercent": 1.3145128651501525
+        },
+        "urban2/#23": {
+          "referenceObjectFrames": 5,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#24": {
+          "referenceObjectFrames": 8,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#25": {
+          "referenceObjectFrames": 10,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#26": {
+          "referenceObjectFrames": 13,
+          "screenNumeric": 2,
+          "screenWithin5": 2,
+          "screenMaxAbsErrorPercent": 1.5537727226566433
+        },
+        "urban2/#27": {
+          "referenceObjectFrames": 2,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#28": {
+          "referenceObjectFrames": 5,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#31": {
+          "referenceObjectFrames": 2,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        },
+        "urban2/#33": {
+          "referenceObjectFrames": 2,
+          "screenNumeric": 0,
+          "screenWithin5": 0,
+          "screenMaxAbsErrorPercent": null
+        }
+      }
+    },
+    "vehicleExposureRanges": {
+      "full": [
+        {
+          "id": "av2-audit-bus-067b1c50-rear-left-000",
+          "track": "ae49fb03-69dd-41d3-884b-0d487cfeb5a5",
+          "reference": "bus",
+          "predicted": "bus",
+          "screen": null,
+          "rgbTimeZp20": 5.358576779512954,
+          "rgbErrorPct": null,
+          "returnTimeZp20": 5.891936432991718,
+          "returnErrorPct": null
+        },
+        {
+          "id": "av2-audit-truck-0749e9e0-rear-right-000",
+          "track": "d1500e30-4a5b-42ac-bf73-67b2ce317603",
+          "reference": "truck",
+          "predicted": "bus",
+          "screen": null,
+          "rgbTimeZp20": 5.206609181959902,
+          "rgbErrorPct": null,
+          "returnTimeZp20": 4.904189009321376,
+          "returnErrorPct": null
+        },
+        {
+          "id": "av2-audit-truck-0749e9e0-rear-right-020",
+          "track": "d1500e30-4a5b-42ac-bf73-67b2ce317603",
+          "reference": "truck",
+          "predicted": "bus",
+          "screen": null,
+          "rgbTimeZp20": 5.762849359222703,
+          "rgbErrorPct": null,
+          "returnTimeZp20": 5.455725647647683,
+          "returnErrorPct": null
+        },
+        {
+          "id": "av2-audit-truck-280269f9-rear-left-000",
+          "track": "eaeec320-f231-4277-9621-2ab5d752af7c",
+          "reference": "truck",
+          "predicted": "truck",
+          "screen": null,
+          "rgbTimeZp20": 6.610042870657181,
+          "rgbErrorPct": null,
+          "returnTimeZp20": 6.149653429287859,
+          "returnErrorPct": null
+        },
+        {
+          "id": "av2-audit-truck-280269f9-rear-left-020",
+          "track": "eaeec320-f231-4277-9621-2ab5d752af7c",
+          "reference": "truck",
+          "predicted": "truck",
+          "screen": null,
+          "rgbTimeZp20": 7.9615340225496265,
+          "rgbErrorPct": null,
+          "returnTimeZp20": 7.491114182257051,
+          "returnErrorPct": null
+        },
+        {
+          "id": "av2-audit-truck-20d47f81-front-left-040",
+          "track": "443788c0-69dd-4b98-9427-2f35946914f8",
+          "reference": "truck",
+          "predicted": "truck",
+          "screen": null,
+          "rgbTimeZp20": 7.07920689498724,
+          "rgbErrorPct": null,
+          "returnTimeZp20": 7.078553216670212,
+          "returnErrorPct": null
+        }
+      ],
+      "raw": [
+        {
+          "id": "av2-audit-bus-067b1c50-rear-left-000",
+          "track": "ae49fb03-69dd-41d3-884b-0d487cfeb5a5",
+          "reference": "bus",
+          "predicted": "bus",
+          "screen": null,
+          "rgbTimeZp20": 5.358576779512954,
+          "rgbErrorPct": null,
+          "returnTimeZp20": 5.891936432991718,
+          "returnErrorPct": null
+        },
+        {
+          "id": "av2-audit-truck-0749e9e0-rear-right-000",
+          "track": "d1500e30-4a5b-42ac-bf73-67b2ce317603",
+          "reference": "truck",
+          "predicted": "bus",
+          "screen": 4.81,
+          "rgbTimeZp20": 5.206609181959902,
+          "rgbErrorPct": 7.617417941298377,
+          "returnTimeZp20": 4.904189009321376,
+          "returnErrorPct": 1.920582774080526
+        },
+        {
+          "id": "av2-audit-truck-0749e9e0-rear-right-020",
+          "track": "d1500e30-4a5b-42ac-bf73-67b2ce317603",
+          "reference": "truck",
+          "predicted": "bus",
+          "screen": 5.22,
+          "rgbTimeZp20": 5.762849359222703,
+          "rgbErrorPct": 9.419808247354977,
+          "returnTimeZp20": 5.455725647647683,
+          "returnErrorPct": 4.320702008711164
+        },
+        {
+          "id": "av2-audit-truck-280269f9-rear-left-000",
+          "track": "eaeec320-f231-4277-9621-2ab5d752af7c",
+          "reference": "truck",
+          "predicted": "truck",
+          "screen": 5.99,
+          "rgbTimeZp20": 6.610042870657181,
+          "rgbErrorPct": 9.380315419883733,
+          "returnTimeZp20": 6.149653429287859,
+          "returnErrorPct": 2.5961370201368794
+        },
+        {
+          "id": "av2-audit-truck-280269f9-rear-left-020",
+          "track": "eaeec320-f231-4277-9621-2ab5d752af7c",
+          "reference": "truck",
+          "predicted": "truck",
+          "screen": 7.29,
+          "rgbTimeZp20": 7.9615340225496265,
+          "rgbErrorPct": 8.434731556099939,
+          "returnTimeZp20": 7.491114182257051,
+          "returnErrorPct": 2.6847032012059846
+        },
+        {
+          "id": "av2-audit-truck-20d47f81-front-left-040",
+          "track": "443788c0-69dd-4b98-9427-2f35946914f8",
+          "reference": "truck",
+          "predicted": "truck",
+          "screen": null,
+          "rgbTimeZp20": 7.07920689498724,
+          "rgbErrorPct": null,
+          "returnTimeZp20": 7.078553216670212,
+          "returnErrorPct": null
+        }
+      ]
+    }
+  },
+  "decisions": {
+    "conditional69": {
+      "improved": 19,
+      "normal": 1,
+      "unresolved": 15,
+      "unverified": 34
+    },
+    "modelAndValidation11": {
+      "improved": 0,
+      "normal": 1,
+      "unresolved": 8,
+      "unverified": 2
+    }
   }
 }
