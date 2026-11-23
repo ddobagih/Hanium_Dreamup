@@ -485,6 +485,7 @@ android {
 
     defaultConfig {
         applicationId = "kr.co.hanium.dreamup.walksafe"
+        manifestPlaceholders["walkmateLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
