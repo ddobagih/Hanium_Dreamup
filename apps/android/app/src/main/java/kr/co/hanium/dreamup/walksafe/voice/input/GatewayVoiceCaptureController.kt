@@ -247,6 +247,7 @@ internal class GatewayVoiceCaptureController(
                     "execution_allowed=${acoustic.executionAllowed} transcript=${JSONObject.quote(speechTranscript.transcript)}",
             )
         }
+        if (BuildConfig.NO_DEVICE_CHECK) presentation.gatewayTranscript(speechTranscript)
         if (!speechTranscript.acoustic.executionAllowed) {
             presentation.voiceStatus("음성 품질이 낮아 명령을 실행하지 않았습니다.")
             finishGatewaySpeechInteraction(active)

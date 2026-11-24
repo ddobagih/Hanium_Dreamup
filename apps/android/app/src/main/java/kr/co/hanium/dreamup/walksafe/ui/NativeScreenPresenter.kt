@@ -164,6 +164,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         show(destination.nativeGuidanceControls, facts.featureVisible && facts.pageName == "GUIDANCE")
         show(destination.nativeVoiceControls, facts.featureVisible && facts.pageName == "VOICE_COMMAND")
         show(destination.gatewayVoiceStatusText, false)
+        if (!facts.featureVisible) destination.renderGatewayTranscript(null)
     }
 
     override fun renderDestinationConfirmationMessage(message: String) =
