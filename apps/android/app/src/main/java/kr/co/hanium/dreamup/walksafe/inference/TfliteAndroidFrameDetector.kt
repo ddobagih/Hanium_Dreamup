@@ -3,6 +3,8 @@ package kr.co.hanium.dreamup.walksafe.inference
 import android.content.Context
 import android.media.Image
 import android.os.SystemClock
+import android.util.Log
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import java.io.Closeable
 import java.nio.ByteBuffer
@@ -335,6 +337,9 @@ class TfliteAndroidFrameDetector private constructor(
     /** Includes later first-inference and native-close events from this load generation. */
     fun lifecycleTiming(): AndroidDetectorLoadTiming = loadRecorder.snapshot()
 
+    /** Most recently opened delegate, including CPU replacement; no liveness or invoke guarantee. */
+    internal fun unifiedRuntimeSelection(): AndroidDetectorRuntime? = unifiedDetector?.runtimeSelection
+
     private fun closeModels() {
         var failure: Throwable? = null
         listOfNotNull(customDetector, cocoDetector, unifiedDetector, personSupplementDetector).forEach { detector ->
@@ -513,7 +518,7 @@ class TfliteAndroidFrameDetector private constructor(
             createRecorded(context, config, runtimeOverride, preprocessingStrategy, DetectorLoadTimingRecorder(),
                 absoluteDeadlineMs = absoluteDeadlineMs)
 
-        /** Explicit local entry for the disposable fixture child; never selected by a parent caller. */
+        /** Explicit local entry for direct no-check use or the disposable fixture child. */
         internal fun createWithStatusLocal(
             context: Context,
             config: TwoModelRuntimeConfig,
@@ -886,6 +891,19 @@ internal class TfliteSingleModelDetector(
     private val interpreterRuntime = DelegateFallbackRuntime(config.runtime) { delegate ->
         factory.open(config, delegate, loadRecorder, modelKey)
     }
+    val runtimeSelection: AndroidDetectorRuntime get() = interpreterRuntime.runtime
+    private var loggedFallback = false
+
+    init {
+        if (BuildConfig.NO_DEVICE_CHECK) logFallback(runtimeSelection)
+    }
+
+    private fun logFallback(runtime: AndroidDetectorRuntime) {
+        val reason = runtime.fallbackReason ?: return
+        if (loggedFallback) return
+        loggedFallback = true
+        Log.w("WalkSafeVisionBackend", "Primary fallback: model=$modelKey delegate=${runtime.activeDelegate} cause=$reason")
+    }
 
     fun detect(input: PreprocessedImage, validImageCrop: YuvCropRect? = null,
         purpose: VisionPurpose? = null, absoluteDeadlineMs: Long = Long.MAX_VALUE): SingleModelDetectionResult {
@@ -895,14 +913,16 @@ internal class TfliteSingleModelDetector(
         val first = !firstInferenceAttempted
         firstInferenceAttempted = true
         val startedNs = System.nanoTime()
-        val observed = interpreterRuntime.run { engine ->
+        val result = interpreterRuntime.run { engine ->
+            val runtime = runtimeSelection
+            if (BuildConfig.NO_DEVICE_CHECK) logFallback(runtime)
             input.inputBuffer.rewind(); output.rewind()
             val invoke = { engine.invoke(input.inputBuffer, output, inputSize, inputSize,
                 purpose ?: if (first) VisionPurpose.WARMUP else VisionPurpose.LIVE, absoluteDeadlineMs) }
-            val result = if (first) loadRecorder.measure(AndroidDetectorLoadPhase.FIRST_INFERENCE, modelKey,
-                interpreterRuntime.runtime.activeDelegate, invoke) else invoke()
-            PrimaryTensorContract.observedRuntime(result.runtime, interpreterRuntime.runtime)
+            if (first) loadRecorder.measure(AndroidDetectorLoadPhase.FIRST_INFERENCE, modelKey,
+                runtime.activeDelegate, invoke) else invoke()
         }
+        val observed = PrimaryTensorContract.observedRuntime(result.runtime, runtimeSelection)
         val inferenceMs = (System.nanoTime() - startedNs) / 1_000_000L
         val parseStartedNs = System.nanoTime()
         outputFloats.rewind()

@@ -1,11 +1,13 @@
 package kr.co.hanium.dreamup.walksafe.inference.unknown;
 
+import kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery;
 import kr.co.hanium.dreamup.walksafe.inference.RgbLetterboxPreprocessor;
 
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.os.Build;
 import android.os.SystemClock;
+import android.util.Log;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -17,6 +19,7 @@ import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import org.tensorflow.lite.DataType;
 import org.tensorflow.lite.Interpreter;
 import org.tensorflow.lite.Tensor;
@@ -29,18 +32,25 @@ final class TfliteFastSamEngine implements FastSamEngine {
     static final class NativeReleaseFailure extends RuntimeException {
         NativeReleaseFailure(Throwable cause){super("FastSAM native release was not confirmed",cause);}
     }
+    static final class FallbackDiscarded extends RuntimeException {}
+
+    private final FastSamRuntimeOptions options;
     private final long owner=Thread.currentThread().getId();
     private final ByteBuffer input=ByteBuffer.allocateDirect(FastSamModelContract.INPUT_FLOATS*4).order(ByteOrder.nativeOrder());
+    private final Object[] inputs={input};
     private final float[] inputScratch=new float[FastSamModelContract.INPUT_FLOATS];
     private final Map<Integer,Object> outputs=new LinkedHashMap<>();
     private ByteBuffer model;
     private Interpreter interpreter;
     private GpuDelegate delegate;
     private FastSamRuntimeInfo info;
+    private IllegalArgumentException pendingGpuInvokeFailure;
+    private FastSamRuntimeOptions.Backend loggedBackend;
     private boolean releaseUnconfirmed;
 
     TfliteFastSamEngine(Context context,FastSamRuntimeOptions options)throws Exception {
         FastSamNativeBridge.requireNativeProcess(context);
+        this.options=options;
         long started=SystemClock.elapsedRealtimeNanos();
         try {
             deadline(options);
@@ -60,16 +70,9 @@ final class TfliteFastSamEngine implements FastSamEngine {
                 public void checkDeadline()throws TimeoutException{deadline(options);}
             });
             deadline(options);
-            if(interpreter.getInputTensorCount()!=1 || interpreter.getOutputTensorCount()!=2)
-                throw new IllegalArgumentException("FastSAM768 tensor count mismatch");
-            Tensor in=interpreter.getInputTensor(0),a=interpreter.getOutputTensor(0),b=interpreter.getOutputTensor(1);
-            FastSamModelContract.validate(FastSamModelContract.SHA256,in.shape(),new int[][]{a.shape(),b.shape()},
-                in.dataType()==DataType.FLOAT32 && a.dataType()==DataType.FLOAT32 && b.dataType()==DataType.FLOAT32);
-            if(in.numBytes()!=FastSamModelContract.INPUT_FLOATS*4 || a.numBytes()!=FastSamModelContract.DETECTION_FLOATS*4
-                    || b.numBytes()!=FastSamModelContract.PROTOTYPE_FLOATS*4)
-                throw new IllegalArgumentException("FastSAM768 tensor byte count mismatch");
-            outputs.put(0,ByteBuffer.allocateDirect(a.numBytes()).order(ByteOrder.nativeOrder()));
-            outputs.put(1,ByteBuffer.allocateDirect(b.numBytes()).order(ByteOrder.nativeOrder()));
+            validateTensors();
+            outputs.put(0,ByteBuffer.allocateDirect(FastSamModelContract.DETECTION_FLOATS*4).order(ByteOrder.nativeOrder()));
+            outputs.put(1,ByteBuffer.allocateDirect(FastSamModelContract.PROTOTYPE_FLOATS*4).order(ByteOrder.nativeOrder()));
             info=new FastSamRuntimeInfo(options,initialized.actual,initialized.fallbackReason,owner,ms(started),
                 cache.status,cache.token,cache.failureReason,initialized.gpuAttempts,android.os.Process.myPid(),null,null);
         } catch(Throwable failure) {
@@ -91,6 +94,17 @@ final class TfliteFastSamEngine implements FastSamEngine {
         interpreter.allocateTensors();
     }
 
+    private void validateTensors() {
+        if(interpreter.getInputTensorCount()!=1 || interpreter.getOutputTensorCount()!=2)
+            throw new IllegalArgumentException("FastSAM768 tensor count mismatch");
+        Tensor in=interpreter.getInputTensor(0),a=interpreter.getOutputTensor(0),b=interpreter.getOutputTensor(1);
+        FastSamModelContract.validate(FastSamModelContract.SHA256,in.shape(),new int[][]{a.shape(),b.shape()},
+            in.dataType()==DataType.FLOAT32 && a.dataType()==DataType.FLOAT32 && b.dataType()==DataType.FLOAT32);
+        if(in.numBytes()!=FastSamModelContract.INPUT_FLOATS*4 || a.numBytes()!=FastSamModelContract.DETECTION_FLOATS*4
+                || b.numBytes()!=FastSamModelContract.PROTOTYPE_FLOATS*4)
+            throw new IllegalArgumentException("FastSAM768 tensor byte count mismatch");
+    }
+
     static GpuDelegateFactory.Options gpuOptions(FastSamRuntimeOptions options,SerializationCache cache) {
         GpuDelegateFactory.Options gpu=new GpuDelegateFactory.Options()
             .setPrecisionLossAllowed(options.gpuPrecisionLossAllowed)
@@ -101,14 +115,48 @@ final class TfliteFastSamEngine implements FastSamEngine {
 
     @Override public FastSamRuntimeInfo runtime(){return info;}
     @Override public Output invoke(int[] argb,int width,int height) {
-        owner();if(interpreter==null)throw new IllegalStateException("FastSAM engine closed");
+        return invoke(argb,width,height,null,null,null);
+    }
+
+    Output invoke(int[] argb,int width,int height,FastSamFrameToken token,FastSamExecutionRequest request,
+            BooleanSupplier fallbackAllowed) {
+        owner();
+        if(model==null)throw new IllegalStateException("FastSAM engine closed");
+        boolean fallbackEnabled=fallbackAllowed!=null && token.source==FastSamFrameToken.Source.LIVE_CAMERA;
         long started=SystemClock.elapsedRealtimeNanos();
         RgbLetterboxPreprocessor.write(argb,width,height,FastSamModelContract.INPUT_SIZE,input,inputScratch);
         double preprocessing=ms(started);
-        for(Object out:outputs.values())((ByteBuffer)out).clear();
         started=SystemClock.elapsedRealtimeNanos();
-        interpreter.runForMultipleInputsOutputs(new Object[]{input},outputs);
-        double inference=ms(started);started=SystemClock.elapsedRealtimeNanos();
+        long nativeStarted=started;
+        if(pendingGpuInvokeFailure!=null) {
+            if(!fallbackEnabled)throw pendingGpuInvokeFailure;
+            activateCpu(token,request,fallbackAllowed);
+            nativeStarted=SystemClock.elapsedRealtimeNanos();
+        }
+        try{runPrepared();}
+        catch(IllegalArgumentException gpuFailure) {
+            if(!fallbackEnabled || info.actualBackend!=FastSamRuntimeOptions.Backend.GPU ||
+                    !isNativeInvokeFailure(gpuFailure))throw gpuFailure;
+            try{releaseNative();}
+            catch(Throwable cleanupFailure) {
+                gpuFailure.addSuppressed(cleanupFailure);
+                LocalNativeRecovery.markRequired("release");
+                throw new NativeReleaseFailure(gpuFailure);
+            }
+            // Ownership has permanently left GPU, even if this frame expires before CPU can run.
+            pendingGpuInvokeFailure=gpuFailure;
+            activateCpu(token,request,fallbackAllowed);
+            nativeStarted=SystemClock.elapsedRealtimeNanos();
+            input.rewind();
+            try{runPrepared();}
+            catch(RuntimeException|Error cpuFailure) {
+                if(cpuFailure!=gpuFailure)cpuFailure.addSuppressed(gpuFailure);
+                throw cpuFailure;
+            }
+        }
+        long returned=SystemClock.elapsedRealtimeNanos();
+        double inference=(returned-started)/1e6;
+        started=returned;
         float[][] values=new float[2][];
         for(Map.Entry<Integer,Object> out:outputs.entrySet()) {
             ByteBuffer bytes=(ByteBuffer)out.getValue();float[] owned=new float[bytes.capacity()/4];
@@ -118,9 +166,57 @@ final class TfliteFastSamEngine implements FastSamEngine {
             values[out.getKey()]=owned;
         }
         // The CPU decoder checks every detection/prototype float before producing any mask.
-        return new Output(values,preprocessing,inference,ms(started));
+        double outputRead=ms(started);
+        FastSamRuntimeOptions.Backend actual=info.actualBackend;
+        if(options.allowGpuInvokeFallback && actual!=loggedBackend) {
+            boolean gpu=actual==FastSamRuntimeOptions.Backend.GPU;
+            Log.i("WalkSafeVisionBackend","model=FastSAM delegate="+(gpu?"gpu":"cpu")+
+                " elapsedMs="+(returned-nativeStarted)/1e6+" gpuCoverage="+(gpu?"may_include_cpu":"not_applicable"));
+            loggedBackend=actual;
+        }
+        return new Output(values,preprocessing,inference,outputRead);
     }
-    @Override public void close(){owner();releaseNative();outputs.clear();model=null;}
+
+    // LiteRT 1.4.0 JNI emits this only for a non-OK Interpreter::Invoke status, not Java
+    // argument/buffer contract checks. Do not catch fatal/linkage errors or retry output faults.
+    static boolean isNativeInvokeFailure(IllegalArgumentException failure) {
+        String message=failure.getMessage();
+        return failure.getClass()==IllegalArgumentException.class && message!=null &&
+            message.startsWith("Internal error: Failed to run on the given Interpreter:");
+    }
+
+    private void runPrepared() {
+        for(Object out:outputs.values())((ByteBuffer)out).clear();
+        interpreter.runForMultipleInputsOutputs(inputs,outputs);
+    }
+
+    private void activateCpu(FastSamFrameToken token,FastSamExecutionRequest request,BooleanSupplier fallbackAllowed) {
+        checkFallbackDispatch(token,request,fallbackAllowed);
+        long started=SystemClock.elapsedRealtimeNanos();
+        IllegalArgumentException gpuFailure=pendingGpuInvokeFailure;
+        try {
+            createNative(options,FastSamRuntimeOptions.Backend.CPU,null);
+            validateTensors();
+        } catch(RuntimeException|Error cpuFailure) {
+            if(cpuFailure!=gpuFailure)cpuFailure.addSuppressed(gpuFailure);
+            throw cpuFailure; // The service's physical-close fence owns partial CPU cleanup.
+        }
+        info=new FastSamRuntimeInfo(options,FastSamRuntimeOptions.Backend.CPU,"gpu_invoke: "+failureSummary(gpuFailure),
+            owner,info.loadMs+ms(started),info.gpuSerializationCacheStatus,info.gpuSerializationCacheToken,
+            info.gpuSerializationCacheFailureReason,info.gpuInitializationAttempts,info.modelOwnerProcessId,null,null);
+        pendingGpuInvokeFailure=null;
+        checkFallbackDispatch(token,request,fallbackAllowed);
+    }
+
+    private void checkFallbackDispatch(FastSamFrameToken token,FastSamExecutionRequest request,BooleanSupplier fallbackAllowed) {
+        LocalNativeRecovery.requireAvailable();
+        if(!fallbackAllowed.getAsBoolean())throw new FallbackDiscarded();
+        long now=SystemClock.elapsedRealtimeNanos();
+        if(now>=request.absoluteDeadlineElapsedNs || !token.isFreshAt(now,options.maximumResultAgeMs))
+            throw new FallbackDiscarded();
+    }
+
+    @Override public void close(){owner();releaseNative();outputs.clear();pendingGpuInvokeFailure=null;model=null;}
     private void releaseNative() {
         Throwable failure=null;
         if(interpreter!=null){Interpreter owned=interpreter;interpreter=null;try{owned.close();}catch(Throwable error){failure=error;}}
@@ -131,6 +227,7 @@ final class TfliteFastSamEngine implements FastSamEngine {
     private static void deadline(FastSamRuntimeOptions options)throws TimeoutException {
         if(SystemClock.elapsedRealtimeNanos()>=options.loadDeadlineElapsedNs)
             throw new TimeoutException("FastSAM load deadline exceeded; incomplete cold load is not unsupported-model evidence");
+        if(options.allowGpuInvokeFallback)LocalNativeRecovery.requireAvailable();
     }
     private static double ms(long started){return (SystemClock.elapsedRealtimeNanos()-started)/1e6;}
     private static String sha256(ByteBuffer model)throws Exception {

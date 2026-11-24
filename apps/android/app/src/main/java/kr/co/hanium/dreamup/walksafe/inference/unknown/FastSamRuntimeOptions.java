@@ -10,7 +10,7 @@ public final class FastSamRuntimeOptions {
     public final boolean allowCpuFallback, captureRawOutputs;
     public final boolean gpuPrecisionLossAllowed, gpuSerializationCacheEnabled;
     public final long loadDeadlineElapsedNs, maximumResultAgeMs, calibrationFixtureDeadlineElapsedNs;
-    final boolean cameraTest;
+    final boolean cameraTest, allowGpuInvokeFallback;
 
     public FastSamRuntimeOptions(Backend requestedBackend,int numThreads,boolean allowCpuFallback,
             long loadDeadlineElapsedNs,long maximumResultAgeMs,boolean captureRawOutputs) {
@@ -34,18 +34,27 @@ public final class FastSamRuntimeOptions {
             boolean gpuPrecisionLossAllowed,boolean gpuSerializationCacheEnabled,
             long calibrationFixtureDeadlineElapsedNs) {
         this(requestedBackend,numThreads,allowCpuFallback,loadDeadlineElapsedNs,maximumResultAgeMs,
-            captureRawOutputs,gpuPrecisionLossAllowed,gpuSerializationCacheEnabled,calibrationFixtureDeadlineElapsedNs,false);
+            captureRawOutputs,gpuPrecisionLossAllowed,gpuSerializationCacheEnabled,calibrationFixtureDeadlineElapsedNs,false,false);
     }
 
     public static FastSamRuntimeOptions forCameraTest(long loadDeadlineElapsedNs,long maximumResultAgeMs) {
-        return new FastSamRuntimeOptions(Backend.CPU,2,false,loadDeadlineElapsedNs,maximumResultAgeMs,
-            false,false,false,0L,true);
+        return noCheckGpu(2,loadDeadlineElapsedNs,maximumResultAgeMs,true);
+    }
+
+    public static FastSamRuntimeOptions forNoCheckLiveGuidance(int numThreads,long loadDeadlineElapsedNs,long maximumResultAgeMs) {
+        return noCheckGpu(numThreads,loadDeadlineElapsedNs,maximumResultAgeMs,false);
+    }
+
+    private static FastSamRuntimeOptions noCheckGpu(int numThreads,long loadDeadlineElapsedNs,
+            long maximumResultAgeMs,boolean cameraTest) {
+        return new FastSamRuntimeOptions(Backend.GPU,numThreads,true,loadDeadlineElapsedNs,maximumResultAgeMs,
+            false,false,false,0L,cameraTest,true);
     }
 
     private FastSamRuntimeOptions(Backend requestedBackend,int numThreads,boolean allowCpuFallback,
             long loadDeadlineElapsedNs,long maximumResultAgeMs,boolean captureRawOutputs,
             boolean gpuPrecisionLossAllowed,boolean gpuSerializationCacheEnabled,
-            long calibrationFixtureDeadlineElapsedNs,boolean cameraTest) {
+            long calibrationFixtureDeadlineElapsedNs,boolean cameraTest,boolean allowGpuInvokeFallback) {
         this.requestedBackend=Objects.requireNonNull(requestedBackend,"backend");
         if(numThreads<1 || numThreads>Math.max(1,Runtime.getRuntime().availableProcessors()))
             throw new IllegalArgumentException("threads must be within 1..availableProcessors");
@@ -59,5 +68,6 @@ public final class FastSamRuntimeOptions {
         this.gpuPrecisionLossAllowed=gpuPrecisionLossAllowed;
         this.gpuSerializationCacheEnabled=gpuSerializationCacheEnabled;
         this.cameraTest=cameraTest;
+        this.allowGpuInvokeFallback=allowGpuInvokeFallback;
     }
 }

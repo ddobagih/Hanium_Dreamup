@@ -10,6 +10,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import kr.co.hanium.dreamup.walksafe.BuildConfig;
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.DecodeResult;
@@ -305,6 +306,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private void modelLoop() {
         FastSamEngine engine=null;
         Throwable releaseFailure=null;
+        BooleanSupplier fallbackAllowed=options.allowGpuInvokeFallback?this::canStartCpuFallback:null;
         try {
             engine=factory.create();
             synchronized(lock) {
@@ -334,7 +336,15 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                         capturedFrameId=input.token.frameId;nativeEntryNs=invokeStarted;
                         nativeDeadlineElapsedNs=invokeStarted+TimeUnit.MILLISECONDS.toNanos(
                         kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.INVOKE_HARD_BUDGET_MS);lock.notifyAll();}
-                    try { output=engine.invoke(input.ownedArgb,input.token.width,input.token.height,input.token,input.request); }
+                    try {
+                        output=fallbackAllowed!=null && engine instanceof TfliteFastSamEngine
+                            ? ((TfliteFastSamEngine)engine).invoke(input.ownedArgb,input.token.width,input.token.height,
+                                input.token,input.request,fallbackAllowed)
+                            : engine.invoke(input.ownedArgb,input.token.width,input.token.height,input.token,input.request);
+                    } catch(TfliteFastSamEngine.FallbackDiscarded discarded) {
+                        synchronized(lock){stale++;}
+                        listener.onDiscard(input.token,"stale_or_retired_before_cpu_fallback");continue;
+                    }
                     catch(FastSamExecutionRequest.Expired expired) {
                         synchronized(lock){stale++;}
                         listener.onDiscard(input.token,"execution_deadline_before_dispatch");continue;
@@ -344,6 +354,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                         if(cpuPostTerminated)throw new IllegalStateException("FastSAM CPU post worker terminated");
                         if(pendingPost!=null)throw new IllegalStateException("FastSAM post queue overflow");
                         FastSamRuntimeInfo runtime=engine.runtime();
+                        observedRuntime=runtime;
                         long returned=clock.getAsLong();
                         nativeReturns=increment(nativeReturns);nativeReturnNs=returned;returnedFrameId=input.token.frameId;
                         pendingPost=new PostJob<>(input,output,runtime,invokeStarted,returned);
@@ -379,6 +390,12 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                 else transferred.completeExceptionally(terminal!=null?terminal:new IllegalStateException("FastSAM transfer did not drain"));
             }
             if(interrupted)Thread.currentThread().interrupt();
+        }
+    }
+
+    private boolean canStartCpuFallback() {
+        synchronized(lock) {
+            return !stopping && clock.getAsLong()<nativeDeadlineElapsedNs && factory.canAdmit();
         }
     }
 
@@ -520,8 +537,8 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     /** An idle boundary for already-admitted copy/invoke/decode/listener work. This does not close
      * admission, release a native model, prove successful inference, or acknowledge cohort death. */
     public CompletableFuture<Void> consumerIdleFuture(){synchronized(lock){return consumerIdle;}}
-    /** Reads actual prepared metadata only; never calls start, OPEN or native inference. */
-    public FastSamRuntimeInfo runtimeIfReady(){synchronized(lock){return isReady()?ready.getNow(null):null;}}
+    /** Latest observed runtime for this ready owner; never calls start, OPEN or native inference. */
+    public FastSamRuntimeInfo runtimeIfReady(){synchronized(lock){return isReady()?observedRuntime:null;}}
     public long getSessionEpoch(){return sessionEpoch;}
     /** Keep the warmed model. Inflight results retain their old token/attachment; the consumer's
      * walk/AR/geometry fence must reject them after pause or session replacement. */

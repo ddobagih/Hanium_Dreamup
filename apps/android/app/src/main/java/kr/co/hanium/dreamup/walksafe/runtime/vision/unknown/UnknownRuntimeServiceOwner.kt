@@ -610,17 +610,16 @@ internal class UnknownRuntimeServiceOwner(
             val physicalNoCheck = BuildConfig.NO_DEVICE_CHECK &&
                 Build.SUPPORTED_ABIS?.firstOrNull() == "arm64-v8a" &&
                 Build.HARDWARE != "ranchu" && Build.HARDWARE != "goldfish"
-            // Do not cold-compile the auxiliary GPU delegate alongside live ARCore without
-            // a selected profile. A slow delegate open can take the only native process down.
-            val backend = selected?.backend?.let { FastSamRuntimeOptions.Backend.valueOf(it.name) }
-                ?: if (BuildConfig.NO_DEVICE_CHECK) FastSamRuntimeOptions.Backend.CPU else FastSamRuntimeOptions.Backend.GPU
             val availableThreads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
             val threads = selected?.numThreads ?: if (physicalNoCheck) 4 else candidate.numThreads
-            val options = FastSamRuntimeOptions(
-                backend,
+            val loadDeadlineNs = clock.elapsedRealtimeNanos() + 60_000_000_000L
+            val options = if (BuildConfig.NO_DEVICE_CHECK && selected == null && joint == null) {
+                FastSamRuntimeOptions.forNoCheckLiveGuidance(threads.coerceIn(1, availableThreads), loadDeadlineNs, liveSourceMaxAgeMs)
+            } else FastSamRuntimeOptions(
+                selected?.backend?.let { FastSamRuntimeOptions.Backend.valueOf(it.name) } ?: FastSamRuntimeOptions.Backend.GPU,
                 joint?.candidate?.auxiliary?.numThreads ?: threads.coerceIn(1, availableThreads),
-                joint == null && (!BuildConfig.NO_DEVICE_CHECK || selected == null),
-                clock.elapsedRealtimeNanos() + 60_000_000_000L, liveSourceMaxAgeMs, false, false, true)
+                joint == null && !BuildConfig.NO_DEVICE_CHECK,
+                loadDeadlineNs, liveSourceMaxAgeMs, false, false, true)
             val serviceListener = listener(epoch, errorsOnMain = true)
             decision(request, UnknownWalkingDecision.FACTORY_ENTER)
             val service = try { factory.createWalkingService(epoch, options, serviceListener) { event, detail -> decision(request, event, detail) }

@@ -29,6 +29,33 @@ public final class FastSamGpuOptionsTest {
         public void release(){events.add("release");if(releaseFails)throw new IllegalStateException("native close failed");}
         public void checkDeadline()throws TimeoutException{deadlineCalls++;if(expireAt==deadlineCalls)throw new TimeoutException("expired");}
     }
+    @Test public void noCheckCameraAndGuidanceUseGpuWithoutRelaxingPrecision() {
+        long deadline=10_000_000_000L;
+        FastSamRuntimeOptions camera=FastSamRuntimeOptions.forCameraTest(deadline,2000);
+        FastSamRuntimeOptions guidance=FastSamRuntimeOptions.forNoCheckLiveGuidance(1,deadline,800);
+        for(FastSamRuntimeOptions selected:Arrays.asList(camera,guidance)) {
+            assertEquals(FastSamRuntimeOptions.Backend.GPU,selected.requestedBackend);
+            assertTrue(selected.allowCpuFallback);
+            assertTrue(selected.allowGpuInvokeFallback);
+            assertFalse(selected.gpuPrecisionLossAllowed);
+            assertFalse(selected.gpuSerializationCacheEnabled);
+            assertEquals(deadline,selected.loadDeadlineElapsedNs);
+        }
+        assertTrue(camera.cameraTest);
+        assertFalse(guidance.cameraTest);
+        assertEquals(2000,camera.maximumResultAgeMs);
+        assertEquals(800,guidance.maximumResultAgeMs);
+        assertFalse(options(true,false,false).allowGpuInvokeFallback);
+    }
+
+    @Test public void onlyLiteRtNativeInvokeStatusCanTriggerAnInvokeFallback() {
+        String nativeStatus="Internal error: Failed to run on the given Interpreter: GPU delegate failed";
+        assertTrue(TfliteFastSamEngine.isNativeInvokeFailure(new IllegalArgumentException(nativeStatus)));
+        assertFalse(TfliteFastSamEngine.isNativeInvokeFailure(new IllegalArgumentException("Tensor shape mismatch")));
+        assertFalse(TfliteFastSamEngine.isNativeInvokeFailure(new FastSamModelContract.NativeOutputException(
+            FastSamModelContract.NativeOutputFailureReason.INVALID_NATIVE_OUTPUT,nativeStatus)));
+    }
+
     @Test public void legacyConstructorRemainsStrictAndCacheOff() {
         FastSamRuntimeOptions o=new FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.GPU,1,false,1000,800,false);
         assertFalse(o.gpuPrecisionLossAllowed);assertFalse(o.gpuSerializationCacheEnabled);

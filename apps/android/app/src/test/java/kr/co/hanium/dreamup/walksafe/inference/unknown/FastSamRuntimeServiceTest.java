@@ -367,6 +367,52 @@ public final class FastSamRuntimeServiceTest {
         failed(dirty.start(),uncertain);failed(dirty.releasedFuture(),uncertain);failed(dirty.closeAsync(),uncertain);assertFalse(dirty.stats().nativeReleaseConfirmed);
     }
 
+    @Test public void consumersObserveNewBackendWithoutReplacingReadyOwner()throws Exception {
+        FastSamRuntimeOptions selected=FastSamRuntimeOptions.forNoCheckLiveGuidance(1,
+            System.nanoTime()+TimeUnit.SECONDS.toNanos(10),5000);
+        BlockingQueue<FastSamResult<Void>> results=new LinkedBlockingQueue<>();
+        FastSamRuntimeService<Void> service=new FastSamRuntimeService<>(12,selected,results::add,()->new Engine(selected) {
+            final FastSamRuntimeInfo gpu=new FastSamRuntimeInfo(selected,FastSamRuntimeOptions.Backend.GPU,null,owner,1);
+            final FastSamRuntimeInfo cpu=new FastSamRuntimeInfo(selected,FastSamRuntimeOptions.Backend.CPU,"gpu_invoke",owner,2);
+            @Override public FastSamRuntimeInfo runtime(){return calls.get()==0?gpu:cpu;}
+        },System::nanoTime);
+        try {
+            FastSamRuntimeInfo prepared=service.start().get(3,TimeUnit.SECONDS);
+            assertEquals(FastSamRuntimeOptions.Backend.GPU,prepared.actualBackend);
+            assertSame(prepared,service.runtimeIfReady());
+            for(long frameId=1;frameId<=2;frameId++) {
+                assertEquals(FastSamRuntimeService.Admission.ACCEPTED,service.submitArgb(2,1,new int[2],
+                    token(frameId,FastSamFrameToken.Source.LIVE_CAMERA),null));
+                FastSamResult<Void> result=results.poll(3,TimeUnit.SECONDS);
+                assertNotNull(result);
+                assertEquals(frameId,result.token.frameId);
+                assertSame(result.runtime,service.runtimeIfReady());
+                assertEquals(prepared.modelOwnerThreadId,result.runtime.modelOwnerThreadId);
+                assertEquals(FastSamRuntimeOptions.Backend.GPU,result.runtime.requestedBackend);
+                assertEquals(FastSamRuntimeOptions.Backend.CPU,result.runtime.actualBackend);
+                assertTrue(result.runtime.fallbackUsed);
+                assertFalse(result.runtime.gpuDelegateAttached);
+                assertEquals(FastSamRuntimeOptions.Backend.CPU,service.runtimeScalars().actualBackend);
+                assertTrue(service.runtimeScalars().observedFallback);
+            }
+            assertSame(prepared,service.start().getNow(null)); // The original cold-load receipt is immutable.
+        } finally{service.closeAsync().get(3,TimeUnit.SECONDS);}
+    }
+
+    @Test public void invokeCleanupFailureNeverConfirmsPhysicalRelease()throws Exception {
+        FastSamRuntimeOptions selected=options(false);
+        TfliteFastSamEngine.NativeReleaseFailure uncertain=new TfliteFastSamEngine.NativeReleaseFailure(
+            new IllegalStateException("GPU release unconfirmed"));
+        FastSamRuntimeService<Void> service=new FastSamRuntimeService<>(12,selected,r->fail(),()->new Engine(selected) {
+            @Override public Output invoke(int[] pixels,int w,int h){throw uncertain;}
+        },System::nanoTime);
+        service.start().get(3,TimeUnit.SECONDS);
+        assertEquals(FastSamRuntimeService.Admission.ACCEPTED,service.submitArgb(2,1,new int[2],token(1),null));
+        failed(service.releasedFuture(),uncertain);
+        failed(service.closeAsync(),uncertain);
+        assertFalse(service.stats().nativeReleaseConfirmed);
+    }
+
     private static FastSamFrameToken timedToken(long id,FastSamFrameToken.Source source,long captured) {
         return new FastSamFrameToken(source,12,id,source==FastSamFrameToken.Source.LIVE_CAMERA?id*100:0,
             source==FastSamFrameToken.Source.LIVE_CAMERA?id*100:0,captured,"geometry",2,1);

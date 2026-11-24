@@ -15,8 +15,14 @@ internal class DelegateFallbackRuntime<T : Closeable>(
     private val options: ModelRuntimeOptions,
     private val create: (delegate: String) -> T,
 ) : Closeable {
-    private var activeDelegate = options.delegate
-    private var fallbackReason: String? = null
+    /** Metadata only; one snapshot is safe to read without entering the native owner. */
+    @Volatile var runtime = AndroidDetectorRuntime(
+        requestedDelegate = options.delegate,
+        activeDelegate = options.delegate,
+        numThreads = options.numThreads,
+        gpuPrecisionLossAllowed = options.gpuPrecisionLossAllowed.takeIf { options.delegate == "gpu" },
+    )
+        private set
     private var closed = false
     private var resource: T = try {
         create(options.delegate)
@@ -24,16 +30,6 @@ internal class DelegateFallbackRuntime<T : Closeable>(
         if (!canFallback(error)) throw error
         activateCpu("initialization", error)
     }
-
-    val runtime: AndroidDetectorRuntime
-        get() = AndroidDetectorRuntime(
-            requestedDelegate = options.delegate,
-            activeDelegate = activeDelegate,
-            numThreads = options.numThreads,
-            fallbackUsed = fallbackReason != null,
-            fallbackReason = fallbackReason,
-            gpuPrecisionLossAllowed = options.gpuPrecisionLossAllowed.takeIf { activeDelegate == "gpu" },
-        )
 
     fun <R> run(block: (T) -> R): R {
         check(!closed) { "detector runtime is closed" }
@@ -63,13 +59,14 @@ internal class DelegateFallbackRuntime<T : Closeable>(
     }
 
     // Delegate/native failures stay broad (TFLite reports delegate application as runtime errors),
-    // but a model/input tensor contract violation is identical on CPU and is never retried.
+    // but changing delegates cannot repair an asset or tensor contract failure.
     private fun canFallback(error: Throwable): Boolean =
-        activeDelegate != "cpu" && options.fallbackToCpu &&
+        runtime.activeDelegate != "cpu" && options.fallbackToCpu &&
             error !is DetectorNativeCleanupFailure &&
             error !is DetectorCohortRetired &&
             error !is DetectorAttachmentInactive &&
             VisionRuntimeFailures.busy(error) == null &&
+            error !is DetectorAssetIntegrityFailure &&
             error !is DetectorTensorContractViolation &&
             (error is RuntimeException || error is LinkageError)
 
@@ -80,8 +77,12 @@ internal class DelegateFallbackRuntime<T : Closeable>(
             cpuError.addSuppressed(cause)
             throw cpuError
         }
-        activeDelegate = "cpu"
-        fallbackReason = "${options.delegate}_${phase}_${cause.javaClass.simpleName}"
+        runtime = runtime.copy(
+            activeDelegate = "cpu",
+            fallbackUsed = true,
+            fallbackReason = "${options.delegate}_${phase}_${cause.javaClass.simpleName}",
+            gpuPrecisionLossAllowed = null,
+        )
         return cpu
     }
 }

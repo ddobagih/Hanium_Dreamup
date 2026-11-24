@@ -80,6 +80,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.lang.ref.WeakReference
 import java.util.UUID
+import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.AndroidPrimaryLifecyclePlatform
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.RemoteVisionClient
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionCohortLease
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionOwnerRetirement
@@ -637,27 +638,31 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         if (!pairPreparationPending.compareAndSet(false, true)) return
         val epoch = generation
         val request = primaryRuntimeAuthority.beginPreparation()
+        val options = AndroidPrimaryLifecyclePlatform.noCheckGpuOptions(numThreads = 2)
         worker.execute {
             val loaded = runCatching {
                 val config = TwoModelRuntimeConfig.load(applicationContext)
                 TfliteAndroidFrameDetector.createWithStatusLocal(applicationContext,
                     config.copy(fallbackModelKey = null, customTactile = null, cocoGeneral = null),
-                    kr.co.hanium.dreamup.walksafe.inference.ModelRuntimeOptions(delegate = "cpu", numThreads = 2,
-                        fallbackToCpu = false, gpuPrecisionLossAllowed = false, gpuSerializationCacheEnabled = false),
+                    options,
                     kr.co.hanium.dreamup.walksafe.inference.YuvPreprocessingStrategy.FUSED_YUV_TO_TENSOR)
             }
             runOnUiThread {
                 pairPreparationPending.set(false)
                 val model = loaded.getOrNull()?.detector
-                val accepted = model != null && loaded.getOrNull()?.detectorAvailable == true &&
+                val initialized = model?.unifiedRuntimeSelection()
+                val accepted = model != null && initialized != null && loaded.getOrNull()?.detectorAvailable == true &&
                     model.isRuntimeAdmissionCurrent() && primaryRuntimeAuthority.publish(request,
                         { foreground && !isDestroyed && !isFinishing && generation == epoch && directCameraSessionCurrent() }) {
                         detector = model
                         preparedCameraGeneration = epoch
-                        primaryCandidate = RuntimeCandidate(kr.co.hanium.dreamup.walksafe.inference.RuntimeBackend.CPU, 2)
-                        auxiliaryCandidate = primaryCandidate
-                        primarySetting = "직접 초기화 CPU · 성능 측정 아님"
-                        auxiliarySetting = "직접 초기화 CPU · 성능 측정 아님"
+                        val gpu = kr.co.hanium.dreamup.walksafe.inference.RuntimeBackend.GPU
+                        val cpu = kr.co.hanium.dreamup.walksafe.inference.RuntimeBackend.CPU
+                        primaryCandidate = RuntimeCandidate(if (initialized.activeDelegate == "gpu") gpu else cpu,
+                            initialized.numThreads)
+                        auxiliaryCandidate = RuntimeCandidate(gpu, options.numThreads)
+                        primarySetting = "GPU 우선 · 실패 시 CPU"
+                        auxiliarySetting = primarySetting
                     }
                 if (accepted) {
                     status.text = "실제 인식 모델 초기화 완료 · 기기 점검 없음"
@@ -671,13 +676,14 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun unknownListener(epoch: Long, choice: ValidatedJointRuntimeChoice?): FastSamRuntimeService.Listener<UnknownCapture> {
-        val selected = choice?.candidate?.auxiliary ?: RuntimeCandidate(kr.co.hanium.dreamup.walksafe.inference.RuntimeBackend.CPU, 2)
+        val selected = choice?.candidate?.auxiliary
         return object : FastSamRuntimeService.Listener<UnknownCapture> {
                 override fun onResult(result: FastSamResult<UnknownCapture>) {
                     if (BuildConfig.NO_DEVICE_CHECK && !unknownRuntime.accepts(epoch)) return
                     if (jointChoice !== choice) return
-                    if (result.runtime.fallbackUsed || result.runtime.actualBackend.name != selected.backend.name ||
-                        result.runtime.numThreads != selected.numThreads) {
+                    if (!BuildConfig.NO_DEVICE_CHECK && (selected == null || result.runtime.fallbackUsed ||
+                        result.runtime.actualBackend.name != selected.backend.name ||
+                        result.runtime.numThreads != selected.numThreads)) {
                         invalidateJointRuntime(choice, "auxiliary_runtime_mismatch")
                         return
                     }
@@ -1465,9 +1471,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         inferenceDurationMs = result.timing.modelInferenceMs
                         if (jointChoice !== choice || detector !== model) return@execute
                         val runtime = result.timing.modelRuntime
-                        if (runtime == null || runtime.fallbackUsed ||
-                            runtime.activeDelegate != (choice?.candidate?.primary?.backend?.delegate ?: "cpu") ||
-                            runtime.numThreads != (choice?.candidate?.primary?.numThreads ?: 2)) {
+                        val measured = choice?.candidate?.primary
+                        if (runtime == null || (!BuildConfig.NO_DEVICE_CHECK &&
+                            (measured == null || runtime.fallbackUsed || runtime.activeDelegate != measured.backend.delegate ||
+                                runtime.numThreads != measured.numThreads))) {
                             invalidateJointRuntime(choice, "primary_runtime_mismatch")
                             return@execute
                         }
@@ -1569,7 +1576,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 !snapshot.hasMetricRawDepth && !snapshot.hasFullDepth -> "거리 미확인"
                                 else -> "Depth 수신"
                             }
-                            "YOLO ${mapped.size}개 · ${result.timing.modelInferenceMs}ms\n" +
+                            "YOLO ${runtime.activeDelegate.uppercase(Locale.ROOT)} · ${mapped.size}개 · ${result.timing.modelInferenceMs}ms\n" +
                                 if (meanLuma < 25) "영상이 어두움 · $depth" else depth
                         } else "테스트 카메라 · ARCore $tracking\n" +
                             "$primarySetting · 실행 ${result.timing.modelRuntime?.activeDelegate}\n" +

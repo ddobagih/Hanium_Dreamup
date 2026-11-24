@@ -51,13 +51,26 @@ class DelegateFallbackRuntimeTest {
             if (it == "gpu") throw UnsatisfiedLinkError("missing native library")
             FakeRuntime(it)
         }
-        assertEquals("cpu", session.run { it.delegate })
         assertEquals("gpu", session.runtime.requestedDelegate)
         assertEquals("cpu", session.runtime.activeDelegate)
         assertTrue(session.runtime.fallbackUsed)
         assertEquals("gpu_initialization_UnsatisfiedLinkError", session.runtime.fallbackReason)
         assertNull(session.runtime.gpuPrecisionLossAllowed)
+        assertEquals("cpu", session.run { it.delegate })
         session.close()
+    }
+
+    @Test
+    fun assetVerificationFailureIsNotRetriedOnCpu() {
+        val created = mutableListOf<String>()
+        val failure = DetectorAssetIntegrityFailure(DetectorLoadFailureCode.HASH_MISMATCH, "asset hash differs")
+        assertSame(failure, assertThrows(DetectorAssetIntegrityFailure::class.java) {
+            DelegateFallbackRuntime<Closeable>(ModelRuntimeOptions("gpu")) {
+                created += it
+                throw failure
+            }
+        })
+        assertEquals(listOf("gpu"), created)
     }
 
     @Test
@@ -67,6 +80,8 @@ class DelegateFallbackRuntimeTest {
             events += "create:$it"
             FakeRuntime(it) { events += "close:$it" }
         }
+        assertEquals("gpu", session.runtime.activeDelegate)
+        assertFalse(session.runtime.fallbackUsed)
         val result = session.run {
             events += "run:${it.delegate}"
             if (it.delegate == "gpu") throw IllegalStateException("invoke failed")
@@ -74,6 +89,10 @@ class DelegateFallbackRuntimeTest {
         }
         assertEquals(7, result)
         assertEquals(listOf("create:gpu", "run:gpu", "close:gpu", "create:cpu", "run:cpu"), events)
+        assertEquals("gpu", session.runtime.requestedDelegate)
+        assertEquals("cpu", session.runtime.activeDelegate)
+        assertTrue(session.runtime.fallbackUsed)
+        assertNull(session.runtime.gpuPrecisionLossAllowed)
         assertEquals("gpu_invoke_IllegalStateException", session.runtime.fallbackReason)
         assertEquals("cpu", session.run { it.delegate })
         session.close()

@@ -1,8 +1,11 @@
 package kr.co.hanium.dreamup.walksafe.inference
 
+import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.os.Process
+import android.util.Log
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.MappedByteBuffer
@@ -11,7 +14,6 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionInvokeResult
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionModelSpec
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionNativeEngine
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeCodec
-import org.json.JSONObject
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.TensorFlowLite
@@ -19,7 +21,7 @@ import org.tensorflow.lite.gpu.CompatibilityList
 import org.tensorflow.lite.gpu.GpuDelegate
 import org.tensorflow.lite.gpu.GpuDelegateFactory
 
-/** Constructed only through the child factory, on the child's dedicated primary native owner. */
+/** Created only on the primary model's dedicated native owner. */
 internal class LocalPrimaryTensorEngine(context: Context, private val spec: VisionModelSpec) : VisionNativeEngine {
     init { PrimaryTensorEngines.requireLocalAuthority(context) }
     private val ownerThread = Thread.currentThread()
@@ -27,6 +29,7 @@ internal class LocalPrimaryTensorEngine(context: Context, private val spec: Visi
     private val nativeRuntimeVersion = requireNotNull(TensorFlowLite.runtimeVersion()).also { require(it.isNotBlank()) }
     private val recorder = DetectorLoadTimingRecorder()
     private val options = VisionRuntimeCodec.decodeOptions(spec.runtimeJson)
+    private val directNoCheck = BuildConfig.NO_DEVICE_CHECK && Application.getProcessName() == context.packageName
     private val inputSize = spec.inputShape[1]
     private val outputShape = spec.outputShapes.single()
     private val model = recorder.measure(AndroidDetectorLoadPhase.ASSET_INTEGRITY, spec.modelKey) {
@@ -45,15 +48,19 @@ internal class LocalPrimaryTensorEngine(context: Context, private val spec: Visi
         }
     } else null
     private val handle: PrimaryInterpreterHandle = if (options.delegate == "gpu" && cache != null) {
-        recorder.measure(AndroidDetectorLoadPhase.GPU_COMPATIBILITY, spec.modelKey, options.delegate) {
-            CompatibilityList().use {
-                check(it.isDelegateSupportedOnThisDevice) { "GPU delegate unsupported on this device" }
+        // For direct use, applying the delegate to the pinned model is the actual compatibility test.
+        if (!directNoCheck) {
+            recorder.measure(AndroidDetectorLoadPhase.GPU_COMPATIBILITY, spec.modelKey, options.delegate) {
+                CompatibilityList().use {
+                    check(it.isDelegateSupportedOnThisDevice) { "GPU delegate unsupported on this device" }
+                }
             }
         }
         cache.create(::createInterpreter)
     } else createInterpreter(null)
     private val loadMs = (System.nanoTime() - startedNs) / 1_000_000.0
     private var closed = false
+    private var loggedFirstSuccessfulInvoke = false
 
     override val runtimeJson: String
         get() = PrimaryTensorRuntime.encodeObserved(AndroidDetectorRuntime(options.delegate, options.delegate,
@@ -71,7 +78,14 @@ internal class LocalPrimaryTensorEngine(context: Context, private val spec: Visi
         PrimaryTensorContract.requireBuffers(input, outputs[0], inputSize, outputShape, width, height)
         val started = System.nanoTime()
         handle.interpreter.run(input, outputs[0])
-        return VisionInvokeResult(runtimeJson, 0.0, (System.nanoTime() - started) / 1_000_000.0, 0.0)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000.0
+        if (directNoCheck && !loggedFirstSuccessfulInvoke) {
+            loggedFirstSuccessfulInvoke = true
+            val coverage = if (handle.gpuDelegateAttached) "may_include_cpu" else "not_applicable"
+            Log.i("WalkSafeVisionBackend",
+                "Primary invoke succeeded: model=${spec.modelKey} delegate=${options.delegate} elapsedMs=$elapsedMs gpuCoverage=$coverage")
+        }
+        return VisionInvokeResult(runtimeJson, 0.0, elapsedMs, 0.0)
     }
 
     override fun close() {

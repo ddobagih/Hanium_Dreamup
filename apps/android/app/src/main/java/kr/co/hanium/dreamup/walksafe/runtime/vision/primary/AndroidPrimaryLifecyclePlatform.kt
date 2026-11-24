@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.primary
 
 import android.content.Context
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.inference.*
 import kr.co.hanium.dreamup.walksafe.inference.composite.AndroidJointRuntimeLoader
 import kr.co.hanium.dreamup.walksafe.inference.composite.JointRuntimeReleaseFence
@@ -11,7 +12,7 @@ import java.util.WeakHashMap
 internal class AndroidPrimaryLifecyclePlatform(
     private val context: () -> Context,
     private val restoreJoint: (TwoModelRuntimeConfig, () -> Boolean) -> AndroidJointRuntimeLoader.Prepared?,
-    private val createCpu: (TwoModelRuntimeConfig?, ModelRuntimeOptions) -> AndroidDetectorLoadResult,
+    private val createInitial: (TwoModelRuntimeConfig?, ModelRuntimeOptions) -> AndroidDetectorLoadResult,
     private val processorCount: () -> Int,
     private val releaseFence: JointRuntimeReleaseFence = AndroidJointRuntimeLoader.releaseFence,
     private val prepareJoint: (TwoModelRuntimeConfig, ValidatedJointRuntimeChoice, () -> Boolean) -> AndroidJointRuntimeLoader.Prepared =
@@ -20,7 +21,7 @@ internal class AndroidPrimaryLifecyclePlatform(
     constructor(context: () -> Context) : this(context,
         { config, current -> AndroidJointRuntimeLoader.restore(context(), config, current) },
         { config, options ->
-            if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) TfliteAndroidFrameDetector.createWithStatusLocal(context(),
+            if (BuildConfig.NO_DEVICE_CHECK) TfliteAndroidFrameDetector.createWithStatusLocal(context(),
                 requireNotNull(config) { "Direct runtime requires its validated model configuration" }
                     .copy(fallbackModelKey = null, customTactile = null, cocoGeneral = null), options,
                 YuvPreprocessingStrategy.FUSED_YUV_TO_TENSOR)
@@ -32,13 +33,18 @@ internal class AndroidPrimaryLifecyclePlatform(
         }, { Runtime.getRuntime().availableProcessors() })
     private data class PreparedSetting(val candidate: RuntimeCandidate, val intervalMs: Long?)
     private val prepared = WeakHashMap<TfliteAndroidFrameDetector, PreparedSetting>()
-    override fun loadDefault() = prepareInitialCpu(null)
+    override fun loadDefault() = prepareInitial(null, direct = false)
     override fun select(config: TwoModelRuntimeConfig, allowComparison: Boolean, current: () -> Boolean,
         progress: (String) -> Unit): AndroidDetectorLoadResult {
         releaseFence.ensureConfirmed()
+        if (BuildConfig.NO_DEVICE_CHECK) {
+            if (!current()) throw java.util.concurrent.CancellationException("Direct runtime preparation retired")
+            progress("객체 모델 초기 준비 중")
+            return prepareInitial(config, direct = true)
+        }
         // Explicit rechecks must reach the isolated checker without retrying a previous GPU load
         // in the parent process. Ordinary/final application still restores the measured choice.
-        val joint = if (allowComparison || kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK) null else restoreJoint(config, current)
+        val joint = if (allowComparison) null else restoreJoint(config, current)
         if (joint != null) {
             joint.load.detector?.let { synchronized(prepared) {
                 prepared[it] = PreparedSetting(joint.choice.candidate.primary, joint.choice.candidate.primaryIntervalMs)
@@ -49,21 +55,30 @@ internal class AndroidPrimaryLifecyclePlatform(
         // Cold GPU trials belong exclusively to the isolated two-model fixture worker, even when
         // an older caller requests comparison. A legacy single-model GPU cache is not that result.
         progress("객체 모델 초기 준비 중 · 샘플 이미지 성능 점검 전")
-        return prepareInitialCpu(config)
+        return prepareInitial(config, direct = false)
     }
 
-    private fun prepareInitialCpu(config: TwoModelRuntimeConfig?): AndroidDetectorLoadResult {
+    private fun prepareInitial(config: TwoModelRuntimeConfig?, direct: Boolean): AndroidDetectorLoadResult {
         releaseFence.ensureConfirmed()
         val candidate = RuntimeSelectionPolicy.initialCpuCandidate(processorCount(), defaultThreads = 2)
-        val options = ModelRuntimeOptions(delegate = "cpu", numThreads = candidate.numThreads,
+        val options = if (direct) noCheckGpuOptions(candidate.numThreads)
+        else ModelRuntimeOptions(delegate = "cpu", numThreads = candidate.numThreads,
             fallbackToCpu = false, gpuPrecisionLossAllowed = false, gpuSerializationCacheEnabled = false)
-        val load = try { createCpu(config, options) }
+        val load = try { createInitial(config, options) }
         catch (error: DetectorNativeCleanupFailure) { releaseFence.retain(error); throw error }
         releaseFence.requireCleanResult(load)
+        if (direct) {
+            if (!load.detectorAvailable || !load.configLoaded || load.fallbackUsed) return load
+            val reason = when (load.detector?.unifiedRuntimeSelection()?.activeDelegate) {
+                "gpu" -> "DirectRuntimeGpuInitialized"
+                "cpu" -> "DirectRuntimeCpuFallbackInitialized"
+                else -> return load
+            }
+            return load.copy(reason = reason)
+        }
         load.detector?.let { synchronized(prepared) { prepared[it] = PreparedSetting(candidate, null) } }
         return if (load.detectorAvailable && load.configLoaded && !load.fallbackUsed)
-            load.copy(reason = if (kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
-                "DirectRuntimeCpuInitialized" else SAFE_CPU_PREPARATION_REASON) else load
+            load.copy(reason = SAFE_CPU_PREPARATION_REASON) else load
     }
 
     override fun prepareMeasuredChoice(config: TwoModelRuntimeConfig, choice: ValidatedJointRuntimeChoice,
@@ -87,6 +102,12 @@ internal class AndroidPrimaryLifecyclePlatform(
     }
     override fun observedCandidate(detector: TfliteAndroidFrameDetector) =
         synchronized(prepared) { prepared[detector]?.candidate }
+            ?: if (BuildConfig.NO_DEVICE_CHECK) {
+                detector.unifiedRuntimeSelection()?.let { runtime ->
+                    RuntimeBackend.entries.firstOrNull { it.delegate == runtime.activeDelegate }
+                        ?.let { RuntimeCandidate(it, runtime.numThreads) }
+                }
+            } else null
     override fun measuredPrimaryIntervalMs(detector: TfliteAndroidFrameDetector) =
         synchronized(prepared) { prepared[detector]?.intervalMs }
     override fun firstSuccessfulDelegate(detector: TfliteAndroidFrameDetector) = detector.lifecycleTiming().phases.lastOrNull {
@@ -105,7 +126,14 @@ internal class AndroidPrimaryLifecyclePlatform(
         }
     }
 
-    companion object { const val SAFE_CPU_PREPARATION_REASON = "SafeCpuPreparationAwaitingSampleCheck" }
+    companion object {
+        const val SAFE_CPU_PREPARATION_REASON = "SafeCpuPreparationAwaitingSampleCheck"
+
+        internal fun noCheckGpuOptions(numThreads: Int): ModelRuntimeOptions = ModelRuntimeOptions(
+            delegate = "gpu", numThreads = numThreads, fallbackToCpu = true,
+            gpuPrecisionLossAllowed = false, gpuSerializationCacheEnabled = true,
+        )
+    }
 }
 
 
