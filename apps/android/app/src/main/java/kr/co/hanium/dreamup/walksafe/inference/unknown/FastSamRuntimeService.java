@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.LongSupplier;
+import kr.co.hanium.dreamup.walksafe.BuildConfig;
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.DecodeResult;
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.FastSamDecoder;
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionCohortLease;
@@ -23,6 +24,7 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeProtocol
  * One latest pending snapshot plus one whole inference/decode/consumer flight bounds memory/work.
  * The consumer runs on the CPU post thread and must recheck age/epoch after its depth processing. */
 public final class FastSamRuntimeService<T> implements AutoCloseable {
+    private static final float NO_CHECK_LIVE_CONFIDENCE_EXCLUSIVE = .40f;
     public enum Admission { ACCEPTED, REPLACED_PENDING, NOT_READY, CLOSED, STALE, WRONG_EPOCH, OUT_OF_ORDER, COPY_BUSY, RETIRED }
     /** One-shot fence for an externally owned RGB claim. Retiring never takes the service lock. */
     public static final class AdmissionFence {
@@ -476,7 +478,10 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
             if(job.output==null)throw new FastSamModelContract.NativeOutputException(
                 FastSamModelContract.NativeOutputFailureReason.INVALID_NATIVE_OUTPUT,"Native FastSAM output is missing");
             FastSamModelContract.validateRawOutputShape(job.output.ownedTensors);
-            return decoder.decode(job.output.ownedTensors[0],job.output.ownedTensors[1],job.input.token.width,job.input.token.height);
+            float confidence = BuildConfig.NO_DEVICE_CHECK && job.input.token.source == FastSamFrameToken.Source.LIVE_CAMERA
+                ? NO_CHECK_LIVE_CONFIDENCE_EXCLUSIVE : FastSamDecoder.CONFIDENCE;
+            return decoder.decode(job.output.ownedTensors[0],job.output.ownedTensors[1],job.input.token.width,
+                job.input.token.height,confidence);
         }catch(FastSamModelContract.NativeOutputException failure){
             try{factory.reportNativeOutputFault(failure);}catch(Throwable report){if(report!=failure)failure.addSuppressed(report);}
             throw failure;

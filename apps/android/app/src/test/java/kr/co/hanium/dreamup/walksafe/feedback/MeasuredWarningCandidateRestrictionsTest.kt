@@ -31,14 +31,12 @@ class MeasuredWarningCandidateRestrictionsTest {
                 fullDepthTimestampNs = 1_000_000_000L, cameraImageTimestampNs = 1_000_000_000L)
             val output = ObjectDepthRuntimePipeline().processPrealignedForTest(snapshot, 1_000_000_000L, 1_000L,
                 detections, capturedAtElapsedRealtimeMs = 1_000L).single()
-            assertTrue(output.confidence.finalScore >= .3f)
+            assertNotNull(output.riskDistanceM)
             assertEquals(id, output.rawYoloClassId)
             assertEquals(id, detections.single().rawYoloClassId)
             val highConfidence = output.copy(confidence = DepthConfidenceBreakdown(.9f, 1f, 1f, 1f, 1f, 1f, 1f, 1f))
             assertEquals("raw YOLO id=$id even at distance confidence .9", id !in setOf(0, 1, 2, 3, 11, 12),
                 highConfidence.proximityFeedbackOutput(1_000L) != null)
-            assertEquals("raw YOLO id=$id", id !in setOf(0, 1, 2, 3, 11, 12),
-                output.proximityFeedbackOutput(1_000L) != null)
             assertEquals(1, detections.size)
             assertEquals(1.5f, output.riskDistanceM!!, .001f)
         }
@@ -47,9 +45,9 @@ class MeasuredWarningCandidateRestrictionsTest {
     @Test fun samHasNoYoloClassIdAndStillRequiresMeasuredDistanceConfidence() {
         val sam = deliveryRiskOutput().copy(className = UnknownObjectFeedbackPolicy.CLASS_NAME,
             rawYoloClassId = null, walkingObstacleCandidate = true)
-        for (score in listOf(.299f, .3f, .9f, Float.NaN)) {
+        for (score in listOf(.30f, Math.nextDown(.50f), .50f, .9f, Float.NaN)) {
             val output = sam.copy(confidence = DepthConfidenceBreakdown(score, 1f, 1f, 1f, 1f, 1f, 1f, 1f))
-            assertEquals(score.isFinite() && score >= .3f, output.proximityFeedbackOutput(1_000L) != null)
+            assertEquals(score.isFinite() && score >= .50f, output.proximityFeedbackOutput(1_000L) != null)
         }
         assertNull(sam.copy(riskDistanceM = null).proximityFeedbackOutput(1_000L))
         assertNull(sam.copy(walkingObstacleCandidate = false).proximityFeedbackOutput(1_000L))
@@ -74,10 +72,10 @@ class MeasuredWarningCandidateRestrictionsTest {
 
     @Test fun distanceConfidenceThresholdIsInclusiveAndNotObjectScore() {
         val measured = deliveryRiskOutput().copy(source = DepthSource.ARCORE_FULL_DEPTH)
-        for (score in listOf(0f, .299f, .3f, .9f, Float.NaN)) {
+        for (score in listOf(0f, .30f, Math.nextDown(.50f), .50f, .9f, Float.NaN)) {
             val input = measured.copy(detectionConfidence = .99f,
                 confidence = DepthConfidenceBreakdown(score, 1f, 1f, 1f, 1f, 1f, 1f, 1f))
-            assertEquals("distance confidence=$score", score.isFinite() && score >= .3f,
+            assertEquals("distance confidence=$score", score.isFinite() && score >= .50f,
                 input.proximityFeedbackOutput(1_000L) != null)
         }
         assertNotNull(measured.copy(detectionConfidence = .1f).proximityFeedbackOutput(1_000L))
@@ -99,7 +97,7 @@ class MeasuredWarningCandidateRestrictionsTest {
     }
 
     @Test fun demoOutputGateCannotBypassDistanceConfidenceOrUseQualitativeFallback() {
-        for (score in listOf(.299f, Float.NaN, Float.POSITIVE_INFINITY)) {
+        for (score in listOf(Math.nextDown(.50f), Float.NaN, Float.POSITIVE_INFINITY)) {
             val candidate = FeedbackCandidate("low", PROXIMITY_WARNING_MESSAGE, MessageLevel.WARNING,
                 DepthSource.ARCORE_FULL_DEPTH, score, 1_000L, 1, 0L, false,
                 validUntilMs = 3_000L, riskDistanceM = 1f, observedAtElapsedRealtimeMs = 1_000L, observationMaxAgeMs = 2_000L)

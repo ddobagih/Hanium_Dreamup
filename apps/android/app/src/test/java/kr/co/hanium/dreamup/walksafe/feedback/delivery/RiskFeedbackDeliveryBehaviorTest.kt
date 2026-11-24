@@ -37,7 +37,7 @@ class RiskFeedbackDeliveryBehaviorTest {
             val at = f.runtime.now
             val warning = requireNotNull(policy.evaluate(
                 FeedbackCandidate("demo-side", PROXIMITY_WARNING_MESSAGE, MessageLevel.WARNING,
-                    DepthSource.ARCORE_FULL_DEPTH, .3f, at, 1, 0, false,
+                    DepthSource.ARCORE_FULL_DEPTH, .50f, at, 1, 0, false,
                     validUntilMs = at + 2_000L, riskDistanceM = 0.6f,
                     observedAtElapsedRealtimeMs = at, observationMaxAgeMs = 2_000L), true, at))
             f.controller.emitTactileFrameFeedback(f.dispatch(warning))
@@ -134,7 +134,7 @@ class RiskFeedbackDeliveryBehaviorTest {
     @Test fun speechReadyReevaluationCannotFallBackToDepthlessOrLowConfidenceWarnings() {
         for (input in listOf(deliveryRiskOutput(true),
             deliveryRiskOutput().copy(riskDistanceM = null),
-            deliveryRiskOutput().copy(confidence = DepthConfidenceBreakdown(.299f, 1f, 1f, 1f, 1f, 1f, 1f, 1f)),
+            deliveryRiskOutput().copy(confidence = DepthConfidenceBreakdown(Math.nextDown(.50f), 1f, 1f, 1f, 1f, 1f, 1f, 1f)),
             deliveryRiskOutput().copy(rawYoloClassId = 3))) {
             val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true))
             f.runtime.ready()
@@ -151,7 +151,7 @@ class RiskFeedbackDeliveryBehaviorTest {
         }
         f.runtime.ready()
         val measured = deliveryRiskOutput().copy(userFacing = UserFacingDepth(null, MessageLevel.NONE, null),
-            confidence = DepthConfidenceBreakdown(.3f, 1f, 1f, 1f, 1f, 1f, 1f, 1f), trackAgeFrames = 1, trackStableMs = 0)
+            confidence = DepthConfidenceBreakdown(.50f, 1f, 1f, 1f, 1f, 1f, 1f, 1f), trackAgeFrames = 1, trackStableMs = 0)
         f.controller.rememberSpeechReadyRiskInput(deliveryFrame(listOf(measured)), false, false,
             producerIsCurrent = { true }, currentGateAllowsAlerts = { true }, nowElapsedRealtimeMs = { f.runtime.now })
         f.controller.reevaluateCurrentRiskAfterSpeechReady(f.actor, f.generation, f.runtime.now)
@@ -266,7 +266,7 @@ class RiskFeedbackDeliveryBehaviorTest {
         val at = f.runtime.now
         return requireNotNull(f.policy.evaluate(FeedbackCandidate(
             track, PROXIMITY_WARNING_MESSAGE, MessageLevel.WARNING, DepthSource.ARCORE_FULL_DEPTH,
-            .3f, at, 1, 0L, false, validUntilMs = at + 2_000L, riskDistanceM = .6f,
+            .50f, at, 1, 0L, false, validUntilMs = at + 2_000L, riskDistanceM = .6f,
             observedAtElapsedRealtimeMs = at, observationMaxAgeMs = 2_000L,
         ), true, at))
     }

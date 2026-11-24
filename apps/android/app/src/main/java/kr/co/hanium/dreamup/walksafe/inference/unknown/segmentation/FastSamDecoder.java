@@ -28,6 +28,11 @@ public final class FastSamDecoder {
      * prototypes: [1,192,192,32] NHWC. Both arrays are borrowed only during this call.
      */
     public DecodeResult decode(float[] detections, float[] prototypes, int originalWidth, int originalHeight) {
+        return decode(detections, prototypes, originalWidth, originalHeight, CONFIDENCE);
+    }
+
+    public DecodeResult decode(float[] detections, float[] prototypes, int originalWidth, int originalHeight,
+                               float confidenceExclusive) {
         long begin = System.nanoTime();
         FastSamModelContract.validateRawOutputShape(detections,prototypes);
         if (originalWidth <= 0 || originalHeight <= 0)
@@ -38,7 +43,7 @@ public final class FastSamDecoder {
         List<Candidate> candidates = new ArrayList<>();
         for (int anchor = 0; anchor < ANCHORS; anchor++) {
             float score = detections[4 * ANCHORS + anchor];
-            if (!(score > CONFIDENCE)) continue;
+            if (!(score > confidenceExclusive)) continue;
             float cx = detections[anchor] * INPUT_SIZE;
             float cy = detections[ANCHORS + anchor] * INPUT_SIZE;
             float width = detections[2 * ANCHORS + anchor] * INPUT_SIZE;

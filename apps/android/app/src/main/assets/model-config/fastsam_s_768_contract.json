@@ -37,6 +37,7 @@
   ],
   "decoder": {
     "confidenceExclusive": 0.25,
+    "noDeviceCheckLiveConfidenceExclusive": 0.4,
     "nmsIouExclusive": 0.7,
     "maxInstances": 100,
     "finiteCheck": "all_detection_and_prototype_values"

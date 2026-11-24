@@ -5,9 +5,47 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import org.junit.Test;
+import kr.co.hanium.dreamup.walksafe.BuildConfig;
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.FastSamDecoder;
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask;
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionPurpose;
 
 public final class FastSamRuntimeServiceTest {
+    @Test public void liveMasksRespectTheBuildsExclusiveScoreCutoff() throws Exception {
+        FastSamRuntimeOptions options = options(false);
+        CompletableFuture<FastSamResult<Void>> delivered = new CompletableFuture<>();
+        FastSamRuntimeService<Void> service = new FastSamRuntimeService<>(12, options, delivered::complete,
+            () -> new Engine(options) {
+                @Override public Output invoke(int[] pixels, int width, int height) {
+                    Output output = super.invoke(pixels, width, height);
+                    float[] detections = output.ownedTensors[0];
+                    float[] scores = {.30f, Math.nextDown(.40f), .40f, Math.nextUp(.40f)};
+                    int anchors = FastSamDecoder.ANCHORS;
+                    for (int i = 0; i < scores.length; i++) {
+                        detections[i] = .2f * (i + 1);
+                        detections[anchors + i] = .5f;
+                        detections[2 * anchors + i] = .16f;
+                        detections[3 * anchors + i] = .16f;
+                        detections[4 * anchors + i] = scores[i];
+                        detections[5 * anchors + i] = 1f;
+                    }
+                    Arrays.fill(output.ownedTensors[1], 1f);
+                    return output;
+                }
+            }, System::nanoTime);
+        try {
+            service.start().get(3, TimeUnit.SECONDS);
+            FastSamFrameToken frame = new FastSamFrameToken(FastSamFrameToken.Source.LIVE_CAMERA, 12, 1, 1, 1,
+                System.nanoTime(), "geometry", 64, 64);
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED, service.submitArgb(64, 64, new int[64 * 64], frame, null));
+            Set<Integer> masks = new HashSet<>();
+            for (InstanceMask mask : delivered.get(3, TimeUnit.SECONDS).masks) masks.add(mask.anchorIndex());
+            assertEquals(BuildConfig.NO_DEVICE_CHECK ? Set.of(3) : Set.of(0, 1, 2, 3), masks);
+        } finally {
+            service.closeAsync().get(3, TimeUnit.SECONDS);
+        }
+    }
+
     @Test public void a900msLiveSampleIsSoftDiscardedWithoutClosingItsPreparedNativeModel()throws Exception {
         AtomicLong clock=new AtomicLong(1_000_000_000L);
         FastSamRuntimeOptions o=new FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU,1,false,

@@ -19,6 +19,7 @@ import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 private val warningDistanceM = MessagePolicyConfig().warningDistanceM
 
 internal const val DEMO_MEASURED_WARNING_MAX_AGE_MS = 2_000L
+internal const val DEMO_MEASURED_WARNING_MIN_DEPTH_CONFIDENCE = 0.50f
 internal const val DEMO_RECOGNITION_WARNING_MESSAGE = "주변에 물체가 보입니다. 주변을 확인하세요."
 
 /** One eligible measured target, detached from detection lists, depth buffers and native frames. */
@@ -76,7 +77,8 @@ internal fun TrackedObjectDepth.measuredProximityRejection(nowMs: Long): Measure
         !source.metric || depthAvailability != DepthAvailability.MEASURED ||
             distance == null || !distance.isFinite() || distance <= 0f -> MeasuredProximityRejection.DISTANCE_UNAVAILABLE
         distance > warningDistanceM -> MeasuredProximityRejection.OUTSIDE_2_5M
-        validSampleCount <= 0 || !confidence.finalScore.isFinite() || confidence.finalScore < 0.3f ->
+        validSampleCount <= 0 || !confidence.finalScore.isFinite() ||
+            confidence.finalScore < DEMO_MEASURED_WARNING_MIN_DEPTH_CONFIDENCE ->
             MeasuredProximityRejection.DEPTH_UNRELIABLE
         className == UnknownObjectFeedbackPolicy.CLASS_NAME && !walkingObstacleCandidate ->
             MeasuredProximityRejection.INDEPENDENT_MASK_DEPTH_UNAVAILABLE

@@ -974,14 +974,15 @@ class WalkSafeFeedbackPolicy(
     private fun eligibleCandidates(candidates: List<FeedbackCandidate>): List<FeedbackCandidate> =
         candidates.filter { candidate -> outputRejection(candidate) == null }
 
-    /** The output gate itself; thresholds are unchanged, only the reason is now named. */
+    /** Last confidence and source checks before a candidate can own feedback. */
     internal fun outputRejection(candidate: FeedbackCandidate): FeedbackOutputRejection? = when {
         candidate.message.isBlank() -> FeedbackOutputRejection.BLANK_MESSAGE
         // Demo obstacle speech never falls back to qualitative/depthless evidence.
         proximityOnly && candidate.alertableLevel && (!candidate.source.metric ||
             candidate.riskDistanceM?.let { it.isFinite() && it > 0f } != true) -> FeedbackOutputRejection.NON_METRIC_SOURCE
-        proximityOnly && candidate.alertableLevel &&
-            (!candidate.confidence.isFinite() || candidate.confidence < 0.3f) -> FeedbackOutputRejection.CONFIDENCE_BELOW_OUTPUT
+        proximityOnly && candidate.alertableLevel && (!candidate.confidence.isFinite() ||
+            candidate.confidence < DEMO_MEASURED_WARNING_MIN_DEPTH_CONFIDENCE) ->
+            FeedbackOutputRejection.CONFIDENCE_BELOW_OUTPUT
         candidate.source == DepthSource.POLYGON_TREND_PSEUDO_DEPTH -> if (
             candidate.level == MessageLevel.CAUTION &&
             candidate.confidence.isFinite() && candidate.confidence > 0f &&

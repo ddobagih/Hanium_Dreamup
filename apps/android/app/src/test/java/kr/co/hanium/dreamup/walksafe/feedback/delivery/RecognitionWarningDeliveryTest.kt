@@ -51,7 +51,7 @@ class RecognitionWarningDeliveryTest {
             val candidate = measured(f, "tile").let {
                 when (rejection) {
                     "floor" -> it.copy(confirmedFloorOnly = true)
-                    "confidence" -> it.copy(confidence = DepthConfidenceBreakdown(.299f, 1f, 1f, 1f, 1f, 1f, 1f, 1f))
+                    "confidence" -> it.copy(confidence = DepthConfidenceBreakdown(Math.nextDown(.50f), 1f, 1f, 1f, 1f, 1f, 1f, 1f))
                     else -> it
                 }
             }
@@ -67,9 +67,12 @@ class RecognitionWarningDeliveryTest {
     @Test fun voiceOpensAtThreeSecondsButAnotherEligibleBoxDoesNotWait() {
         val probe = DisplayProbe()
         val f = fixture(probe)
-        f.coordinator.dispatchFeedback(deliveryFrame(listOf(measured(f, "first"))), false, true, f.runtime.now)
+        val firstAtMinimum = measured(f, "first").copy(
+            confidence = DepthConfidenceBreakdown(.50f, 1f, 1f, 1f, 1f, 1f, 1f, 1f))
+        f.coordinator.dispatchFeedback(deliveryFrame(listOf(firstAtMinimum)), false, true, f.runtime.now)
         val first = f.runtime.spoken.single()
-        probe.visible(f.runtime.now)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, first.message)
+        assertEquals(setOf("first"), probe.visible(f.runtime.now))
         f.runtime.advanceBy(120L)
         f.runtime.start(first.id)
         f.runtime.done(first.id)
