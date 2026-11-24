@@ -1,10 +1,77 @@
 package kr.co.hanium.dreamup.walksafe.voice.interaction
 
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.navigation.*
+import kr.co.hanium.dreamup.walksafe.voice.input.RecognizedVoiceInput
 import org.junit.Assert.*
 import org.junit.Test
 
 class DestinationVoiceDialogBehaviorTest {
+    @Test fun weakGatewayNumberOffersNamedConfirmationButNeverStartsGuidance() {
+        for (confidence in listOf(0.15304f, 0.36437f)) {
+            val f = InteractionFixture()
+            f.hearCandidatePage()
+            f.gatewayCommand("2번", confidence)
+            if (BuildConfig.NO_DEVICE_CHECK) {
+                assertEquals("c2", f.pendingDestination?.id)
+                assertTrue(f.spoken.single().contains("2번 후보 2 후보입니다."))
+                assertTrue(f.spoken.single().contains("맞으면 길안내 시작을 선택해 주세요."))
+            } else {
+                assertNull(f.pendingDestination)
+            }
+            assertFalse("A candidate number is not permission to start guidance",
+                f.events.any { it == "startGuidance" || it.startsWith("select:") })
+        }
+    }
+
+    @Test fun weakResultCannotPickAnUnheardExpiredOrOutOfPageCandidate() {
+        for (scenario in 0..5) {
+            val f = InteractionFixture()
+            f.controllers.destinations.speakHomeDestinationVoicePrompt(f.showPage())
+            if (scenario != 0) f.responses.last().done!!.invoke()
+            if (scenario == 1) f.now += 30_001
+            if (scenario == 2) f.actor = "different-user"
+            when (scenario) {
+                3 -> f.gatewayCommand("4번", .36f)
+                4 -> f.gatewayCommand("가까운 편의점 찾아줘", .36f)
+                5 -> f.controllers.commands.handleRecognized(RecognizedVoiceInput(listOf("2번"), listOf(.36f), null))
+                else -> f.gatewayCommand("2번", .36f)
+            }
+            assertNull("Scenario $scenario must not open candidate confirmation", f.pendingDestination)
+            assertFalse(f.events.any { it == "startGuidance" || it.startsWith("select:") })
+        }
+    }
+
+    @Test fun weakWalkingNumberKeepsCurrentRouteUntilSeparateStart() {
+        val f = InteractionFixture()
+        f.home = false
+        f.routeRun.markRequestActive()
+        f.hearCandidatePage()
+        f.gatewayCommand("2번", .36f)
+        assertTrue(f.routeRun.active)
+        assertFalse(f.events.any { it.startsWith("select:") })
+        if (BuildConfig.NO_DEVICE_CHECK) {
+            assertTrue(f.spoken.single().contains("2번 후보 2 후보입니다."))
+            assertTrue(f.spoken.single().contains("지금 길안내는 그대로 계속됩니다."))
+            f.gatewayCommand("길안내 시작", .36f)
+            assertFalse(f.events.any { it.startsWith("select:") })
+            f.gatewayCommand("길안내 시작", .99f)
+            assertEquals(listOf("select:c2"), f.events.filter { it.startsWith("select:") })
+        } else {
+            assertFalse(f.controllers.destinations.hasWalkingSelection())
+        }
+    }
+
+    private fun InteractionFixture.hearCandidatePage() {
+        controllers.destinations.speakHomeDestinationVoicePrompt(showPage())
+        responses.last().done!!.invoke()
+    }
+
+    private fun InteractionFixture.gatewayCommand(phrase: String, confidence: Float) =
+        controllers.commands.handleRecognized(
+            RecognizedVoiceInput(listOf(phrase), listOf(confidence), null, false, "gateway_stt"),
+        )
+
     @Test fun slowDetailRestoresFullAnswerWindowAndOnlyCurrentDoneStartsInput() {
         val f = InteractionFixture(); val page = f.showPage()
         f.controllers.destinations.speakHomeDestinationVoicePrompt(page); f.responses.last().done!!.invoke()

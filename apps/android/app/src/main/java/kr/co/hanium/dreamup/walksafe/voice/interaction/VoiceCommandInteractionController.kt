@@ -182,14 +182,15 @@ internal class VoiceCommandInteractionController(
                 search().state.voicePage != null &&
                 search().state.voicePage?.query == search().state.query &&
                 !search().state.inFlight && route.destinationSearchAllowsWork())
+        val canOfferCandidateConfirmation = BuildConfig.NO_DEVICE_CHECK &&
+            redactedRecognitionSource == "gateway_stt" && !hasAdditionalAlternatives
+        val parsedCandidate = if (BuildConfig.DEBUG || canOfferCandidateConfirmation) {
+            parseAndroidVoiceCommand(recognized, allowBareDestinationIndex)
+        } else null
         if (BuildConfig.DEBUG) {
-            val candidate = kr.co.hanium.dreamup.walksafe.navigation.parseAndroidVoiceCommand(
-                phrases.firstOrNull().orEmpty(),
-                allowBareDestinationIndex = allowBareDestinationIndex,
-            )
             diagnostics.input(
                 VoiceInputDiagnosticEvent.COMMAND_CANDIDATE_PARSED,
-                matched = candidate != null,
+                matched = parsedCandidate != null,
             )
         }
         val scoredAction = selectAndroidVoiceAction(
@@ -278,6 +279,15 @@ internal class VoiceCommandInteractionController(
             return
         }
         if (action == null) {
+            // A scored miss can preview an exact candidate number, never start or change a route.
+            if (canOfferCandidateConfirmation && parsedCandidate is AndroidVoiceCommand.SelectDestinationCandidate &&
+                phrases.size == 1 && confidenceScores?.singleOrNull()?.let { it in 0f..1f } == true &&
+                dialog().offerLowConfidenceCandidateConfirmation(parsedCandidate.oneBasedIndex)
+            ) {
+                localQuarantineVoiceLease = null
+                diagnostics.debug("event=DESTINATION_CANDIDATE_CONFIRMATION reason=LOW_CONFIDENCE")
+                return
+            }
             ui.navigationStatus(
                 if (includeRecognizedTextInStatus) {
                     "voice=command_unmatched phrase=${recognized.toVoiceStatusToken(maxLength = 48)}"
