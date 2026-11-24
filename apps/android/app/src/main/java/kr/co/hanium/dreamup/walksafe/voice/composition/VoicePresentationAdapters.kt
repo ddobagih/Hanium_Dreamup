@@ -4,7 +4,6 @@ import android.view.View
 import android.widget.TextView
 import kr.co.hanium.dreamup.walksafe.diagnostics.*
 import kr.co.hanium.dreamup.walksafe.navigation.*
-import kr.co.hanium.dreamup.walksafe.network.GatewaySpeechTranscript
 import kr.co.hanium.dreamup.walksafe.ui.*
 import kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController
 import kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage
@@ -16,7 +15,6 @@ import kr.co.hanium.dreamup.walksafe.voice.output.*
 /** UI publishers remain authoritative for status ownership and the current controls. */
 internal interface VoiceUiEffects {
     fun voiceStatus(message: String)
-    fun gatewayTranscript(result: GatewaySpeechTranscript)
     fun navigationStatus(message: String)
     fun status(title: String, detail: String)
     fun refreshControls(active: Boolean)
@@ -97,7 +95,6 @@ internal class VoiceInputPresentationAdapter(
     private val statusInitialized: () -> Boolean,
 ) : VoiceInputPresentation {
     override fun voiceStatus(message: String) = ui.voiceStatus(message)
-    override fun gatewayTranscript(result: GatewaySpeechTranscript) = ui.gatewayTranscript(result)
     override fun navigationStatus(message: String) = ui.navigationStatus(message)
     override fun refreshControls(active: Boolean?) = ui.refreshControls(active ?: input().state.recognitionActive)
     override fun status(title: String, detail: String) = ui.status(title, detail)

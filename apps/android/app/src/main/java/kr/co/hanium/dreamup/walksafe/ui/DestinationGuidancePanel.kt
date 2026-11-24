@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
-import android.text.TextUtils
 import android.view.View
 import android.view.Gravity
 import android.view.ViewGroup
@@ -13,9 +12,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
-import java.util.Locale
-import kr.co.hanium.dreamup.walksafe.BuildConfig
-import kr.co.hanium.dreamup.walksafe.network.GatewaySpeechTranscript
 import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_EMPHASIS
 import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_NOTICE_TEXT
 import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_WARNING
@@ -61,30 +57,6 @@ internal class DestinationGuidancePanel(
         contentDescription = text
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
-    }
-
-    private val gatewayTranscriptText = if (BuildConfig.NO_DEVICE_CHECK) TextView(context).apply {
-        textSize = 13f
-        setTextColor(WS_COLOR_NOTICE_TEXT)
-        setPadding(style.dp(8f), style.dp(4f), style.dp(8f), style.dp(4f))
-        maxLines = 2
-        ellipsize = TextUtils.TruncateAt.END
-        visibility = View.GONE
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
-    } else null
-
-    fun renderGatewayTranscript(result: GatewaySpeechTranscript?) {
-        val target = gatewayTranscriptText ?: return
-        if (result == null) {
-            if (target.visibility == View.GONE) return
-            target.text = null
-            target.visibility = View.GONE
-        } else {
-            val transcript = result.transcript.ifBlank { "(없음)" }
-            val confidence = String.format(Locale.ROOT, "%.3f", result.acoustic.confidence)
-            target.text = "최근 인식 (신뢰도 $confidence): $transcript"
-            target.visibility = View.VISIBLE
-        }
     }
 
     val destinationQueryInput = EditText(context).apply {
@@ -294,7 +266,6 @@ internal class DestinationGuidancePanel(
     val runtimeControls = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         addView(gatewayVoiceStatusText)
-        gatewayTranscriptText?.let { addView(it) }
         addView(nativeDestinationControls)
         addView(nativeDestinationConfirmationControls)
         addView(nativeGuidanceControls)

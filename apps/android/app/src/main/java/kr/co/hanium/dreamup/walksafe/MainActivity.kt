@@ -748,7 +748,6 @@ import kr.co.hanium.dreamup.walksafe.network.GatewaySessionScope
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionStoreResult
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionVerificationState
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionVersion
-import kr.co.hanium.dreamup.walksafe.network.GatewaySpeechTranscript
 import kr.co.hanium.dreamup.walksafe.network.GatewayWalkAuthorityController
 import kr.co.hanium.dreamup.walksafe.network.GatewayWalkAuthorityOperation
 import kr.co.hanium.dreamup.walksafe.network.GatewayWalkSessionClient
@@ -1966,7 +1965,6 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
     private val voiceUiEffects: VoiceUiEffects by lazy(LazyThreadSafetyMode.NONE) {
         object : VoiceUiEffects {
             override fun voiceStatus(message: String) { updateGatewayVoiceStatus(message) }
-            override fun gatewayTranscript(result: GatewaySpeechTranscript) { renderGatewayTranscript(result) }
             override fun navigationStatus(message: String) { updateNavigationStatus(message) }
             override fun status(title: String, detail: String) { updateStatus(title, detail) }
             override fun refreshControls(active: Boolean) { updateVoiceCommandButton(active) }
@@ -8866,7 +8864,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         homeFastSamPreload = null
         dismissWalkExitConfirmation()
         closeVoiceHelp(announce = false)
-        renderGatewayTranscript(null)
         if (arrivalEndingOwner?.isCurrent() == true) routeGuidanceController.retireArrivalForExit()
         userReportInteractionOwner.invalidateLocalQuarantineSelection()
         invalidateSpeechOutputStorageBinding()
@@ -17986,12 +17983,6 @@ private fun performWalkSessionSafetyStopCleanup(
 
 
     private fun cancelGatewaySpeechInteraction(reason: String) = voiceInputController.gateway.cancelGatewaySpeechInteraction(reason)
-
-    private fun renderGatewayTranscript(result: GatewaySpeechTranscript?) {
-        if (nativeUiPublication.isPublished(NativeUiPublication.Target.GATEWAY_VOICE_STATUS_TEXT)) {
-            nativeScreenPresenter.voiceBinding().renderGatewayTranscript(result)
-        }
-    }
 
     private fun updateGatewayVoiceStatus(message: String) {
         if (nativeUiPublication.isPublished(NativeUiPublication.Target.GATEWAY_VOICE_STATUS_TEXT)) {

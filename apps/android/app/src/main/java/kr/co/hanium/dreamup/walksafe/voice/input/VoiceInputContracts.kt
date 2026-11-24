@@ -90,7 +90,6 @@ internal interface VoiceInputCommandEffects {
 
 internal interface VoiceInputPresentation {
     fun voiceStatus(message: String)
-    fun gatewayTranscript(result: GatewaySpeechTranscript) = Unit
     fun navigationStatus(message: String)
     fun refreshControls(active: Boolean? = null)
     fun status(title: String, detail: String)
