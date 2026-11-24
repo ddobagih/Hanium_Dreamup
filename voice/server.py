@@ -301,6 +301,10 @@ app.add_middleware(
 )
 
 
+def _tts_enabled() -> bool:
+    return os.getenv("VOICE_TTS_ENABLED", "true").strip() != "false"
+
+
 def validate_voice_runtime_configuration() -> None:
     environment = os.getenv("WALKSAFE_ENVIRONMENT", "development").strip().lower()
     if environment not in SUPPORTED_ENVIRONMENTS:
@@ -316,17 +320,18 @@ def validate_voice_runtime_configuration() -> None:
         raise RuntimeError("process-local Voice limits require VOICE_SERVICE_WORKERS=1")
     if os.getenv("VOICE_SERVICE_REPLICAS", "").strip() != "1":
         raise RuntimeError("process-local Voice limits require VOICE_SERVICE_REPLICAS=1")
-    if os.getenv("VOICE_TTS_MODE", "custom").strip() != "custom":
-        raise RuntimeError("deployed Voice TTS mode must be custom")
-    if os.getenv("VOICE_TTS_SPEAKER", DEFAULT_TTS_SPEAKER).strip() not in SUPPORTED_TTS_SPEAKERS:
-        raise RuntimeError("VOICE_TTS_SPEAKER must name a supported Qwen3-TTS preset")
+    tts_enabled = _tts_enabled()
+    if tts_enabled:
+        if os.getenv("VOICE_TTS_MODE", "custom").strip() != "custom":
+            raise RuntimeError("deployed Voice TTS mode must be custom")
+        if os.getenv("VOICE_TTS_SPEAKER", DEFAULT_TTS_SPEAKER).strip() not in SUPPORTED_TTS_SPEAKERS:
+            raise RuntimeError("VOICE_TTS_SPEAKER must name a supported Qwen3-TTS preset")
     for name, default, minimum, maximum in DEPLOYMENT_FLOAT_ENV_LIMITS:
         bounded_env_float(name, default, minimum=minimum, maximum=maximum)
     voice_process_lock_path()
-    model_settings: tuple[tuple[ModelKind, str], ...] = (
-        ("stt", "VOICE_STT_MODEL"),
-        ("tts", "VOICE_TTS_MODEL"),
-    )
+    model_settings: tuple[tuple[ModelKind, str], ...] = (("stt", "VOICE_STT_MODEL"),)
+    if tts_enabled:
+        model_settings += (("tts", "VOICE_TTS_MODEL"),)
     for kind, prefix in model_settings:
         model_id = os.getenv(prefix, "").strip()
         revision = os.getenv(f"{prefix}_REVISION", "").strip()
@@ -424,6 +429,13 @@ async def require_internal_service_auth(request: Request, call_next: Any) -> Res
         )
     is_stt = request.method == "POST" and request.url.path == "/speech/stt"
     is_tts = request.method == "POST" and request.url.path == "/speech/tts"
+    if is_tts and not _tts_enabled():
+        return _voice_error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "tts_service_disabled",
+            "Speech synthesis is not enabled on this service.",
+            **{"x-content-type-options": "nosniff"},
+        )
     if not is_stt and not is_tts:
         try:
             response = await call_next(request)
@@ -590,6 +602,7 @@ def health() -> dict[str, Any]:
             minimum=1.0,
             maximum=120.0,
         ),
+        "tts_enabled": _tts_enabled(),
         "tts_model": os.getenv("VOICE_TTS_MODEL", DEFAULT_TTS_MODEL_ID),
         "tts_model_revision": os.getenv("VOICE_TTS_MODEL_REVISION") or None,
         "tts_max_concurrency": TTS_MAX_CONCURRENCY,
@@ -620,8 +633,9 @@ async def readiness(response: Response) -> dict[str, Any]:
 
     # Load sequentially to avoid a transient double-model GPU memory spike.
     stt_check = await check(STT_INFERENCE_POOL)
-    tts_check = await check(TTS_INFERENCE_POOL)
-    ready = stt_check["ready"] is True and tts_check["ready"] is True
+    tts_enabled = _tts_enabled()
+    tts_check = await check(TTS_INFERENCE_POOL) if tts_enabled else {"enabled": False, "ready": False}
+    ready = stt_check["ready"] is True and (not tts_enabled or tts_check["ready"] is True)
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {

@@ -30,7 +30,8 @@ faster-whisper STT, rule-based intent 분류, Qwen3-TTS 생성 API를 제공하�
 - TTS도 JSON 본문, 전역/actor/IP rate, queue/inference timeout을 적용한다. WAV는 기본 4 MiB·30초 상한을 모두 통과해야 반환하며 STT/TTS 성공과 오류는 `Cache-Control: no-store`다.
 - STT/TTS 추론은 모델 load 상태를 명확히 검증하고 GPU 메모리 중복 적재를 막기 위해 프로세스당 각각 동시 실행 1개로 제한한다. queue 대기는 기본 2초로 제한하며 초과하면 `503`과 busy code를 반환한다.
 - blocking STT/TTS 추론은 별도 spawn process pool에서 실행한다. hard deadline이나 요청 취소가 발생하면 해당 pool을 종료하고 다음 요청에서 새 worker를 시작하므로 hang이 영구적으로 처리 용량을 점유하지 않는다.
-- `/health`는 process liveness만, `/ready`는 STT와 TTS worker가 실제 model load를 완료했는지 확인한다.
+- `/health`는 process liveness만 확인한다. `/ready`는 활성화된 worker가 실제 model load를 완료해야 성공한다. 기본값은 STT와 TTS 모두 활성화다.
+- STT 전용 배포는 `VOICE_TTS_ENABLED=false`를 명시한다. 이 경우 TTS 모델 설정을 요구하지 않고 `/ready`에는 TTS 비활성 상태가 표시된다. 인증된 TTS 요청은 `503 tts_service_disabled`로 거절하며 기존 STT 인증·모델 무결성·단일 worker 제한은 유지한다.
 - loopback을 포함한 모든 API 호출은 24자 이상의 전용 `VOICE_SERVICE_TOKEN`을 `x-walksafe-voice-service-token`으로 보내야 한다. field/admin token은 Voice 인증에 사용할 수 없다. Android Gateway만 이 token과 인증된 actor를 조립하며, Gateway가 검증한 단일 client IP만 Voice rate key로 전달한다.
 - Voice OpenAPI의 모든 operation도 같은 `VoiceServiceToken` header API-key security scheme을 필수로 선언한다.
 - rate/upload 상태는 process-local이다. field/staging/production은 `VOICE_SERVICE_WORKERS=1`, `VOICE_SERVICE_REPLICAS=1`을 startup에서 강제하고 `VOICE_SERVICE_PROCESS_LOCK_PATH`의 OS lock으로 같은 host의 중복 process를 거부한다. 다중 host replica 전환에는 Redis/DB 같은 원자 shared limiter가 필요하며 현재 외부 인프라 blocker다.
