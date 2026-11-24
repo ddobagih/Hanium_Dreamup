@@ -67,7 +67,7 @@ internal class AndroidDonorEngine(
             if (sha.digest().joinToString("") { "%02x".format(it) } != SHA256) {
                 throw DetectorAssetIntegrityFailure(DetectorLoadFailureCode.HASH_MISMATCH, "advisory model hash differs")
             }
-            val loaded = ortCall {
+            val loaded = ortCall(delegate, "initialize") {
                 OrtSession.SessionOptions().use {
                     it.setIntraOpNumThreads(2)
                     it.setInterOpNumThreads(1)
@@ -128,7 +128,7 @@ internal class AndroidDonorEngine(
         val rows = model.run { owner ->
             if (!stillCurrent()) return@run null
             input.rewind()
-            ortCall {
+            ortCall(model.runtime.activeDelegate, "invoke") {
                 OnnxTensor.createTensor(env, input, INPUT_SHAPE).use { tensor ->
                     owner.session.run(mapOf(owner.inputName to tensor)).use { result ->
                         @Suppress("UNCHECKED_CAST")
@@ -140,10 +140,12 @@ internal class AndroidDonorEngine(
         val active = model.runtime
         if (loggedDelegate != active.activeDelegate) {
             loggedDelegate = active.activeDelegate
-            val provider = if (active.activeDelegate == "gpu") "WebGPU+CPU" else "CPU"
+            val gpu = active.activeDelegate == "gpu"
+            val provider = if (gpu) "WebGPU+CPU" else "CPU"
+            val coverage = if (gpu) "unverified" else "not_applicable"
             Log.i("WalkSafeVisionBackend", "model=advisory_yolo requested=${active.requestedDelegate} " +
                 "provider=$provider elapsedMs=${(System.nanoTime() - started) / 1_000_000} " +
-                "gpuCoverage=unverified fallback=${active.fallbackReason}")
+                "gpuCoverage=$coverage fallback=${active.fallbackReason}")
         }
         return rows.mapNotNull(fit::decode)
     }
@@ -161,8 +163,14 @@ internal class AndroidDonorEngine(
         override fun close() = session.close()
     }
 
-    private inline fun <T> ortCall(block: () -> T): T = try { block() }
-        catch (error: OrtException) { throw IllegalStateException("advisory ONNX runtime: ${error.code}", error) }
+    private inline fun <T> ortCall(delegate: String, phase: String, block: () -> T): T = try { block() }
+        catch (error: OrtException) {
+            if (delegate == "gpu") {
+                val detail = error.message?.replace('\n', ' ')?.take(320)
+                Log.w("WalkSafeVisionBackend", "model=advisory_yolo provider=WebGPU phase=$phase code=${error.code} detail=$detail")
+            }
+            throw IllegalStateException("advisory ONNX runtime: ${error.code}", error)
+        }
 
     companion object {
         const val ASSET = "models/advisory/near_candidate.onnx"
