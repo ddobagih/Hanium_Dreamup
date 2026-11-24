@@ -440,8 +440,9 @@ private fun destinationFromNaturalCommand(text: String): String? {
 }
 
 private fun destinationFromPlaceQuestion(text: String): String? {
-    val place = DESTINATION_PLACE_QUESTION.matchEntire(text)?.groupValues?.get(1)?.trimEnd() ?: return null
-    if (NON_PLACE_QUESTION_SUBJECT.matches(compactVoicePhrase(place))) return null
+    val match = CATEGORY_PLACE_QUESTION.matchEntire(text) ?: DESTINATION_PLACE_QUESTION.matchEntire(text) ?: return null
+    val place = match.groupValues[1].trimEnd()
+    if (NON_PLACE_QUESTION_SUBJECT.matches(compactVoicePhrase(place)) || CATEGORY_HOURS_SUBJECT.matches(place)) return null
     val query = normalizeDestination(place) ?: return null
     // A question about a command, candidate number, or other non-place control is not a POI lookup.
     return query.takeIf { parseAndroidVoiceCommand(place, allowBareDestinationIndex = true) == null }
@@ -504,6 +505,7 @@ private fun hasCommandClause(destination: String): Boolean =
 private fun hasJoinedCommandClause(destination: String): Boolean {
     // An over-long place is rejected anyway; this also bounds the nested parses below.
     if (canonicalDestinationSearchQueryOrNull(destination) == null) return false
+    if (CATEGORY_PLACE_QUESTION.containsMatchIn(destination)) return true
     val words = destination.split(' ')
     for (end in 0 until words.size - 1) {
         val forms = joinedClauseCommandForms(words[end])
@@ -522,7 +524,7 @@ private fun hasJoinedCommandClause(destination: String): Boolean {
 /** Command forms of a word that ends a joined clause; empty when the word does not end a clause. */
 private fun joinedClauseCommandForms(word: String): List<String> = when {
     word.endsWith("줘") || word.endsWith("주세요") || word.endsWith("어디야") ||
-        word.endsWith("어디예요") || word.endsWith("있어") || word.endsWith("있어요") -> listOf(word)
+        word.endsWith("어디예요") || word.endsWith("어디에요") || word.endsWith("있어") || word.endsWith("있어요") -> listOf(word)
     word.endsWith("주고") -> listOf(word.dropLast(2) + "줘")
     word.endsWith("하고") -> listOf(word.dropLast(2), word.dropLast(2) + "해줘")
     word.endsWith("듣고") -> listOf(word.dropLast(2) + "듣기")
@@ -661,12 +663,19 @@ private val DESTINATION_MARKED_SUFFIX = Regex(
 private val DESTINATION_NATURAL_SUFFIX = Regex(
     "(.+?)\\s*(찾아\\s*(?:줘|주세요)|가고\\s*싶(?:어|어요|습니다)|안내\\s*해\\s*(?:줘|주세요))",
 )
-private val DESTINATION_PLACE_QUESTION = Regex(
-    "(.+?)\\s*(?:어디\\s*(?:야|예요|(?:에\\s*)?있어(?:요)?)|알려\\s*(?:줘|주세요))",
+private const val PLACE_WHERE_QUESTION = """어디\s*(?:야|예요|에요|(?:에\s*)?있어(?:요)?)"""
+private const val PLACE_TELL_REQUEST = """알려\s*(?:줘|주세요)"""
+private const val PLACE_CATEGORY_TERM = "(?:(?:가장 가까운|가까운|근처|주변|인근) )?" +
+    "(?:편의점|약국|병원|카페|식당|음식점|화장실|지하철역|기차역|은행|마트|도서관|공원)"
+// Strip particles only from known categories, not arbitrary place names. Keep the nearby modifier.
+private val CATEGORY_PLACE_QUESTION = Regex(
+    """(?<!\S)($PLACE_CATEGORY_TERM)(?:[이가은는]?\s*$PLACE_WHERE_QUESTION|[을를은는]?\s*$PLACE_TELL_REQUEST)(?=$|[\s.,!?~。？！])""",
 )
+private val DESTINATION_PLACE_QUESTION = Regex("""(.+?)\s*(?:$PLACE_WHERE_QUESTION|$PLACE_TELL_REQUEST)""")
+private val CATEGORY_HOURS_SUBJECT = Regex("""$PLACE_CATEGORY_TERM\s+영업\s*시간[을를은는]?""")
 private val NON_PLACE_QUESTION_SUBJECT = Regex(
     "(?:(?:현재|지금|내|나의)?위치|여기|여긴|지금|나|현재|현재상태|상태|현재상황|상황|방향|" +
-        "가까운|가장가까운|다음안내|남은거리|도움말(?:화면)?|설정(?:화면)?|후보|어디|어디야|어디예요|알려줘|알려주세요)" +
+        "가까운|가장가까운|다음안내|남은거리|도움말(?:화면)?|설정(?:화면)?|후보|그거|어디|어디야|어디예요|어디에요|알려줘|알려주세요)" +
         "(?:은|는|이|가|을|를)?",
 )
 private val DESTINATION_CONTROL_WORDS = setOf(

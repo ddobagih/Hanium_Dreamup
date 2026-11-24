@@ -7,6 +7,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DestinationVoiceDialogBehaviorTest {
+    @Test fun vagueHomeQuestionAsksForAPlaceWithoutChoosingAnything() {
+        for (phrase in listOf("그거 알려줘", "그거 알려주세요")) {
+            val f = InteractionFixture()
+            f.gatewayCommand(phrase, .80f)
+            assertTrue(f.spoken.single().contains("어떤 장소를 찾으세요?"))
+            assertTrue(f.events.none { it == "ui:setQueryText" || it == "startGuidance" })
+            assertNull(f.pendingDestination)
+        }
+    }
+
+    @Test fun vagueQuestionDoesNotReplaceAPendingDestination() {
+        val f = InteractionFixture()
+        val pending = f.candidates.first()
+        f.pendingDestination = pending
+        f.gatewayCommand("그거 알려줘", .80f)
+        assertSame(pending, f.pendingDestination)
+        assertFalse(f.spoken.single().contains("어떤 장소를 찾으세요?"))
+        assertFalse(f.events.any { it == "ui:setQueryText" || it == "startGuidance" })
+    }
+
     @Test fun weakGatewayNumberOffersNamedConfirmationButNeverStartsGuidance() {
         for (confidence in listOf(0.15304f, 0.36437f)) {
             val f = InteractionFixture()

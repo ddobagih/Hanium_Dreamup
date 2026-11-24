@@ -511,6 +511,11 @@ class AndroidVoiceCommandTest {
             "CU 편의점 어디예요?" to "CU 편의점",
             "종로3가 어디에 있어요?" to "종로3가",
             "시립 도서관 알려 주세요" to "시립 도서관",
+            "가장 가까운 병원이 어디예요?" to "가장 가까운 병원",
+            "주변 카페를 알려 주세요" to "주변 카페",
+            "인근 은행은 어디에요?" to "인근 은행",
+            "가까운약국 알려줘" to "가까운약국",
+            "구미역 어디야?" to "구미역",
         )
         cases.forEach { (phrase, query) ->
             assertEquals(phrase, AndroidVoiceAction.SearchDestination(query),
@@ -526,6 +531,7 @@ class AndroidVoiceCommandTest {
             "현재 상태 알려줘", "설정 화면이 어디야", "안내 시작 알려줘", "2번 알려줘",
             "편의점 말고 약국 어디야", "편의점 어디야 어디야",
             "편의점 알려주지 마. 서울역 어디야",
+            "그거 알려줘", "그거 알려주세요", "카페 영업시간 알려줘",
         )) {
             assertNull(phrase, selectAndroidVoiceAction(listOf(phrase), floatArrayOf(0.9f), allowBareDestinationIndex = true))
         }

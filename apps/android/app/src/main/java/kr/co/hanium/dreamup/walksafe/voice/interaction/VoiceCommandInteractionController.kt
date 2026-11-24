@@ -521,6 +521,10 @@ internal class VoiceCommandInteractionController(
         } else if (kr.co.hanium.dreamup.walksafe.navigation.isLocationDescriptionRequest(recognized)) {
             "${kr.co.hanium.dreamup.walksafe.navigation.LOCATION_DESCRIPTION_UNSUPPORTED_KO} ${unrecognizedCommandHintKo()}" +
                 locationRecheckOfferKo()
+        } else if (compactVoicePhrase(recognized).let { it == "그거알려줘" || it == "그거알려주세요" } &&
+            ui.homeContextAvailable() && ui.pendingDestination() == null && !dialog().hasHomeLease()
+        ) {
+            "어떤 장소를 찾으세요? 음성 명령 버튼을 누르고 ‘약국 찾아줘’처럼 말씀해 주세요."
         } else {
             "못 알아들었습니다. ${unrecognizedCommandHintKo()}"
         }

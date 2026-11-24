@@ -57,6 +57,25 @@ class DestinationSearchControllerTest {
         assertEquals(10, captured.results.size)
     }
 
+    @Test fun spokenCategoryWithParticleSearchesNearbyButOnlyOffersACandidate() {
+        val phrase = "가장 가까운 병원이 어디예요?"
+        val query = "가장 가까운 병원"
+        val action = selectAndroidVoiceAction(listOf(phrase), floatArrayOf(.788f))
+        assertEquals(AndroidVoiceAction.SearchDestination(query), action)
+        val f = Fixture()
+        f.query = (action as AndroidVoiceAction.SearchDestination).query
+        val hospital = candidate(1).copy(name = "시험 병원")
+        f.response = DestinationSearchResponse("fixture", query, listOf(hospital))
+        f.controller.requestVoiceResults(f.query)
+        f.startLocatedSearch()
+        assertEquals(Request(f.session, query, 10, RoutePoint(fix().latitude, fix().longitude)), f.requests.single())
+        f.runWorker()
+        f.runUi()
+        val page = f.offered.single()
+        assertTrue(page.voicePrompt().contains(hospital.name))
+        assertFalse(page.onCommand(DestinationSearchVoiceCommand.SelectCandidate(1)).accepted)
+    }
+
     @Test fun repeatedSearchSharesThePendingLocationButOnlyLatestQueryIsSent() {
         val f = Fixture()
         assertTrue(f.controller.search(true))
