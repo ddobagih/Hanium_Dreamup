@@ -18,19 +18,19 @@ class RouteInformationCueExpiryRegressionTest {
         assertFalse(navigator.reserveInformation(information, 1_000L))
         assertTrue(navigator.reserveInstruction(action))
         assertFalse(navigator.reserveInformation(information, 1_100L))
-        navigator.acknowledgeInstruction(action, 1_700L)
+        navigator.acknowledgeInstruction(action, 2_200L)
         assertFalse("information cannot precede the actual completion that enabled it",
-            navigator.isInformationCurrent(information, 1_699L))
-        assertFalse(navigator.isInstructionCurrent(action, 1_700L, facing(1_700L)))
-        assertTrue(navigator.isInformationCurrent(information, 1_700L))
-        assertTrue(navigator.reserveInformation(information, 1_700L))
-        assertFalse(navigator.reserveInformation(information, 1_700L))
-        assertTrue(navigator.isInformationCurrent(information, 1_800L))
+            navigator.isInformationCurrent(information, 2_199L))
+        assertFalse(navigator.isInstructionCurrent(action, 2_200L, facing(2_200L)))
+        assertTrue(navigator.isInformationCurrent(information, 2_200L))
+        assertTrue(navigator.reserveInformation(information, 2_200L))
+        assertFalse(navigator.reserveInformation(information, 2_200L))
+        assertTrue(navigator.isInformationCurrent(information, 2_300L))
         navigator.finishInformation(information)
-        assertFalse(navigator.isInformationCurrent(information, 1_800L))
-        assertFalse(navigator.reserveInformation(information, 1_800L))
+        assertFalse(navigator.isInformationCurrent(information, 2_300L))
+        assertFalse(navigator.reserveInformation(information, 2_300L))
         assertEquals(1_000L, action.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, action.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, action.speechCueToken?.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test
@@ -98,15 +98,15 @@ class RouteInformationCueExpiryRegressionTest {
         val navigator = navigator()
         val action = offer(navigator)
         val information = complete(navigator, action)
-        val changed = navigator.update(fix(1_800L), 1_800L, false,
-            facingObservation = RouteFacingObservation(180.0, 5.0, 1_800L))
+        val changed = navigator.update(fix(2_300L), 2_300L, false,
+            facingObservation = RouteFacingObservation(180.0, 5.0, 2_300L))
         assertFalse(changed.cancelStaleNavigationSpeech)
         assertNotNull(navigator.currentRouteMatch())
-        assertTrue(navigator.isInformationCurrent(information, 1_800L))
-        assertTrue(navigator.reserveInformation(information, 1_800L))
+        assertTrue(navigator.isInformationCurrent(information, 2_300L))
+        assertTrue(navigator.reserveInformation(information, 2_300L))
         assertFalse(information.message.contains("시 방향"))
         assertFalse(information.message.contains("꺾으세요"))
-        assertEquals(1_500L, action.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, action.speechCueToken?.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test

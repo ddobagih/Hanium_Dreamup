@@ -5,13 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.atan2
 
-/** Only the route compass's positive field-strength allowance changes. Lower strength,
- * inclination, time, source quality and strict chest/PDR policy keep their existing contracts.
+/** The route compass admits positive field strength through 150 µT. Lower strength,
+ * inclination, source quality and strict chest/PDR policy keep their existing contracts.
  */
 class RouteCompassMagneticUpperBoundRegressionTest {
     @Test
-    fun normalInclinationBetweenTheOldAndNewUpperBoundsProducesAFreshFallback() {
-        for (strength in listOf(63.0, 70.0, 79.99, 80.0)) {
+    fun normalInclinationAtOrBelowTheUpperBoundProducesAFreshFallback() {
+        for (strength in listOf(63.0, 80.0, 100.0, 149.99, 150.0)) {
             val result = fallback(strength)
             assertEquals("strength=$strength", RouteCompassHeadingReason.VALID, result.reason)
             val observation = requireNotNull(result.observation)
@@ -38,7 +38,7 @@ class RouteCompassMagneticUpperBoundRegressionTest {
                 NOW * NS_PER_MS, EarthOrientationAccuracy.HIGH, receipt)
         }
         state.admit(RouteCompassStream.GRAVITY, gravity(NOW), NOW)
-        state.admit(RouteCompassStream.MAGNETIC_FIELD, magnetic(70.0, NOW), NOW)
+        state.admit(RouteCompassStream.MAGNETIC_FIELD, magnetic(150.0, NOW), NOW)
 
         val result = state.evaluate(NOW, reference)
         assertEquals(RouteCompassHeadingReason.VALID, result.reason)
@@ -56,13 +56,13 @@ class RouteCompassMagneticUpperBoundRegressionTest {
             RotationMatrix3(1f, 0f, 0f, 0f, 0f, -1f, 0f, 1f, 0f),
             NOW, 5f, EarthOrientationAccuracy.HIGH), 0.0, NOW)
         assertNotNull(primary.observation)
-        for (strength in listOf(70.0, 80.0)) {
+        for (strength in listOf(149.99, 150.0)) {
             val checked = RouteCompassHeading.crossCheckMagneticField(primary,
                 magnetic(strength, NOW), reference, NOW)
             assertEquals(primary.observation, checked.observation)
             assertNull(checked.checkEvidence?.rejectedCheck)
         }
-        for (strength in listOf(80.01, 100.0, 150.0)) {
+        for (strength in listOf(150.01, 200.0)) {
             val checked = RouteCompassHeading.crossCheckMagneticField(primary,
                 magnetic(strength, NOW), reference, NOW)
             assertEquals(RouteCompassHeadingReason.VALID, checked.reason)
@@ -72,8 +72,8 @@ class RouteCompassMagneticUpperBoundRegressionTest {
     }
 
     @Test
-    fun valuesAboveTheRaisedUpperLimitStillRejectTheFallback() {
-        for (strength in listOf(80.01, 100.0, 150.0)) {
+    fun valuesAboveTheAbsoluteUpperLimitRejectTheFallback() {
+        for (strength in listOf(150.01, 200.0)) {
             val result = fallback(strength)
             assertStrengthRejected(result)
             assertEquals(strength, requireNotNull(result.checkEvidence?.magneticFieldMicrotesla), 0.00001)
@@ -87,10 +87,10 @@ class RouteCompassMagneticUpperBoundRegressionTest {
     }
 
     @Test
-    fun theAbsoluteFifteenToOneHundredMicroteslaRangeDoesNotExpand() {
+    fun theAbsoluteBoundsAreIndependentOfTheExpectedStrength() {
         assertEquals(RouteCompassHeadingReason.VALID,
-            fallback(100.0, reference.copy(expectedFieldStrengthMicrotesla = 70.0)).reason)
-        assertStrengthRejected(fallback(100.01, reference.copy(expectedFieldStrengthMicrotesla = 70.0)))
+            fallback(150.0, reference.copy(expectedFieldStrengthMicrotesla = 70.0)).reason)
+        assertStrengthRejected(fallback(150.01, reference.copy(expectedFieldStrengthMicrotesla = 70.0)))
         assertEquals(RouteCompassHeadingReason.VALID,
             fallback(15.0, reference.copy(expectedFieldStrengthMicrotesla = 20.0)).reason)
         assertStrengthRejected(fallback(14.99, reference.copy(expectedFieldStrengthMicrotesla = 20.0)))
@@ -121,7 +121,7 @@ class RouteCompassMagneticUpperBoundRegressionTest {
 
     @Test
     fun theLatestStrongFieldCannotHideBehindAnOlderNormalPairOrItsLateArrival() {
-        for (strength in listOf(100.0, 150.0)) for (lateNormal in listOf(false, true)) {
+        for (strength in listOf(150.01, 200.0)) for (lateNormal in listOf(false, true)) {
             val state = RouteCompassSensorState().apply {
                 start(1, 0L, setOf(RouteCompassStream.GRAVITY, RouteCompassStream.MAGNETIC_FIELD))
             }

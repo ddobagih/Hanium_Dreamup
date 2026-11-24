@@ -93,12 +93,12 @@ class RouteCompassSensorLifecycleTest {
         state.fallbackInputs(1, 100L)
         assertEquals(RouteFacingSource.ROTATION_VECTOR, state.evaluate(150L, reference).observation?.source)
         // RV stops; gravity/magnetic keep arriving.
-        for (at in 200L..700L step 50L) state.fallbackInputs(1, at)
-        val fallback = state.evaluate(700L, reference)
+        for (at in 200L..1_150L step 50L) state.fallbackInputs(1, at)
+        val fallback = state.evaluate(1_150L, reference)
         assertEquals(RouteCompassHeadingReason.VALID, fallback.reason)
         assertEquals(RouteFacingSource.GRAVITY_MAGNETIC, fallback.observation?.source)
-        state.rv(1, 720L)
-        assertEquals(RouteFacingSource.ROTATION_VECTOR, state.evaluate(730L, reference).observation?.source)
+        state.rv(1, 1_170L)
+        assertEquals(RouteFacingSource.ROTATION_VECTOR, state.evaluate(1_180L, reference).observation?.source)
     }
 
     @Test
@@ -131,7 +131,7 @@ class RouteCompassSensorLifecycleTest {
         state.rv(1, 100L)
         state.fallbackInputs(1, 100L)
         assertEquals(100L, state.firstReceiptAt(RouteCompassStream.ROTATION_VECTOR))
-        assertEquals(RouteCompassHeadingReason.STALE, state.evaluate(700L, reference).reason)
+        assertEquals(RouteCompassHeadingReason.STALE, state.evaluate(1_101L, reference).reason)
         assertFalse(state.reregistrationDue(2_000L))
         assertEquals(RouteCompassHeadingReason.SENSOR_STALLED, state.evaluate(2_101L, reference).reason)
         assertTrue(state.reregistrationDue(2_101L))
@@ -193,9 +193,9 @@ class RouteCompassSensorLifecycleTest {
         val state = RouteCompassSensorState()
         state.start(1, 0L, all)
         state.rv(1, 100L)
-        state.onVector(1, RouteCompassStream.MAGNETIC_FIELD, magnetic.copy(y = -120.0, z = -90.0, observedAtMs = 100L), 100L)
+        state.onVector(1, RouteCompassStream.MAGNETIC_FIELD, magnetic.copy(y = -128.0, z = -96.0, observedAtMs = 100L), 100L)
         assertTrue(requireNotNull(state.evaluate(110L, reference).observation).magneticFieldSuspect)
-        state.onVector(1, RouteCompassStream.MAGNETIC_FIELD, magnetic.copy(observedAtMs = 150L), 150L)
+        state.onVector(1, RouteCompassStream.MAGNETIC_FIELD, magnetic.copy(y = -120.0, z = -90.0, observedAtMs = 150L), 150L)
         assertFalse(requireNotNull(state.evaluate(160L, reference).observation).magneticFieldSuspect)
     }
 

@@ -19,7 +19,7 @@ class RouteFacingInFlightRevocationRegressionTest {
         assertTrue(playing.instruction.orEmpty().contains("약 12시 방향"))
         assertTrue(navigator.reserveInstruction(playing))
         // The first unconfirmed nominal edge at 1,100ms starts the fixed GRACE.
-        // The later null must not renew that origin or the original 500ms sensor lease.
+        // The later null must not renew that origin or the original 1,000ms sensor lease.
         val edge = facing(1_100L, 80.0)
         val edgeQuality = RouteFacingGuidance.evaluate(
             requireNotNull(playing.routeAlignmentDiagnostic?.bearingDegreesTrueNorth), edge, 1_100L,
@@ -36,7 +36,7 @@ class RouteFacingInFlightRevocationRegressionTest {
         assertEquals("guidance_in_flight", manual.reason)
         assertNull(manual.instruction)
         assertEquals(1_000L, playing.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, playing.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, playing.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         assertTrue(navigator.isInstructionCurrent(playing, 1_200L, null))
         assertFalse(navigator.reserveInstruction(playing))
         assertEquals(1_100L, navigator.currentDirectionGraceSnapshot()?.onsetElapsedRealtimeMs)

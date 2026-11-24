@@ -9,9 +9,9 @@ import org.junit.Test
 class RouteNavigatorMagneticRecoveryProbeTest {
     @Test fun currentMagneticAnomalyGivesItsRecoveryActionAfterTheOriginalGrace() {
         val nav = navigator()
-        assertWaiting(update(nav, 1_000L, checked(1_000L, 100.0)))
-        assertWaiting(update(nav, 2_499L, checked(2_499L, 100.0)))
-        val result = checked(2_500L, 100.0)
+        assertWaiting(update(nav, 1_000L, checked(1_000L, 160.0)))
+        assertWaiting(update(nav, 2_499L, checked(2_499L, 160.0)))
+        val result = checked(2_500L, 160.0)
         assertAnomaly(result, 2_500L)
         val cue = update(nav, 2_500L, result)
         assertNotNull(nav.currentAcceptedRouteMatchFor(2_500L))
@@ -23,9 +23,9 @@ class RouteNavigatorMagneticRecoveryProbeTest {
 
     @Test fun initialClosestRoutePointReferenceAlsoExplainsMagneticRecovery() {
         val nav = navigator(join = true)
-        assertWaiting(update(nav, 1_000L, checked(1_000L, 100.0), join = true))
-        assertWaiting(update(nav, 2_499L, checked(2_499L, 100.0), join = true))
-        val result = checked(2_500L, 100.0)
+        assertWaiting(update(nav, 1_000L, checked(1_000L, 160.0), join = true))
+        assertWaiting(update(nav, 2_499L, checked(2_499L, 160.0), join = true))
+        val result = checked(2_500L, 160.0)
         assertAnomaly(result, 2_500L)
         val cue = update(nav, 2_500L, result, join = true)
         assertTrue(nav.isWaitingForInitialRouteJoin())
@@ -36,12 +36,12 @@ class RouteNavigatorMagneticRecoveryProbeTest {
         assertTrue(nav.isInstructionCurrent(cue, 2_500L, result.observation))
     }
 
-    @Test fun normalFieldKeepsTheMeasuredClockAndDistance() = assertClock(checked(1_000L, 50.0))
+    @Test fun fieldAtTheUpperBoundKeepsTheMeasuredClockAndDistance() = assertClock(checked(1_000L, 150.0))
 
     @Test fun absentMagneticSensorDoesNotInventAnAnomaly() = assertClock(checked(1_000L, null))
 
     @Test fun expiredAnomalousMagneticSampleDoesNotOverrideFreshRotationVector() =
-        assertClock(checked(1_000L, 100.0, magneticAt = 499L))
+        assertClock(checked(1_500L, 160.0, magneticAt = 499L), at = 1_500L)
 
     @Test fun normalFieldPreservesTheUnconfirmedClosestPointClockReference() {
         val nav = navigator(join = true)
@@ -65,7 +65,7 @@ class RouteNavigatorMagneticRecoveryProbeTest {
         val clock = update(nav, 1_000L, checked(1_000L, 50.0))
         assertEquals(RouteFacingExpression.CLOCK, clock.facingDiagnostic?.expression)
         assertTrue(nav.reserveInstruction(clock))
-        val bad = checked(1_100L, 100.0)
+        val bad = checked(1_100L, 160.0)
         val interrupted = update(nav, 1_100L, bad)
         assertEquals("guidance_in_flight", interrupted.reason)
         assertNull(interrupted.instruction)
@@ -73,28 +73,28 @@ class RouteNavigatorMagneticRecoveryProbeTest {
         assertEquals(2_600L, nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
         assertTrue(nav.isInstructionCurrent(clock, 1_100L, bad.observation))
         assertEquals(RouteDirectionGraceAuthorization.NORMAL_PENDING, nav.currentDirectionGraceSnapshot()?.authorizationKind)
-        val retained = update(nav, 2_599L, checked(2_599L, 100.0))
+        val retained = update(nav, 2_599L, checked(2_599L, 160.0))
         assertEquals("guidance_in_flight", retained.reason)
         assertFalse(retained.cancelStaleNavigationSpeech)
-        val problem = update(nav, 2_600L, checked(2_600L, 100.0))
+        val problem = update(nav, 2_600L, checked(2_600L, 160.0))
         assertTrue(problem.cancelStaleNavigationSpeech)
         assertRecoveryOnly(problem)
     }
 
-    private fun assertClock(result: RouteCompassHeadingResult) {
+    private fun assertClock(result: RouteCompassHeadingResult, at: Long = 1_000L) {
         assertEquals(RouteCompassHeadingReason.VALID, result.reason)
         assertFalse(requireNotNull(result.observation).magneticFieldSuspect)
-        assertEquals(12, RouteFacingGuidance.evaluate(0.0, result.observation, 1_000L).clockHour)
+        assertEquals(12, RouteFacingGuidance.evaluate(0.0, result.observation, at).clockHour)
         val nav = navigator()
-        val cue = update(nav, 1_000L, result)
+        val cue = update(nav, at, result)
         val text = requireNotNull(cue.instruction)
-        assertNotNull(nav.currentAcceptedRouteMatchFor(1_000L))
+        assertNotNull(nav.currentAcceptedRouteMatchFor(at))
         assertEquals(RouteFacingExpression.CLOCK, cue.facingDiagnostic?.expression)
         assertTrue(text, text.contains("약 12시 방향"))
         assertTrue(text, text.contains("약 50미터"))
         assertFalse(text, text.contains("자석") || text.contains("금속"))
         assertTrue(nav.reserveInstruction(cue))
-        assertTrue(nav.isInstructionCurrent(cue, 1_000L, result.observation))
+        assertTrue(nav.isInstructionCurrent(cue, at, result.observation))
     }
 
     private fun assertAnomaly(result: RouteCompassHeadingResult, at: Long) {

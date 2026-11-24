@@ -137,20 +137,20 @@ class WalkingSpeechContinuityReviewTest {
             assertEquals(cue,read<RouteSpeechCueToken>(f.navigator,"completedSpeechCue"))
         } finally {f.output.closeActuator()}
     }
-    @Test fun sixHundredMsQueuedStartUsesActualFreshSameDirectionWithoutRestamping() {
+    @Test fun twelveHundredMsQueuedStartUsesActualFreshSameDirectionWithoutRestamping() {
         val f=Fixture(15.0,12.0,5.0)
         try {
             val action=f.startWithNativeIntro();f.connectCompassEvents()
             val cue:RouteSpeechCueToken=read(f.navigator,"pendingSpeechCue")
             val before=f.native.stops
-            repeat(2) {f.clock.advanceBy(300);f.headingTick(5.0)}
+            repeat(4) {f.clock.advanceBy(300);f.headingTick(5.0)}
             assertTrue(f.clock.now>requireNotNull(cue.facingValidUntilElapsedRealtimeMs))
             assertEquals(before,f.native.stops)
             f.native.start(action.id)
             assertEquals(before,f.native.stops)
             assertFalse(f.navigator.isDirectionRecheckPending())
             assertEquals(cue,read<RouteSpeechCueToken>(f.navigator,"pendingSpeechCue"))
-            assertEquals(requireNotNull(cue.facingObservedAtElapsedRealtimeMs)+500L,cue.facingValidUntilElapsedRealtimeMs)
+            assertEquals(requireNotNull(cue.facingObservedAtElapsedRealtimeMs)+1_000L,cue.facingValidUntilElapsedRealtimeMs)
             f.native.done(action.id)
             assertEquals(cue,read<RouteSpeechCueToken>(f.navigator,"completedSpeechCue"))
         } finally {f.output.closeActuator()}

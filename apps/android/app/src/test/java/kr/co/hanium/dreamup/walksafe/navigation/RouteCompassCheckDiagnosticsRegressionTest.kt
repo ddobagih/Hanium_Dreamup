@@ -39,16 +39,16 @@ class RouteCompassCheckDiagnosticsRegressionTest {
 
     @Test
     fun magneticStrengthRejectionKeepsMeasuredAndExpectedFieldFacts() {
-        val result = fallback(sample(0.0, -80.0, -60.0))
+        val result = fallback(sample(0.0, -128.0, -96.0))
         assertNull(result.observation)
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY, result.reason)
         val diagnostic = RouteGuidanceDiagnostics.compassState(result, NOW)
         assertEquals("GRAVITY_MAGNETIC", diagnostic["compass_source"])
         assertEquals("MAGNETIC_FIELD_STRENGTH", diagnostic["compass_rejected_check"])
-        assertEquals(100, diagnostic["magnetic_field_ut"])
+        assertEquals(160, diagnostic["magnetic_field_ut"])
         assertEquals(50, diagnostic["expected_magnetic_field_ut"])
-        assertEquals(50, diagnostic["magnetic_field_deviation_ut"])
-        assertEquals(30, diagnostic["magnetic_field_allowance_ut"])
+        assertEquals(110, diagnostic["magnetic_field_deviation_ut"])
+        assertEquals(100, diagnostic["magnetic_field_allowance_ut"])
         assertNull(diagnostic["magnetic_horizontal_permille"])
     }
 
@@ -66,13 +66,14 @@ class RouteCompassCheckDiagnosticsRegressionTest {
 
     @Test
     fun acceptedFallbackKeepsCheckedFieldAndRearAxisFacts() {
-        val result = fallback(sample(0.0, -40.0, -30.0))
+        val result = fallback(sample(0.0, -120.0, -90.0))
         assertEquals(RouteCompassHeadingReason.VALID, result.reason)
         val diagnostic = RouteGuidanceDiagnostics.compassState(result, NOW)
         assertEquals("GRAVITY_MAGNETIC", diagnostic["compass_source"])
         assertNull(diagnostic["compass_rejected_check"])
         assertEquals(1_000, diagnostic["rear_horizontal_permille"])
-        assertEquals(50, diagnostic["magnetic_field_ut"])
+        assertEquals(150, diagnostic["magnetic_field_ut"])
+        assertEquals(100, diagnostic["magnetic_field_allowance_ut"])
         assertEquals(600, diagnostic["magnetic_horizontal_permille"])
         assertNull(diagnostic["reported_heading_accuracy_deg"])
     }

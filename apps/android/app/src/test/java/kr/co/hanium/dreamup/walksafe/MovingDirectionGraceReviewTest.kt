@@ -83,13 +83,13 @@ class MovingDirectionGraceReviewTest {
             f.native.done(action.id);assertEquals(cue,read<RouteSpeechCueToken>(f.navigator,"completedSpeechCue"))
         } finally {f.output.closeActuator()}
     }
-    @Test fun actualFreshNormalDirectionAllowsSixHundredMsQueuedStartWithoutInventingABadEpisode() {
+    @Test fun actualFreshNormalDirectionAllowsTwelveHundredMsQueuedStartWithoutInventingABadEpisode() {
         val f=Fixture(15.0,12.0)
         try {
             val action=f.startWithNativeIntro();f.connectCompassEvents();val before=f.native.stops
             val cue:RouteSpeechCueToken=read(f.navigator,"pendingSpeechCue")
             val originalDeadline=requireNotNull(cue.facingValidUntilElapsedRealtimeMs)
-            repeat(2){f.clock.advanceBy(300);f.headingTick(0.0,12.0)}
+            repeat(4){f.clock.advanceBy(300);f.headingTick(0.0,12.0)}
             assertTrue(f.clock.now>originalDeadline)
             assertEquals(before,f.native.stops);f.native.start(action.id);assertEquals(before,f.native.stops)
             assertEquals(originalDeadline,read<RouteSpeechCueToken>(f.navigator,"pendingSpeechCue").facingValidUntilElapsedRealtimeMs)

@@ -16,7 +16,7 @@ class RouteClockSectorBoundaryRegressionTest {
         assertEquals(RouteClockReferenceKind.NOMINAL_TREND_CLOCK, confirmed.facingDiagnostic?.clockReferenceKind)
         assertNoRange(confirmed.instruction)
         assertEquals(1_000L, original.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, original.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, original.speechCueToken?.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test fun actualWalkingSwayAcrossPrecisionEdgesKeepsOneRepresentativeClock() {
@@ -48,7 +48,7 @@ class RouteClockSectorBoundaryRegressionTest {
             assertEquals("lost=$lost", "12", clock(nav.currentGuidance(1_100L, lost)?.instruction))
             assertEquals("lost=$lost", "1", clock(nav.currentGuidance(1_200L, facing(1_200L, 60.0))?.instruction))
             assertEquals(1_000L, original.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-            assertEquals(1_500L, original.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+            assertEquals(2_000L, original.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         }
     }
 

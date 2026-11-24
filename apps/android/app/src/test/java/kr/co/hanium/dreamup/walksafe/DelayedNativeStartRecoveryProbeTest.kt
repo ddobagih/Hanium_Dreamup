@@ -33,12 +33,12 @@ class DelayedNativeStartRecoveryProbeTest {
             val oldIds = mutableListOf<String>()
             repeat(failures) { index ->
                 val oldToken: RouteSpeechCueToken = read(f.navigator, "pendingSpeechCue")
-                assertTrue(requireNotNull(oldToken.facingObservedAtElapsedRealtimeMs) in (f.clock.now - 500)..f.clock.now)
-                assertEquals(requireNotNull(oldToken.facingObservedAtElapsedRealtimeMs) + 500L, oldToken.facingValidUntilElapsedRealtimeMs)
-                f.clock.advanceBy(300)
-                f.face()
-                f.clock.advanceBy(300)
-                f.face() // Real new GOOD supports the same packet without changing its original lease.
+                assertTrue(requireNotNull(oldToken.facingObservedAtElapsedRealtimeMs) in (f.clock.now - 1_000)..f.clock.now)
+                assertEquals(requireNotNull(oldToken.facingObservedAtElapsedRealtimeMs) + 1_000L, oldToken.facingValidUntilElapsedRealtimeMs)
+                repeat(4) {
+                    f.clock.advanceBy(300)
+                    f.face() // Real new GOOD supports the same packet without changing its original lease.
+                }
                 val stopsBefore = f.native.stops
                 assertTrue(f.clock.now > requireNotNull(oldToken.facingValidUntilElapsedRealtimeMs))
                 f.native.start(action.id)
@@ -59,7 +59,7 @@ class DelayedNativeStartRecoveryProbeTest {
                 f.trace += "NATIVE_ERROR_${index + 1}@${f.clock.now}:cue=${oldToken.cueRevision}"
                 val before = f.native.spoken.size
                 // This probe assumes stable GOOD facing during native synthesis recovery.
-                // Supply new sensor observations within the real 500 ms lease instead of creating
+                // Supply new sensor observations within the real 1,000 ms lease instead of creating
                 // an unrelated direction-loss episode while the two-second retry timer runs.
                 repeat(7) {
                     f.clock.advanceBy(250)

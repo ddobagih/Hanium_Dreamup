@@ -33,8 +33,8 @@ class RouteFacingInFlightAngleReversalRegressionTest {
                 assertFalse(confirmed.instruction.orEmpty().contains("사이 방향"))
                 assertEquals(RouteClockReferenceKind.NOMINAL_TREND_CLOCK, confirmed.facingDiagnostic?.clockReferenceKind)
                 assertTrue(nav.reserveInstruction(confirmed))
-                assertTrue(nav.isInstructionCurrent(confirmed, 1_700L, nextObservation))
-                assertFalse(nav.isInstructionCurrent(confirmed, 1_701L, nextObservation))
+                assertTrue(nav.isInstructionCurrent(confirmed, 2_200L, nextObservation))
+                assertFalse(nav.isInstructionCurrent(confirmed, 2_201L, nextObservation))
             }
             assertFalse(turned.instruction?.contains("약 12시 방향") == true)
             assertFalse(nav.reserveInstruction(ahead))
@@ -72,8 +72,8 @@ class RouteFacingInFlightAngleReversalRegressionTest {
             assertEquals(RouteClockReferenceKind.REPORTED_ERROR, reversed.facingDiagnostic?.clockReferenceKind)
             assertFalse(nav.reserveInstruction(side))
             assertTrue(nav.reserveInstruction(reversed))
-            assertTrue(nav.isInstructionCurrent(reversed, 1_700L, facing(1_200L, flipped)))
-            assertFalse(nav.isInstructionCurrent(reversed, 1_701L, facing(1_200L, flipped)))
+            assertTrue(nav.isInstructionCurrent(reversed, 2_200L, facing(1_200L, flipped)))
+            assertFalse(nav.isInstructionCurrent(reversed, 2_201L, facing(1_200L, flipped)))
         }
     }
 

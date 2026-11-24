@@ -98,31 +98,31 @@ class RouteDirectionClaimObservationTest {
     @Test fun staleObservationReadsCannotResetClockConfirmationOrRenewPositionEvidence() {
         val nav = navigator()
         offer(nav)
-        assertFalse(nav.hasInvalidatedDirectionClaim(1_500L, facing(1_000L)))
-        assertTrue(nav.hasInvalidatedDirectionClaim(1_501L, facing(1_000L)))
+        assertFalse(nav.hasInvalidatedDirectionClaim(2_000L, facing(1_000L)))
+        assertTrue(nav.hasInvalidatedDirectionClaim(2_001L, facing(1_000L)))
         assertFalse(nav.isDirectionRecheckPending())
         assertNotNull(nav.currentAcceptedRouteMatchFor(1_000L))
-        assertNull(nav.currentAcceptedRouteMatchFor(1_501L))
+        assertNull(nav.currentAcceptedRouteMatchFor(2_001L))
         // If the stale read cleared the confirmed sector, this first 3 o'clock sample would
         // incorrectly be spoken immediately instead of waiting for a distinct second sample.
-        val held = requireNotNull(nav.currentGuidance(1_502L, facing(1_502L, 0.0)))
+        val held = requireNotNull(nav.currentGuidance(2_002L, facing(2_002L, 0.0)))
         assertClock(held, 12)
-        assertFalse(nav.isInstructionCurrent(held, 1_502L, facing(1_502L, 0.0)))
-        assertClock(requireNotNull(nav.currentGuidance(1_550L, facing(1_502L, 0.0))), 12)
-        assertClock(requireNotNull(nav.currentGuidance(1_600L, facing(1_600L, 0.0))), 3)
+        assertFalse(nav.isInstructionCurrent(held, 2_002L, facing(2_002L, 0.0)))
+        assertClock(requireNotNull(nav.currentGuidance(2_050L, facing(2_002L, 0.0))), 12)
+        assertClock(requireNotNull(nav.currentGuidance(2_100L, facing(2_100L, 0.0))), 3)
     }
 
     @Test fun anExpiredStartLeaseDoesNotMakeFreshSupportingObservationsInvalid() {
         val nav = navigator()
         val playing = offer(nav)
         assertTrue(nav.reserveInstruction(playing))
-        assertFalse(nav.hasInvalidatedDirectionClaim(1_501L, facing(1_501L)))
-        assertFalse(nav.hasInvalidatedDirectionClaim(2_000L, facing(2_000L)))
-        val continuing = requireNotNull(nav.retryGuidance(2_000L, facing(2_000L)))
+        assertFalse(nav.hasInvalidatedDirectionClaim(2_001L, facing(2_001L)))
+        assertFalse(nav.hasInvalidatedDirectionClaim(2_100L, facing(2_100L)))
+        val continuing = requireNotNull(nav.retryGuidance(2_100L, facing(2_100L)))
         assertEquals("guidance_in_flight", continuing.reason)
         assertFalse(continuing.cancelStaleNavigationSpeech)
-        // Playback continuation is distinct from starting a queued token past its 500ms lease.
-        assertFalse(nav.isInstructionCurrent(playing, 2_000L, facing(2_000L)))
+        // Playback continuation is distinct from starting a queued token past its 1,000ms lease.
+        assertFalse(nav.isInstructionCurrent(playing, 2_100L, facing(2_100L)))
     }
 
     @Test fun aCompletedLatestClockClaimStillDetectsLossButUnrelatedScopesDoNot() {

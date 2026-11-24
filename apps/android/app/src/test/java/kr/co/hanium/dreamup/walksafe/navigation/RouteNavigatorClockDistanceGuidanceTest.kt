@@ -28,8 +28,8 @@ class RouteNavigatorClockDistanceGuidanceTest {
                 assertEquals(RouteClockReferenceKind.NOMINAL_TREND_CLOCK, update.facingDiagnostic?.clockReferenceKind)
                 assertTrue(requireNotNull(update.speechCueToken).requiresFacingEvidence)
                 assertTrue(nav.reserveInstruction(update))
-                assertTrue(nav.isInstructionCurrent(update, 1_500L, observation))
-                assertFalse(nav.isInstructionCurrent(update, 1_501L, observation))
+                assertTrue(nav.isInstructionCurrent(update, 2_000L, observation))
+                assertFalse(nav.isInstructionCurrent(update, 2_001L, observation))
                 assertNotNull(nav.currentAcceptedRouteMatchFor(1_000L))
                 assertNull(nav.currentAcceptedRouteMatchFor(1_500L))
                 assertFalse(text, text.contains("뒤로 걸"))
@@ -139,7 +139,7 @@ class RouteNavigatorClockDistanceGuidanceTest {
 
     @Test fun missingAndStaleFacingKeepMeasuredRouteDistanceOnlyAsOverview() {
         for (observation in listOf(null, facing(90.0, 499L))) {
-            val text = requireNotNull(navigator().update(fix(50.0), 1_000L, false,
+            val text = requireNotNull(navigator().update(fix(50.0), 1_500L, false,
                 facingObservation = observation).instruction)
             assertTrue(text, text.contains("사용자 방향을 확인할 수 없어 다음 방향 안내를 보류합니다"))
             assertTrue(text, text.contains("경로를 따라 50m 가면 다음 안내 지점"))

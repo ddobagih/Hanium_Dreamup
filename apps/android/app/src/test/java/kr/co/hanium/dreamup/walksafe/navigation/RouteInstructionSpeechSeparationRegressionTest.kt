@@ -47,18 +47,18 @@ class RouteInstructionSpeechSeparationRegressionTest {
     }
 
     @Test
-    fun shortDirectionStillUsesItsOriginalInclusive500MillisecondLease() {
+    fun shortDirectionStillUsesItsOriginalInclusive1000MillisecondLease() {
         val navigator = navigator()
         val first = navigator.update(fix(1_000L), 1_000L, false,
             facingObservation = facing(1_000L))
         val token = requireNotNull(first.speechCueToken)
         assertTrue(token.requiresFacingEvidence)
         assertEquals(1_000L, token.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, token.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, token.facingValidUntilElapsedRealtimeMs)
         assertTrue(navigator.reserveInstruction(first))
-        assertTrue(navigator.isInstructionCurrent(first, 1_500L, facing(1_500L)))
+        assertTrue(navigator.isInstructionCurrent(first, 2_000L, facing(2_000L)))
         assertFalse("a later fresh heading must not extend the original cue's lease",
-            navigator.isInstructionCurrent(first, 1_501L, facing(1_501L)))
+            navigator.isInstructionCurrent(first, 2_001L, facing(2_001L)))
     }
 
     @Test

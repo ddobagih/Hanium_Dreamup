@@ -95,7 +95,7 @@ class RouteDirectionFunctionalGraceTest {
         assertNumeric(manual)
         val token = requireNotNull(manual.speechCueToken)
         assertEquals(1_000L, token.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, token.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, token.facingValidUntilElapsedRealtimeMs)
         assertNotNull(token.directionGraceEpisodeId)
         assertEquals(1_200L, token.directionGraceStartedAtElapsedRealtimeMs)
         assertEquals(2_700L, token.directionGraceDeadlineElapsedRealtimeMs)
@@ -113,7 +113,7 @@ class RouteDirectionFunctionalGraceTest {
         val queued = nav.update(fix(), 1_000L, false, facingObservation = good(1_000L))
         assertTrue(nav.reserveInstruction(queued))
         assertNull(queued.speechCueToken?.directionGraceEpisodeId)
-        assertFalse(nav.isInstructionCurrent(queued, 1_600L, good(1_600L)))
+        assertFalse(nav.isInstructionCurrent(queued, 2_100L, good(2_100L)))
     }
 
     @Test fun lateSampleGapIsAnchoredAtOriginalLeaseExpiryAndCannotReviveAnAncientDirection() {
@@ -121,8 +121,8 @@ class RouteDirectionFunctionalGraceTest {
         nav.update(fix(), 1_000L, false, facingObservation = good(1_000L))
         val problem = requireNotNull(nav.currentGuidance(4_000L, null))
         assertProblem(problem)
-        assertEquals(1_501L, nav.currentDirectionGraceSnapshot()?.onsetElapsedRealtimeMs)
-        assertEquals(3_001L, nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
+        assertEquals(2_001L, nav.currentDirectionGraceSnapshot()?.onsetElapsedRealtimeMs)
+        assertEquals(3_501L, nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
         assertFalse(requireNotNull(problem.speechCueToken).requiresFacingEvidence)
     }
 

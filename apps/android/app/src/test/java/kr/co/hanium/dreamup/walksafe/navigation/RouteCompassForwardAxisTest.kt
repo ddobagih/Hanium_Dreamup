@@ -39,7 +39,8 @@ class RouteCompassForwardAxisTest {
         val orientation = DeviceEarthOrientation(identity, NOW, 5f, EarthOrientationAccuracy.HIGH)
         fun result(value: DeviceEarthOrientation, now: Long = NOW) =
             RouteCompassHeading.evaluate(value, 0.0, now, forwardAxis = top)
-        assertEquals(RouteCompassHeadingReason.STALE, result(orientation, NOW + 501L).reason)
+        assertEquals(RouteCompassHeadingReason.VALID, result(orientation, NOW + 1_000L).reason)
+        assertEquals(RouteCompassHeadingReason.STALE, result(orientation, NOW + 1_001L).reason)
         assertEquals(RouteCompassHeadingReason.INVALID_TIMESTAMP,
             result(orientation.copy(observedAtElapsedRealtimeMs = NOW + 1L)).reason)
         assertEquals(RouteCompassHeadingReason.QUALITY_LOW,
@@ -68,14 +69,14 @@ class RouteCompassForwardAxisTest {
     @Test
     fun topFallbackCannotWaiveStrengthDipTimeQualityOrHorizontalBasis() {
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY,
-            fallback(gravity(), magnetic(strength = 81.0)).reason)
+            fallback(gravity(), magnetic(strength = 151.0)).reason)
         val badDip = fallback(gravity(), magnetic(dip = 80.0))
         assertEquals(RouteCompassRejectedCheck.MAGNETIC_FIELD_INCLINATION, badDip.checkEvidence?.rejectedCheck)
         assertNull(badDip.observation)
         assertEquals(RouteCompassHeadingReason.QUALITY_LOW,
             fallback(gravity(), magnetic().copy(accuracy = EarthOrientationAccuracy.LOW)).reason)
         assertEquals(RouteCompassHeadingReason.STALE,
-            fallback(gravity(), magnetic(), nowMs = NOW + 501L).reason)
+            fallback(gravity(), magnetic(), nowMs = NOW + 1_001L).reason)
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_MISSING,
             fallback(gravity(), null).reason)
         val nearlyParallel = RouteCompassHeading.evaluateFallback(gravity(), null, magnetic(dip = 87.0),
@@ -106,7 +107,8 @@ class RouteCompassForwardAxisTest {
             magnetic.copy(observedAtMs = NOW + 1L, sensorTimestampNanos = (NOW + 1L) * NS_PER_MS),
             receivedAtNanos = NOW * NS_PER_MS + 999L)
         assertSame("An original future timestamp must still be rejected", magnetic, diagnostic.latestMagneticMeasurement())
-        assertEquals(RouteCompassHeadingReason.STALE, diagnostic.evaluate(NOW + 501L, reference).reason)
+        assertEquals(RouteCompassHeadingReason.VALID, diagnostic.evaluate(NOW + 1_000L, reference).reason)
+        assertEquals(RouteCompassHeadingReason.STALE, diagnostic.evaluate(NOW + 1_001L, reference).reason)
         assertEquals(RouteCompassHeadingReason.SENSOR_STALLED, diagnostic.evaluate(NOW + 2_001L, reference).reason)
     }
 

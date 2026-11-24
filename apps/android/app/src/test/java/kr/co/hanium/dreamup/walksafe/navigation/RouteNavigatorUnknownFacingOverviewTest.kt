@@ -12,7 +12,7 @@ class RouteNavigatorUnknownFacingOverviewTest {
     @Test
     fun unknownFacingSpeaksTheNextTurnAsOverviewWithoutAnExecutableCommand() {
         for (observation in listOf(null, facing(1_000).copy(headingAccuracyDegrees = 31.0), facing(499))) {
-            val update = navigator(turnType = 13).update(fix(), 1_000, false, facingObservation = observation)
+            val update = navigator(turnType = 13).update(fix(), 1_500, false, facingObservation = observation)
             val instruction = requireNotNull(update.instruction)
             assertTrue(instruction, instruction.contains("경로를 따라 150m 가면 다음 안내 지점에는 경로 기준 3시 방향 회전이 있습니다."))
             assertTrue(instruction.contains("방향이 확인되면 안내를 이어갑니다."))

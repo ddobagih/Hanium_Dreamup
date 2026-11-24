@@ -154,7 +154,7 @@ class CurrentRouteClosestApproachBehaviorTest {
         val nav = navigator()
         val first = nav.update(current, 1_000L, false, facingObservation = facing(180.0))
         assertClosestReference(first)
-        assertFalse(nav.isInstructionCurrent(first, 1_600L, facing(180.0)))
+        assertFalse(nav.isInstructionCurrent(first, 2_100L, facing(180.0)))
     }
 
     @Test fun actualMainInstallAndInstalledStartGateAllowApproachBeforeTheOrdinaryStart() {

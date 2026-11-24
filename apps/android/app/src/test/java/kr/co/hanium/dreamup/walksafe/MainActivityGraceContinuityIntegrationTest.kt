@@ -23,7 +23,7 @@ class MainActivityGraceContinuityIntegrationTest {
         call(clock, "advanceBy", 100L); call(f, "headingTick", 340.0, 30.0)
         val first = requireNotNull(navigator.currentDirectionGraceSnapshot())
         assertEquals("GRACE_RETAINED", first.mode.name)
-        call(clock, "advanceBy", 600L); call(f, "headingTick", 340.0, 30.0)
+        call(clock, "advanceBy", 1_000L); call(f, "headingTick", 340.0, 30.0)
         assertEquals("Queued watchdog must not stop before native START", before, field(native, "stops"))
         assertTrue((call(clock, "getNow") as Long) > requireNotNull(cue.facingValidUntilElapsedRealtimeMs))
         call(native, "start", field(action, "id")!!)

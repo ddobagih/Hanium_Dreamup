@@ -35,7 +35,7 @@ class RouteCompassNanosecondReceiptAdmissionRegressionTest {
         state.vector(RouteCompassStream.MAGNETIC_FIELD, magnetic(1_999_000_000L), 1_999_000_000L)
         val before = requireNotNull(state.evaluate(1_999L, reference).observation)
         assertFalse(before.magneticFieldSuspect)
-        state.vector(RouteCompassStream.MAGNETIC_FIELD, magnetic(futureNanos).copy(y = -120.0, z = -90.0), receiptNanos)
+        state.vector(RouteCompassStream.MAGNETIC_FIELD, magnetic(futureNanos).copy(y = -128.0, z = -96.0), receiptNanos)
         val after = requireNotNull(state.evaluate(2_000L, reference).observation)
         assertFalse("known future ns must not become the RV magnetic cross-check", after.magneticFieldSuspect)
         assertEquals(before, after)
@@ -211,9 +211,9 @@ class RouteCompassNanosecondReceiptAdmissionRegressionTest {
     fun impossibleLowRotationCannotStartAFallbackRecoveryEpisode() {
         val state = rotationState()
         state.rotation(futureNanos, receiptNanos, 180.0, EarthOrientationAccuracy.LOW)
-        state.vector(RouteCompassStream.GRAVITY, gravity(2_501_000_000L), 2_501_000_000L)
-        state.vector(RouteCompassStream.MAGNETIC_FIELD, magnetic(2_501_000_000L), 2_501_000_000L)
-        val fallback = requireNotNull(state.evaluate(2_501L, reference).observation)
+        state.vector(RouteCompassStream.GRAVITY, gravity(3_000_000_000L), 3_000_000_000L)
+        state.vector(RouteCompassStream.MAGNETIC_FIELD, magnetic(3_000_000_000L), 3_000_000_000L)
+        val fallback = requireNotNull(state.evaluate(3_000L, reference).observation)
         assertEquals(RouteFacingSource.GRAVITY_MAGNETIC, fallback.source)
         assertNull(fallback.fallbackRecoveryEpisode)
     }
@@ -242,7 +242,7 @@ class RouteCompassNanosecondReceiptAdmissionRegressionTest {
     fun validTimedAnomalousMagneticInputStillMarksTheRotationVectorSuspect() {
         val state = rotationState()
         state.vector(RouteCompassStream.MAGNETIC_FIELD,
-            magnetic(2_000_050_000L).copy(y = -120.0, z = -90.0), receiptNanos)
+            magnetic(2_000_050_000L).copy(y = -128.0, z = -96.0), receiptNanos)
         assertTrue(requireNotNull(state.evaluate(2_000L, reference).observation).magneticFieldSuspect)
     }
 

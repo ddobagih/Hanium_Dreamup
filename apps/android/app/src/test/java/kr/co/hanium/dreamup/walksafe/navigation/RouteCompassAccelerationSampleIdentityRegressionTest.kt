@@ -110,11 +110,11 @@ class RouteCompassAccelerationSampleIdentityRegressionTest {
     }
 
     @Test
-    fun oldestContributingMeasurementStillControlsTheFiveHundredMillisecondFreshness() {
+    fun oldestContributingMeasurementStillControlsTheOneThousandMillisecondFreshness() {
         val window = listOf(rawSample(820L), rawSample(910L), rawSample(now))
-        val atBoundary = requireNotNull(fallback(window, 1_320L).observation)
+        val atBoundary = requireNotNull(fallback(window, 1_820L).observation)
         assertEquals(820L, atBoundary.observedAtElapsedRealtimeMs)
-        val stale = fallback(window, 1_321L)
+        val stale = fallback(window, 1_821L)
         assertNull(stale.observation)
         assertEquals(RouteCompassHeadingReason.STALE, stale.reason)
     }

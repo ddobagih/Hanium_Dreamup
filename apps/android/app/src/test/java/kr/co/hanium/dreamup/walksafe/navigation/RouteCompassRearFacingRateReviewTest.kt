@@ -128,7 +128,7 @@ class RouteCompassRearFacingRateReviewTest {
  @Test fun magneticAnomalyAndActualReversalStillRevokePlaying(){
   for(magnetic in listOf(false,true)){
    val s=state(matrix(),matrix());val nav=navigator();val cue=claimed(nav,1020L,observation(s,1020L))
-   if(magnetic)s.onVector(7,RouteCompassStream.MAGNETIC_FIELD,RouteCompassVectorSample(0.0,0.0,-100.0,1040L,EarthOrientationAccuracy.HIGH),1040L)
+   if(magnetic)s.onVector(7,RouteCompassStream.MAGNETIC_FIELD,RouteCompassVectorSample(0.0,0.0,-160.0,1040L,EarthOrientationAccuracy.HIGH),1040L)
    else s.onRotationVector(7,matrix(180.0),12f,1040L,EarthOrientationAccuracy.HIGH,1040L)
    val f=observation(s,1040L);if(magnetic)assertTrue(f.magneticFieldSuspect)
    assertTrue(nav.hasInvalidatedDirectionClaim(1040L,f))

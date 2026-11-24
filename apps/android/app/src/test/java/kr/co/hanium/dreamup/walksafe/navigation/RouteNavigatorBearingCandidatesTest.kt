@@ -180,7 +180,7 @@ class RouteNavigatorBearingCandidatesTest {
 
     @Test fun validRouteCandidatesDoNotReplaceMissingOrStaleCompassWithMovementCourse() {
         listOf<RouteFacingObservation?>(null, facing(90.0, 499)).forEach { observation ->
-            val result = navigator(straight()).update(fix(500.0, accuracy = 40f), 1_000, false,
+            val result = navigator(straight()).update(fix(500.0, accuracy = 40f), 1_500, false,
                 facingObservation = observation)
             assertTrue(result.instruction?.contains("사용자 방향을 확인할 수 없어 다음 방향 안내를 보류합니다") == true)
             assertFalse(result.instruction?.contains("약 12시 방향") == true)

@@ -52,15 +52,15 @@ class RouteDirectionRecheckGraceTest {
         val nav = navigator()
         val first = nav.update(fix(), 1_000L, false, facingObservation = facing(1_000L))
         assertTrue(nav.reserveInstruction(first))
-        val stale = requireNotNull(nav.retryGuidance(1_501L, facing(1_000L)))
+        val stale = requireNotNull(nav.retryGuidance(2_001L, facing(1_000L)))
         assertEquals("guidance_in_flight", stale.reason)
         assertFalse(stale.cancelStaleNavigationSpeech)
-        assertFalse(nav.isInstructionCurrent(first, 1_501L, facing(1_000L)))
-        assertEquals(1_501L, nav.currentDirectionGraceSnapshot()?.onsetElapsedRealtimeMs)
-        val retained = requireNotNull(nav.retryGuidance(3_000L, facing(1_000L)))
+        assertFalse(nav.isInstructionCurrent(first, 2_001L, facing(1_000L)))
+        assertEquals(2_001L, nav.currentDirectionGraceSnapshot()?.onsetElapsedRealtimeMs)
+        val retained = requireNotNull(nav.retryGuidance(3_500L, facing(1_000L)))
         assertEquals("guidance_in_flight", retained.reason)
         assertFalse(retained.cancelStaleNavigationSpeech)
-        val problem = requireNotNull(nav.retryGuidance(3_001L, facing(1_000L)))
+        val problem = requireNotNull(nav.retryGuidance(3_501L, facing(1_000L)))
         assertTrue(problem.cancelStaleNavigationSpeech)
         assertRecheck(problem)
     }
@@ -108,11 +108,11 @@ class RouteDirectionRecheckGraceTest {
     @Test fun absentAndStaleSamplesOfTheSameSourceDoNotKeepRestartingTheGrace() {
         val nav = navigator()
         nav.update(fix(), 1_000L, false, facingObservation = facing(1_000L))
-        assertRetainedClock(nav, nav.retryGuidance(1_501L, facing(1_000L)), 12, 3_001L)
-        assertRetainedClock(nav, nav.retryGuidance(1_800L, null), 12, 3_001L)
-        assertRetainedClock(nav, nav.retryGuidance(2_100L, facing(1_000L)), 12, 3_001L)
-        assertRetainedClock(nav, nav.retryGuidance(3_000L, null), 12, 3_001L)
-        assertRecheck(requireNotNull(nav.retryGuidance(3_001L, null)))
+        assertRetainedClock(nav, nav.retryGuidance(2_001L, facing(1_000L)), 12, 3_501L)
+        assertRetainedClock(nav, nav.retryGuidance(2_300L, null), 12, 3_501L)
+        assertRetainedClock(nav, nav.retryGuidance(2_600L, facing(1_000L)), 12, 3_501L)
+        assertRetainedClock(nav, nav.retryGuidance(3_500L, null), 12, 3_501L)
+        assertRecheck(requireNotNull(nav.retryGuidance(3_501L, null)))
     }
 
     @Test fun replacingOrClearingTheRouteCannotInheritThePreviousGraceDeadline() {
@@ -188,7 +188,7 @@ class RouteDirectionRecheckGraceTest {
         nav.update(fix(), 1_000L, false, facingObservation = facing(1_000L))
         // Discovering this ancient sample cannot resurrect it for another 1.5 seconds.
         assertRecheck(requireNotNull(nav.retryGuidance(10_900L, null)))
-        assertEquals(3_001L, nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
+        assertEquals(3_501L, nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
         assertNull(nav.retryGuidance(12_400L, null))
         val near = navigator()
         near.update(fix(eastM = 98.0), 1_000L, false, facingObservation = facing(1_000L))
@@ -439,10 +439,10 @@ class RouteDirectionRecheckGraceTest {
         assertFalse(nav.isDirectionRecheckPending())
         assertClock(requireNotNull(nav.retryGuidance(2_100L, facing(2_100L), null, 1_000L)), 12)
         assertFalse(nav.isDirectionRecheckPending())
-        // With no newer sample, the next fault starts from the actual 2600 lease expiry.
-        assertRetainedClock(nav, nav.retryGuidance(3_000L, imprecise(3_000L)), 12, 4_101L)
-        assertRetainedClock(nav, nav.retryGuidance(4_100L, imprecise(4_100L)), 12, 4_101L)
-        assertRecheck(requireNotNull(nav.retryGuidance(4_101L, imprecise(4_101L))))
+        // With no newer sample, the next fault starts from the actual 3100 lease expiry.
+        assertRetainedClock(nav, nav.retryGuidance(3_500L, imprecise(3_500L)), 12, 4_601L)
+        assertRetainedClock(nav, nav.retryGuidance(4_600L, imprecise(4_600L)), 12, 4_601L)
+        assertRecheck(requireNotNull(nav.retryGuidance(4_601L, imprecise(4_601L))))
     }
 
     @Test fun aNewRouteWithoutItsOwnPositionCannotConsumeThePreviousRoutesBadReceipt() {

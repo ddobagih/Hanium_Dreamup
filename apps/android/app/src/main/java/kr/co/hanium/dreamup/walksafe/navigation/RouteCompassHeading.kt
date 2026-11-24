@@ -118,7 +118,7 @@ enum class RouteCompassForwardAxis {
 
 /** Route-only compass policy. The fallback never supplies orientation to AR or fixed-mount PDR. */
 object RouteCompassHeading {
-    private const val MAXIMUM_AGE_MS = 500L
+    internal const val MAXIMUM_AGE_MS = 1_000L
     private const val MAXIMUM_SENSOR_SKEW_MS = 250L
     // Two vectors combined from different moments are allowed to disagree by at most this much
     // device rotation; while turning, the tolerated time difference shrinks accordingly.
@@ -130,6 +130,7 @@ object RouteCompassHeading {
     private const val MAXIMUM_GRAVITY_DEVIATION = 2.5
     private const val MAXIMUM_LINEAR_ACCELERATION = 3.0
     private const val MINIMUM_HORIZONTAL_FIELD_RATIO = 0.1
+    private const val MAXIMUM_FIELD_MICROTESLA = 150.0
     // Route-only dip tolerance: a dip mismatch does not measure horizontal bearing error.
     // Keep the independent horizontal-basis check; strict chest/PDR policy remains separate.
     private const val MAXIMUM_INCLINATION_RESIDUAL_DEGREES = 30.0
@@ -318,7 +319,7 @@ object RouteCompassHeading {
             return if (instant.observation == null) instant else invalid(RouteCompassHeadingReason.GRAVITY_UNSTABLE, instant.checkEvidence)
         }
         // Pair and combine at the window centre, but report the oldest contributing time: the
-        // window is a filter, and its delay counts against the 500 ms freshness limit.
+        // window is a filter, and its delay counts against the route compass freshness limit.
         return evaluateMagneticBasis(
             steady, closest(magneticHistory, steady.observedAtMs), reference, nowMs,
             RouteFacingSource.ACCELEROMETER_MAGNETIC, skewLimitMs, angularRateDegreesPerSecond, forwardAxis,
@@ -456,17 +457,15 @@ object RouteCompassHeading {
 
     private fun isMagneticFieldAnomalous(magnetic: RouteCompassVectorSample, expectedField: Double): Boolean {
         val field = magnetic.norm()
-        return !field.isFinite() || field !in 15.0..100.0 ||
-            abs(field - expectedField) > magneticFieldAllowance(field, expectedField)
+        return !field.isFinite() || field !in 15.0..MAXIMUM_FIELD_MICROTESLA ||
+            (field < expectedField && expectedField - field > magneticFieldAllowance(field, expectedField))
     }
 
-    // Route-only upper-strength tolerance: a stronger field alone does not measure azimuth error.
-    // Keep the lower-strength allowance, absolute range and independent inclination check intact.
-    // This is an admission heuristic, not a claim about the resulting heading's accuracy.
-    private fun magneticFieldAllowance(field: Double, expectedField: Double): Double {
-        val relativeAllowance = if (field > expectedField) 0.60 else 0.25
-        return max(10.0, expectedField * relativeAllowance)
-    }
+    // A stronger field alone does not measure azimuth error. Use the route-only absolute
+    // upper limit; retain the lower-strength allowance and the independent inclination check.
+    private fun magneticFieldAllowance(field: Double, expectedField: Double): Double =
+        if (field > expectedField) max(0.0, MAXIMUM_FIELD_MICROTESLA - expectedField)
+        else max(10.0, expectedField * 0.25)
 
     private fun magneticFieldEvidence(
         evidence: RouteCompassCheckEvidence,

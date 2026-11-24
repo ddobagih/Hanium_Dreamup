@@ -72,7 +72,7 @@ class RouteCompassInclinationAllowanceRegressionTest {
 
     @Test
     fun anOtherwiseAdmissibleDipCannotWaiveStrongFieldOrNearParallelVectors() {
-        val strong = fallback(magnetic(65.0, strength = 81.0))
+        val strong = fallback(magnetic(65.0, strength = 151.0))
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY, strong.reason)
         assertNull(strong.observation)
         assertEquals(RouteCompassRejectedCheck.MAGNETIC_FIELD_STRENGTH, strong.checkEvidence?.rejectedCheck)
@@ -88,7 +88,7 @@ class RouteCompassInclinationAllowanceRegressionTest {
     @Test
     fun aTwentyFiveDegreeResidualCannotWaiveStaleOrLowQualitySources() {
         val stale = RouteCompassHeading.evaluateFallback(
-            gravity(NOW - 501L), null, magnetic(65.0, NOW - 501L), reference, NOW)
+            gravity(0L), null, magnetic(65.0, 0L), reference, NOW + 1L)
         assertEquals(RouteCompassHeadingReason.STALE, stale.reason)
         assertNull(stale.observation)
 
@@ -139,14 +139,14 @@ class RouteCompassInclinationAllowanceRegressionTest {
         state.admitRaw(RouteCompassStream.MAGNETIC_FIELD, magnetic(65.0, 1_200L))
         state.admitRaw(RouteCompassStream.GRAVITY, gravity(1_200L))
         assertValidFallback(state.evaluate(1_200L, reference), 1_200L)
-        assertValidFallback(state.evaluate(1_700L, reference), 1_200L)
-        val expired = state.evaluate(1_701L, reference)
+        assertValidFallback(state.evaluate(2_200L, reference), 1_200L)
+        val expired = state.evaluate(2_201L, reference)
         assertEquals(RouteCompassHeadingReason.STALE, expired.reason)
         assertNull(expired.observation)
 
-        state.admitRaw(RouteCompassStream.MAGNETIC_FIELD, magnetic(65.0, 1_800L))
-        state.admitRaw(RouteCompassStream.GRAVITY, gravity(1_800L))
-        assertValidFallback(state.evaluate(1_800L, reference), 1_800L)
+        state.admitRaw(RouteCompassStream.MAGNETIC_FIELD, magnetic(65.0, 2_300L))
+        state.admitRaw(RouteCompassStream.GRAVITY, gravity(2_300L))
+        assertValidFallback(state.evaluate(2_300L, reference), 2_300L)
     }
 
     @Test

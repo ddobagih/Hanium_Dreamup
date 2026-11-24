@@ -16,7 +16,7 @@ class RouteNavigatorMagneticRecoveryCompletionProbeTest {
         assertEquals(RouteFacingExpression.CLOCK, first.facingDiagnostic?.expression)
         assertNotNull(first.instruction)
         // Deliberately do not reserve/START/DONE this first cue. No turn has been spoken.
-        val bad = checked(2_000L, 100.0)
+        val bad = checked(2_000L, 160.0)
         assertTrue(requireNotNull(bad.observation).magneticFieldSuspect)
         val recovery = update(nav, 2_000L, 20.0, bad)
         assertEquals(RouteAlignmentReason.TURN_PASSAGE_PENDING, recovery.routeAlignmentDiagnostic?.reason)
@@ -64,7 +64,7 @@ class RouteNavigatorMagneticRecoveryCompletionProbeTest {
         }
         // Establish route progress without delivering the earlier approach cue.
         assertNotNull(update(nav, 1_000L, 10.0, checked(1_000L, 50.0, eastFacing = true)).instruction)
-        val bad = checked(2_000L, 100.0)
+        val bad = checked(2_000L, 160.0)
         val recovery = update(nav, 2_000L, 20.0, bad)
         assertEquals(RouteAlignmentReason.TURN_PASSAGE_PENDING, recovery.routeAlignmentDiagnostic?.reason)
         assertTrue(requireNotNull(recovery.instruction).contains("자기장 영향"))

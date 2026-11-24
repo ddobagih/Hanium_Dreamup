@@ -138,11 +138,11 @@ class RouteWalkingDirectionPolicyProbeTest {
         assertEquals(RouteCompassHeadingReason.QUALITY_LOW,
             RouteCompassHeading.evaluateFallback(g,listOf(g),listOf(magnetic(at).copy(accuracy=EarthOrientationAccuracy.LOW)),reference,at,0.0).reason)
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY,
-            RouteCompassHeading.evaluateFallback(g,listOf(g),listOf(magnetic(at).copy(z=-100.0)),reference,at,0.0).reason)
+            RouteCompassHeading.evaluateFallback(g,listOf(g),listOf(magnetic(at).copy(z=-160.0)),reference,at,0.0).reason)
         assertEquals(RouteCompassHeadingReason.GRAVITY_UNSTABLE,
             RouteCompassHeading.evaluateFallback(g.copy(y=13.0),listOf(g),listOf(magnetic(at)),reference,at,0.0).reason)
         assertEquals(RouteCompassHeadingReason.STALE,
-            RouteCompassHeading.evaluateFallback(g,listOf(g),listOf(magnetic(at)),reference,1501L,0.0).reason)
+            RouteCompassHeading.evaluateFallback(g,listOf(g),listOf(magnetic(at)),reference,2001L,0.0).reason)
     }
     private fun state()=RouteCompassSensorState().apply { start(1,900L,RouteCompassStream.entries.toSet()) }
     private fun publish(state:RouteCompassSensorState,now:Long,error:Float=Float.NaN,heading:Double=0.0,
