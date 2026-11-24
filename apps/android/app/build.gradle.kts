@@ -501,6 +501,7 @@ android {
     defaultConfig {
         applicationId = "kr.co.hanium.dreamup.walksafe"
         buildConfigField("boolean", "NO_DEVICE_CHECK", "false")
+        buildConfigField("boolean", "WALKSAFE_LOG_STT_TRANSCRIPT", "false")
         manifestPlaceholders["walkmateLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 36
@@ -552,6 +553,8 @@ android {
         debug {
             applicationIdSuffix = if (noDeviceCheckClone) ".e7nocheck" else ".e7groupedsam"
             buildConfigField("boolean", "NO_DEVICE_CHECK", "$noDeviceCheckClone")
+            val logSttTranscript = noDeviceCheckClone && providers.gradleProperty("walksafe.logSttTranscript").orNull == "true"
+            buildConfigField("boolean", "WALKSAFE_LOG_STT_TRANSCRIPT", "$logSttTranscript")
             if (noDeviceCheckClone) manifestPlaceholders["walkmateLabel"] = "WalkMate 무점검"
             if (developmentReportQueue && !reportQueueEnabled) {
                 // Local development only; reserve 16 MiB beyond automatic storage for explicit reports.

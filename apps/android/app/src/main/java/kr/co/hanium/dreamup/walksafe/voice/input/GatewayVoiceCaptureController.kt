@@ -1,5 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.voice.input
 
+import android.util.Log
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.voice.VoiceInputFailure
 import java.io.File
 import java.util.UUID
@@ -8,6 +10,9 @@ import kr.co.hanium.dreamup.walksafe.network.*
 import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorDecisionToken
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionState
+import org.json.JSONObject
+
+private const val STT_TRANSCRIPT_LOG_TAG = "WalkSafeSttText"
 
 /** Owns one gateway recording/transcription/playback interaction and its temporary resources. */
 internal class GatewayVoiceCaptureController(
@@ -234,6 +239,14 @@ internal class GatewayVoiceCaptureController(
         active: ActiveGatewaySpeechInteraction,
         speechTranscript: GatewaySpeechTranscript,
     ) {
+        if (BuildConfig.WALKSAFE_LOG_STT_TRANSCRIPT && Log.isLoggable(STT_TRANSCRIPT_LOG_TAG, Log.DEBUG)) {
+            val acoustic = speechTranscript.acoustic
+            Log.d(
+                STT_TRANSCRIPT_LOG_TAG,
+                "request_id=${speechTranscript.requestId} confidence=${acoustic.confidence} " +
+                    "execution_allowed=${acoustic.executionAllowed} transcript=${JSONObject.quote(speechTranscript.transcript)}",
+            )
+        }
         if (!speechTranscript.acoustic.executionAllowed) {
             presentation.voiceStatus("음성 품질이 낮아 명령을 실행하지 않았습니다.")
             finishGatewaySpeechInteraction(active)
