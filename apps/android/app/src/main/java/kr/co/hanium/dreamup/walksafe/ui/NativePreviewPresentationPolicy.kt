@@ -56,18 +56,24 @@ internal object NativePreviewPresentationPolicy {
         val deviceFeatureGateRequired = !deviceStage && (input.training || input.pendingPage != null ||
             input.homeVisible || input.page in setOf(NativeUiPage.DESTINATION_SEARCH, NativeUiPage.VOICE_COMMAND))
         val preparationRuntimeRequired = input.prewalkPending || input.pendingPage == NativeUiPage.DESTINATION_CONFIRM
-        private val retainingHomeForCamera = input.cameraHandoffPending && input.homeAvailable && input.homeVisible &&
+        private val completedHome = input.homeAvailable && input.homeVisible &&
             input.page == NativeUiPage.HOME && input.pendingPage == null &&
-            input.stage == FirstRunOnboardingStage.COMPLETE &&
-            input.deviceState in setOf(PostLoginDeviceCheckState.FULL, PostLoginDeviceCheckState.LIMITED)
+            input.stage == FirstRunOnboardingStage.COMPLETE
+        private val snapshotPassed = input.deviceState == PostLoginDeviceCheckState.FULL ||
+            input.deviceState == PostLoginDeviceCheckState.LIMITED
+
         fun deviceScreen(runtimeInactive: Boolean, featureGatePassed: Boolean) =
-            runtimeInactive && !retainingHomeForCamera && (deviceStage || deviceFeatureGateRequired && !featureGatePassed)
+            runtimeInactive && !completedHome && (deviceStage || deviceFeatureGateRequired && !featureGatePassed)
+
+        fun homeDeviceCheckRequired(runtimeInactive: Boolean, featureGatePassed: Boolean) =
+            completedHome && runtimeInactive && !featureGatePassed && !(input.cameraHandoffPending && snapshotPassed)
         fun physicalPreparation(preparing: Boolean, deviceScreen: Boolean) =
             !guidanceVisible && input.homeAvailable && preparing && !input.developmentBypass &&
                 !input.settingsVisible && !accountVisible && !purpose && !deviceScreen
         fun limitedHomeRuntimeRequired(deviceScreen: Boolean) = input.homeVisible && !deviceScreen
 
-        fun finish(deviceScreen: Boolean, preparing: Boolean, mounting: Boolean, limitedHome: Boolean,
+        fun finish(deviceScreen: Boolean, homeDeviceCheckRequired: Boolean, featureGatePassed: Boolean,
+            preparing: Boolean, mounting: Boolean, limitedHome: Boolean,
             deletionPhase: AccountDeletionPhase): NativeScreenPresenter.PreviewFacts =
             NativeScreenPresenter.PreviewFacts(
                 homeAvailable = input.homeAvailable, homeVisible = input.homeVisible,
@@ -79,6 +85,9 @@ internal object NativePreviewPresentationPolicy {
                 deviceDetails = deviceScreen && input.deviceState != PostLoginDeviceCheckState.NOT_RUN,
                 preparing = preparing, showPhysicalPreparation = physicalPreparation(preparing, deviceScreen),
                 showMountingPreparation = mounting, limitedHome = limitedHome, deletionPhase = deletionPhase,
+                homeDeviceCheckRequired = homeDeviceCheckRequired,
+                deviceCheckActionRequired = homeDeviceCheckRequired ||
+                    deviceScreen && !(if (deviceStage) snapshotPassed else featureGatePassed),
             )
     }
 }
@@ -99,11 +108,14 @@ internal object NativePreviewPresentationReader {
         val featureGatePassed = !deviceRuntimeInactive || !plan.deviceFeatureGateRequired ||
             queries.devicePassesFeatureGate()
         val deviceScreen = plan.deviceScreen(deviceRuntimeInactive, featureGatePassed)
+        val homeDeviceCheckRequired = plan.homeDeviceCheckRequired(deviceRuntimeInactive, featureGatePassed)
         val preparing = plan.preparationRuntimeRequired && !queries.runtimeActive()
         val mounting = plan.physicalPreparation(preparing, deviceScreen) && queries.cameraEnabled()
-        val limitedHome = plan.limitedHomeRuntimeRequired(deviceScreen) && queries.runtimeActive() &&
+        val limitedHome = homeDeviceCheckRequired ||
+            plan.limitedHomeRuntimeRequired(deviceScreen) && queries.runtimeActive() &&
             (!queries.featureAvailable(NativeUiPage.VOICE_COMMAND) ||
                 !queries.featureAvailable(NativeUiPage.DESTINATION_SEARCH))
-        return plan.finish(deviceScreen, preparing, mounting, limitedHome, queries.deletionPhase())
+        return plan.finish(deviceScreen, homeDeviceCheckRequired, featureGatePassed, preparing, mounting,
+            limitedHome, queries.deletionPhase())
     }
 }

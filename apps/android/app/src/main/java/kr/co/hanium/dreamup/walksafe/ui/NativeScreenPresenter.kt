@@ -66,7 +66,10 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         val showMountingPreparation: Boolean,
         val limitedHome: Boolean,
         val deletionPhase: AccountDeletionPhase,
+        val homeDeviceCheckRequired: Boolean = false,
+        val deviceCheckActionRequired: Boolean = false,
     ) {
+        val deviceRecoveryVisible: Boolean get() = deviceScreen || homeDeviceCheckRequired
         val deletionConfirm: Boolean get() = settingsVisible && deletionPhase == AccountDeletionPhase.CONFIRM_REQUIRED
         val deletionIdle: Boolean get() = deletionPhase == AccountDeletionPhase.IDLE
     }
@@ -81,7 +84,8 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         val wakeProbeActive: Boolean,
         val wakeReady: Boolean,
         val hapticReady: Boolean,
-        val devicePassesFeatureGate: Boolean,
+        val deviceCheckActionEnabled: Boolean,
+        val retryDeviceCheck: Boolean,
         val needsKoreanVoice: Boolean,
         val voiceActionLabel: String,
         val voiceActionContentDescription: String,
@@ -292,7 +296,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         with(onboarding) {
             show(firstRunPurposeButton, facts.purpose)
             show(walkReadinessControls, !facts.guidanceVisible && !facts.settingsVisible &&
-                !facts.accountVisible && !facts.purpose && (facts.training || facts.deviceScreen || facts.preparing))
+                !facts.accountVisible && !facts.purpose && (facts.training || facts.deviceRecoveryVisible || facts.preparing))
             show(officialEnvironmentStatusText, facts.showPhysicalPreparation)
             show(officialEnvironmentConfirmButton, facts.showPhysicalPreparation)
             show(phoneMountingStatusText, facts.showMountingPreparation)
@@ -314,9 +318,10 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
             firstRunPhonePostureText.contentDescription = firstRunPhonePostureText.text
             show(startupCapabilityText, false)
             show(nativeDeviceCheckPanel, facts.deviceDetails)
-            val deviceStatus = if (readiness.deviceFailed) readiness.deviceFailureMessage else readiness.deviceProgressMessage
-            show(postLoginDeviceCheckLiveStatusText, facts.deviceScreen && !deviceStatus.isNullOrBlank())
-            if (facts.deviceScreen && !deviceStatus.isNullOrBlank()) {
+            val deviceStatus = (if (readiness.deviceFailed) readiness.deviceFailureMessage else readiness.deviceProgressMessage)
+                ?: if (facts.homeDeviceCheckRequired) "길안내를 다시 시작하려면 기기 점검이 필요합니다." else null
+            show(postLoginDeviceCheckLiveStatusText, facts.deviceRecoveryVisible && !deviceStatus.isNullOrBlank())
+            if (facts.deviceRecoveryVisible && !deviceStatus.isNullOrBlank()) {
                 if (postLoginDeviceCheckLiveStatusText.text.toString() != deviceStatus) {
                     postLoginDeviceCheckLiveStatusText.text = deviceStatus
                 }
@@ -330,17 +335,17 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
                     view.contentDescription = "$label: ${view.text}"
                 }
             }
-            show(startupMetricPreflightButton, facts.deviceScreen && !facts.checking && !readiness.devicePassesFeatureGate)
-            startupMetricPreflightButton.text = if (readiness.deviceFailed) "기기 점검 다시 시도" else "기기 점검 시작"
+            show(startupMetricPreflightButton, facts.deviceCheckActionRequired && !facts.checking)
+            startupMetricPreflightButton.text = if (readiness.retryDeviceCheck) "기기 점검 다시 시도" else "기기 점검 시작"
             startupMetricPreflightButton.contentDescription = startupMetricPreflightButton.text
-            show(voiceDataInstallButton, facts.deviceScreen && readiness.needsKoreanVoice)
+            show(voiceDataInstallButton, facts.deviceRecoveryVisible && readiness.needsKoreanVoice)
             voiceDataInstallButton.text = readiness.voiceActionLabel
             voiceDataInstallButton.contentDescription = readiness.voiceActionContentDescription
-            if (readiness.needsKoreanVoice) startupMetricPreflightButton.isEnabled = false
-            show(postLoginDeviceCheckSettingsButton, facts.deviceScreen && readiness.deviceFailed &&
+            startupMetricPreflightButton.isEnabled = readiness.deviceCheckActionEnabled && !readiness.needsKoreanVoice
+            show(postLoginDeviceCheckSettingsButton, facts.deviceRecoveryVisible && readiness.deviceFailed &&
                 postLoginDeviceCheckSettingsButton.visibility == View.VISIBLE)
             // DeviceCheckPresenter owns probe eligibility and its preparing/listening text.
-            val showWakeProbe = facts.deviceScreen && readiness.wakeProbeRequired
+            val showWakeProbe = facts.deviceRecoveryVisible && readiness.wakeProbeRequired
             show(postLoginDeviceCheckWakePhraseInstructionText, showWakeProbe)
             show(postLoginDeviceCheckWakePhraseStartButton, showWakeProbe)
             show(postLoginDeviceCheckHapticQuestionText, false)
@@ -348,7 +353,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
             show(postLoginDeviceCheckHapticConfirmButton, false)
             postLoginDeviceCheckHapticConfirmButton.text = if (readiness.hapticReady) "진동 확인 완료" else "진동 확인"
             postLoginDeviceCheckHapticConfirmButton.contentDescription = postLoginDeviceCheckHapticConfirmButton.text
-            if (facts.guidanceVisible || !facts.preparing || facts.deviceScreen) show(startupCapabilityConfirmButton, false)
+            if (facts.guidanceVisible || !facts.preparing || facts.deviceRecoveryVisible) show(startupCapabilityConfirmButton, false)
         }
         with(settings) {
             show(nativeSettingsVoiceDataButton, facts.settingsVisible && facts.homeAvailable &&
@@ -358,7 +363,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         }
         with(home) {
             show(homeCardGrid, facts.homeVisible && !facts.deviceScreen)
-            show(nativeHomeRestrictionText, facts.limitedHome)
+            show(nativeHomeRestrictionText, facts.limitedHome && !facts.homeDeviceCheckRequired)
             show(nativeHomeCompassText, (facts.homeVisible || facts.guidanceVisible) && !facts.deviceScreen)
             show(nativeHomeRouteStatusText, facts.homeVisible && !facts.deviceScreen)
         }
@@ -511,7 +516,8 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         val home = panels.home
         if (home.homeCardGrid.visibility != View.VISIBLE) return
         val params = home.homeCardGrid.layoutParams as? LinearLayout.LayoutParams ?: return
-        val limited = home.nativeHomeRestrictionText.visibility == View.VISIBLE
+        val limited = home.nativeHomeRestrictionText.visibility == View.VISIBLE ||
+            panels.onboarding.postLoginDeviceCheckLiveStatusText.visibility == View.VISIBLE
         val compassHeight = if (home.nativeHomeCompassText.visibility == View.VISIBLE)
             home.nativeHomeCompassText.measuredHeight else 0
         val routeStatusHeight = if (home.nativeHomeRouteStatusText.visibility == View.VISIBLE)

@@ -257,7 +257,10 @@ internal class PostLoginDeviceCheckController(
 
     fun handlePrimaryAction(deferredChecksCanBeRetried: Boolean) {
         if (current.passesFeatureGate) {
-            if (!deferredChecksCanBeRetried) return
+            // A saved pass cannot prevent explicit recovery when its live model proof is gone.
+            val binding = currentSessionBinding() ?: return
+            if (!facts.actor().foreground || !isSnapshotBindingLive(binding) ||
+                (!deferredChecksCanBeRetried && passesFeatureGate())) return
             if (!publish(current.copy(state = PostLoginDeviceCheckState.NOT_RUN, failure = null, disabledFeatures = emptySet()))) return
             effects.clearCameraCapabilityOverrides()
             effects.prepareDetectorRetry()

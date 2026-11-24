@@ -5,9 +5,14 @@ import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kr.co.hanium.dreamup.walksafe.device.RuntimeCalibrationTestHostActivity
+import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckState
+import kr.co.hanium.dreamup.walksafe.session.FirstRunOnboardingStage
+import kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -71,6 +76,74 @@ class HomePanelCardAvailabilityAndroidTest {
                 assertTrue(search.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
                 assertEquals(2, voiceOpens)
                 assertEquals(2, searchOpens)
+            }
+        }
+    }
+
+    @Test(timeout = 30_000L)
+    fun returningHomeWithLostLiveDeviceProofShowsHomeAndAnActionableRetry() {
+        ActivityScenario.launch(RuntimeCalibrationTestHostActivity::class.java).use { scenario ->
+            val unused = {}
+            var requestedChecks = 0
+            lateinit var retry: Button
+            lateinit var home: HomePanel
+            lateinit var render: (Boolean, Boolean) -> Unit
+            scenario.onActivity { host ->
+                val style = WalkSafeViewStyle(host)
+                val account = AccountAccessPanel(host, style, AccountAccessPanel.Actions(
+                    unused, unused, {}, unused, unused, unused, unused, unused, unused, unused))
+                val readiness = OnboardingReadinessPanel(host, style,
+                    OnboardingReadinessPanel.Props(1, "", "", emptyMap(), "", "확인"),
+                    OnboardingReadinessPanel.Actions(
+                        OnboardingReadinessPanel.RegistrationActions(unused, unused, {}, unused, {}, unused, unused),
+                        OnboardingReadinessPanel.EducationActions({}, unused, unused, {}, unused, unused, unused),
+                        OnboardingReadinessPanel.ReadinessActions(unused, unused, unused, unused,
+                            { requestedChecks++ }, unused, unused, unused, {}, unused, unused, unused, unused)))
+                val settings = SettingsPrivacyPanel(host, style, SettingsPrivacyPanel.Actions(
+                    unused, unused, unused, unused, unused, unused, unused, unused, unused, unused, unused, unused, unused),
+                    SettingsPrivacyPanel.Props(""))
+                val destination = DestinationGuidancePanel(host, style, DestinationGuidancePanel.Actions(
+                    unused, unused, unused, unused, unused, unused, unused, unused, unused, unused, unused))
+                home = HomePanel(host, style, HomePanel.Props(showCameraTest = false, initialRouteStatus = ""),
+                    HomePanel.Actions(unused, unused, unused, unused))
+                val presenter = NativeScreenPresenter(style)
+                presenter.bindPanels(NativeScreenPresenter.Panels(account, readiness, settings, destination, home))
+                presenter.bindRuntimeViews(NativeScreenPresenter.RuntimeViews(Button(host), Button(host), LinearLayout(host), null))
+                retry = readiness.startupMetricPreflightButton
+                val content = LinearLayout(host).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(readiness.walkReadinessControls)
+                    addView(home.homeCardGrid)
+                }
+                host.setContentView(ScrollView(host).apply { addView(content) })
+                render = { active, livePass ->
+                    val facts = NativePreviewPresentationPolicy.project(NativePreviewPresentationPolicy.Input(
+                        homeAvailable = true, homeVisible = !active, settingsVisible = false, forceSettings = false,
+                        stage = FirstRunOnboardingStage.COMPLETE, accountPanelVisible = false, training = false,
+                        deviceState = PostLoginDeviceCheckState.FULL, page = if (active) NativeUiPage.GUIDANCE else NativeUiPage.HOME,
+                        pendingPage = null, runtimeActive = active, devicePassesFeatureGate = livePass,
+                        prewalkPending = false, developmentBypass = false))
+                    presenter.beginPreview(facts)
+                    presenter.renderPreviewAccountAndPreparation(facts, NativeScreenPresenter.AccountPreviewFacts(false, null))
+                    presenter.renderPreviewReadiness(facts, NativeScreenPresenter.ReadinessPreviewFacts(
+                        "", false, null, emptyMap(), false, false, false, true, true, false, "", ""))
+                    presenter.finishPreview(facts, durableDeletionConfirmationRecovery = false, overlay = content)
+                    assertFalse("Do not replace Home with the saved result screen", readiness.nativeDeviceCheckPanel.isShown)
+                }
+                render(true, true)
+                assertFalse(home.homeCardGrid.isShown)
+                render(false, false)
+            }
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            scenario.onActivity {
+                assertTrue(home.homeCardGrid.isShown)
+                assertTrue(retry.getGlobalVisibleRect(Rect()))
+                assertAccessibleCard(retry, "기기 점검 다시 시도", enabled = true)
+                assertTrue(retry.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                assertEquals(1, requestedChecks)
+                render(false, true)
+                assertTrue(home.homeCardGrid.isShown)
+                assertFalse("Successful live recheck removes recovery action", retry.isShown)
             }
         }
     }

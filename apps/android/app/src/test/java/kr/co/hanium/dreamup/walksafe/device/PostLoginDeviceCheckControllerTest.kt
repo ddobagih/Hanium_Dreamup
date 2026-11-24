@@ -9,6 +9,27 @@ import org.junit.Test
 import java.util.concurrent.CompletableFuture
 
 class PostLoginDeviceCheckControllerTest {
+    @Test fun explicitRetryStartsANewAttemptAfterLiveProofLossButNotWhileStillReady() {
+        val f = Fixture().running()
+        f.ready()
+        f.controller.evaluate()
+        val passed = f.controller.snapshot
+        assertEquals(PostLoginDeviceCheckState.FULL, passed.state)
+        assertTrue(f.controller.passesFeatureGate())
+
+        f.controller.handlePrimaryAction(deferredChecksCanBeRetried = false)
+        assertEquals(passed, f.controller.snapshot)
+
+        f.store.pairReady = false
+        assertFalse(f.controller.passesFeatureGate())
+        f.controller.handlePrimaryAction(deferredChecksCanBeRetried = false)
+        val retry = f.controller.snapshot
+        assertEquals(passed.attemptGeneration + 1, retry.attemptGeneration)
+        assertEquals(PostLoginDeviceCheckState.RUNNING, retry.state)
+        assertFalse(f.controller.passesFeatureGate())
+        assertEquals(1, f.store.saves)
+    }
+
     @Test fun phaseDiagnosticsDistinguishSavingFromPassAndNeverExposeActorText() {
         val events = mutableListOf<DeviceCheckTraceEvent>()
         val f = Fixture(DeviceCheckTraceSink { events += it })

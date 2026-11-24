@@ -9420,7 +9420,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             override fun deletionPhase() = accountDeletionStateMachine.phase()
         })
         val accountVisible = preview.accountVisible
-        val deviceScreen = preview.deviceScreen
         val deviceDetails = preview.deviceDetails
         val checking = preview.checking
         nativeScreenPresenter.beginPreview(preview)
@@ -9437,14 +9436,14 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             NativeScreenPresenter.AccountPreviewFacts(accountLogoutVisible, accountTone))
         updateNativeSafetyEducationUi()
         val phonePostureNotice = nativePhonePostureNotice
-        val failureMessage = if (deviceScreen && deviceState == PostLoginDeviceCheckState.FAIL)
+        val failureMessage = if (preview.deviceRecoveryVisible && deviceState == PostLoginDeviceCheckState.FAIL)
             postLoginDeviceCheckFailureMessage(postLoginDeviceCheckSnapshot.failure) else null
         val values = if (deviceDetails) postLoginDeviceCheckItemsMessage().lineSequence()
             .filter { '\t' in it }.associate { it.substringBefore('\t') to it.substringAfter('\t') }
             else emptyMap()
         val wakeProbeActive = postLoginDeviceProbes.wakeActive
-        val devicePassesFeatureGate = if (deviceScreen && !checking)
-            postLoginDeviceCheckSnapshot.passesFeatureGate else false
+        val deviceCheckActionEnabled = preview.deviceCheckActionRequired && !checking &&
+            !storedDeviceCheckBindingValidationPending && postLoginDeviceCheckController.currentSessionBinding() != null
         val needsKoreanVoice = startupCapabilityDecision?.unavailableRequirements
             ?.contains(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS) == true
         val speechGuidance = offlineKoreanSpeechGuidance()
@@ -9466,7 +9465,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             wakeProbeRequired = deviceState == PostLoginDeviceCheckState.RUNNING &&
                 postLoginWakePhraseSignal == PostLoginDeviceCheckSignal.PENDING,
             hapticReady = this@MainActivity.postLoginDeviceProbes.hapticSignal == PostLoginDeviceCheckSignal.READY,
-            devicePassesFeatureGate = devicePassesFeatureGate,
+            deviceCheckActionEnabled = deviceCheckActionEnabled,
+            retryDeviceCheck = deviceState != PostLoginDeviceCheckState.NOT_RUN,
             needsKoreanVoice = needsKoreanVoice,
             voiceActionLabel = speechGuidance.actionLabel,
             voiceActionContentDescription = speechGuidance.actionContentDescription,

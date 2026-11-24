@@ -35,7 +35,7 @@ class NativePreviewPresentationPolicyTest {
         assertFalse(failed.checking)
         assertTrue(NativePreviewPresentationPolicy.project(device.copy(deviceState = PostLoginDeviceCheckState.REQUESTING_PERMISSIONS)).checking)
     }
-    @Test fun completedOnboardingRetainsDeviceRecoveryWithoutPendingFeatureEntry() {
+    @Test fun completedOnboardingKeepsHomeAndStillRequiresDeviceRecoveryForNewFeatures() {
         for (page in listOf(NativeUiPage.HOME, NativeUiPage.DESTINATION_SEARCH, NativeUiPage.VOICE_COMMAND)) {
             for (state in listOf(PostLoginDeviceCheckState.NOT_RUN, PostLoginDeviceCheckState.FAIL)) {
                 val actual = NativePreviewPresentationPolicy.project(input().copy(
@@ -44,8 +44,10 @@ class NativePreviewPresentationPolicyTest {
                     deviceState = state, devicePassesFeatureGate = false,
                     cameraHandoffPending = true,
                 ))
-                assertTrue("$page/$state must expose device recovery after education", actual.deviceScreen)
-                assertEquals(state == PostLoginDeviceCheckState.FAIL, actual.deviceDetails)
+                assertEquals(page != NativeUiPage.HOME, actual.deviceScreen)
+                assertEquals(page == NativeUiPage.HOME, actual.homeDeviceCheckRequired)
+                assertTrue(actual.deviceCheckActionRequired)
+                assertEquals(page != NativeUiPage.HOME && state == PostLoginDeviceCheckState.FAIL, actual.deviceDetails)
                 assertFalse(actual.checking)
             }
         }
@@ -62,8 +64,11 @@ class NativePreviewPresentationPolicyTest {
         for (state in listOf(PostLoginDeviceCheckState.FULL, PostLoginDeviceCheckState.LIMITED)) {
             val handingOff = input().copy(stage = FirstRunOnboardingStage.COMPLETE,
                 deviceState = state, devicePassesFeatureGate = false, cameraHandoffPending = true)
-            assertFalse(NativePreviewPresentationPolicy.project(handingOff).deviceScreen)
-            assertTrue(NativePreviewPresentationPolicy.project(handingOff.copy(cameraHandoffPending = false)).deviceScreen)
+            assertFalse(NativePreviewPresentationPolicy.project(handingOff).homeDeviceCheckRequired)
+            val blockedAfterEnd = NativePreviewPresentationPolicy.project(handingOff.copy(cameraHandoffPending = false))
+            assertFalse(blockedAfterEnd.deviceScreen)
+            assertTrue(blockedAfterEnd.homeDeviceCheckRequired)
+            assertTrue(blockedAfterEnd.deviceCheckActionRequired)
             assertTrue(NativePreviewPresentationPolicy.project(handingOff.copy(pendingPage = NativeUiPage.DESTINATION_SEARCH)).deviceScreen)
             assertTrue(NativePreviewPresentationPolicy.project(handingOff.copy(stage = FirstRunOnboardingStage.DEVICE_CHECK)).deviceScreen)
             assertTrue(NativePreviewPresentationPolicy.project(handingOff.copy(page = NativeUiPage.VOICE_COMMAND, homeVisible = false)).deviceScreen)
@@ -76,7 +81,7 @@ class NativePreviewPresentationPolicyTest {
         assertFalse(NativePreviewPresentationPolicy.project(preparing.copy(cameraEnabled = false)).showMountingPreparation)
         assertFalse(NativePreviewPresentationPolicy.project(preparing.copy(developmentBypass = true)).showPhysicalPreparation)
     }
-    @Test fun limitedHomeRequiresAnActiveRuntimeAndDeletionConfirmationRequiresSettings() {
+    @Test fun runtimeFeatureRestrictionsAndDeletionConfirmationKeepTheirExistingScopes() {
         val missingVoice = input().copy(voiceAvailable = false)
         assertFalse(NativePreviewPresentationPolicy.project(missingVoice).limitedHome)
         assertTrue(NativePreviewPresentationPolicy.project(missingVoice.copy(runtimeActive = true)).limitedHome)

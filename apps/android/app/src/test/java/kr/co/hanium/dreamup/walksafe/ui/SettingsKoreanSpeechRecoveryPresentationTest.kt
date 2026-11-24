@@ -33,7 +33,7 @@ class SettingsKoreanSpeechRecoveryPresentationTest {
             page==NativeUiPage.GUIDANCE,forceSettings,deletion!=AccountDeletionPhase.IDLE))
         views.presenter.renderPreviewAccountAndPreparation(preview, NativeScreenPresenter.AccountPreviewFacts(false,null))
         views.presenter.renderPreviewReadiness(preview, NativeScreenPresenter.ReadinessPreviewFacts(
-            "posture",false,null,emptyMap(),false,true,true,completed,needsVoice,label,"$label 열기",
+            "posture",false,null,emptyMap(),false,true,true,preview.deviceCheckActionRequired,false,needsVoice,label,"$label 열기",
         ))
         return views
     }
