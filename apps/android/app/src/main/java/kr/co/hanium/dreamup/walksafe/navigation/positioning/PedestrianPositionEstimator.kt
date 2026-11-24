@@ -988,16 +988,19 @@ class PedestrianPositionEstimator(
         initialCovariance: DoubleArray,
         elapsedSeconds: Double,
     ): FilterState? {
+        // A step-controlled mean has no velocity-to-position transition. Use the same
+        // model for covariance, or subsequent GNSS fixes teach a velocity we never applied.
+        if (!velocityExtrapolationAllowed) {
+            return predictMotionControlledInterval(initialState, initialCovariance, elapsedSeconds)
+        }
         if (!elapsedSeconds.isFinite() || elapsedSeconds < 0.0) return null
         val predictedState = initialState.copyOf()
         var predictedCovariance = initialCovariance.copyOf()
         var remainingSeconds = elapsedSeconds
         while (remainingSeconds > NUMERICAL_EPSILON) {
             val dt = min(remainingSeconds, config.maximumPredictStepSeconds)
-            if (velocityExtrapolationAllowed) {
-                predictedState[EAST] += predictedState[VELOCITY_EAST] * dt
-                predictedState[NORTH] += predictedState[VELOCITY_NORTH] * dt
-            }
+            predictedState[EAST] += predictedState[VELOCITY_EAST] * dt
+            predictedState[NORTH] += predictedState[VELOCITY_NORTH] * dt
             predictedCovariance = predictCovariance(predictedCovariance, dt)
             remainingSeconds -= dt
         }

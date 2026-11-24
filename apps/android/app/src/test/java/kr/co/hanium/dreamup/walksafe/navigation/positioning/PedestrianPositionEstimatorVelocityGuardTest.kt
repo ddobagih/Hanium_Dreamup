@@ -107,6 +107,35 @@ class PedestrianPositionEstimatorVelocityGuardTest {
     }
 
     @Test
+    fun stoppingAfterInterleavedStepsAndFixesDoesNotSendPositionAhead() {
+        val estimator = PedestrianPositionEstimator()
+        val startMs = 1_000L
+        val stepCount = 400
+        var finalFixAtMs = startMs
+        var finalFixEastM = 0.0
+        var estimate = requireNotNull(estimator.observeGnss(gnss(startMs, eastM = 0.0)).estimate)
+        for (index in 1..stepCount) {
+            val stepAtMs = startMs + index * 500L
+            estimator.observePdrStep(step(stepAtMs, heading = 90.0).copy(
+                stepLengthM = 0.65, stepLengthSigmaM = 0.15, headingAccuracyDegrees = 15.0,
+            ))
+            // GNSS fixes arrive between steps and drift gradually along the walking direction.
+            finalFixAtMs = stepAtMs + 150L
+            finalFixEastM = index * 0.65 + 0.195 + 0.04 * index +
+                0.35 * kotlin.math.sin(index * 0.082)
+            estimate = requireNotNull(estimator.observeGnss(
+                gnss(finalFixAtMs, finalFixEastM, northM = 0.20 * cos(index * 0.04)),
+            ).estimate)
+        }
+
+        val stationary = requireNotNull(estimator.observeGnss(gnss(
+            finalFixAtMs + 500L, eastM = finalFixEastM - 0.195,
+        )).estimate)
+        val eastDeltaM = (stationary.longitude - estimate.longitude) / longitudeOffset(1.0)
+        assertTrue("Position advanced $eastDeltaM metres after the last step", kotlin.math.abs(eastDeltaM) < 1.5)
+    }
+
+    @Test
     fun failedDelayedGnssRestoresSuppressedExtrapolation() {
         val estimator = movingEstimator()
         val turned = requireNotNull(estimator.observePdrStep(step(3_000L)).estimate)
