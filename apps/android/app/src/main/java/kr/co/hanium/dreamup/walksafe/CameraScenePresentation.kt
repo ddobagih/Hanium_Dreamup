@@ -49,9 +49,10 @@ internal object CameraScenePresentation {
     /** Called on UI after source authority checks; returns the exact set sent to the actual View. */
     fun renderUnknown(presentation: CameraObjectPresentation, snapshot: UnknownSnapshot,
         nowMs: Long, overlay: DebugBboxOverlayView,
+        maxSourceAgeMs: Long = 800L,
         shouldRender: (Map<Int, Int>, List<Int>) -> Boolean = { _, _ -> true }): RenderedUnknown {
         val merged = presentation.mergedUnknownIndices(snapshot.capture, snapshot.regions, nowMs)
-        val fresh = nowMs - snapshot.capture.capturedAtMs in 0L..800L
+        val fresh = nowMs - snapshot.capture.capturedAtMs in 0L..maxSourceAgeMs
         val visible = if (!fresh) emptyList() else snapshot.boxes.indices.filter { index -> index !in merged &&
             snapshot.predictionDeadlinesMs[index]?.let { nowMs <= it } != false }.take(6)
         val updated = shouldRender(merged, visible)

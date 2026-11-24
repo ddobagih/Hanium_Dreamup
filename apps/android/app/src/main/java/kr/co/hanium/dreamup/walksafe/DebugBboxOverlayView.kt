@@ -18,7 +18,14 @@ import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningHold
  * this class deliberately performs no camera, texture or display-rotation transform. Short screen
  * interpolation smooths detector updates; it is not camera-motion compensation or new evidence.
  */
-class DebugBboxOverlayView(context: Context) : View(context) {
+class DebugBboxOverlayView private constructor(
+    context: Context,
+    private val continuity: DebugOverlayContinuity,
+) : View(context) {
+    constructor(context: Context) : this(context, DebugOverlayContinuity())
+
+    internal constructor(context: Context, maxSourceAgeMs: Long) :
+        this(context, DebugOverlayContinuity(maxSourceAgeMs = maxSourceAgeMs))
     private val detectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xff00e676.toInt()
         style = Paint.Style.STROKE
@@ -59,7 +66,6 @@ class DebugBboxOverlayView(context: Context) : View(context) {
         color = 0xaa000000.toInt()
         style = Paint.Style.FILL
     }
-    private val continuity = DebugOverlayContinuity()
     // Unlike detector boxes, these are explicitly historical and have their own capture clock.
     private val samContinuity by lazy {
         DebugOverlayContinuity(maxSourceAgeMs = GroupedSamLane.MAX_CAPTURE_AGE_MS + 1)

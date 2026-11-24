@@ -235,6 +235,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private lateinit var unknownBoxes: DebugBboxOverlayView
     private lateinit var unknownStatus: TextView
     private lateinit var feedbackStatus: TextView
+    private val unknownResultMaxAgeMs = UnknownObjectFeedbackPolicy.liveSourceMaxAgeMs(BuildConfig.NO_DEVICE_CHECK)
     private val feedback = CameraTestFeedbackCoordinator()
     private val objectPresentation = CameraObjectPresentation()
     private var primaryOverlayCapture: CameraObjectPresentation.Capture? = null
@@ -272,7 +273,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     )
     private val auxiliaryStartup = CameraAuxiliaryStartupCoordinator()
     private var auxiliaryRetryRequested = false
-    private var unknownPipeline = UnknownObjectDepthPipeline(SystemClock::elapsedRealtime)
+    private var unknownPipeline = createUnknownDepthPipeline()
     private var primaryDepth = PrimaryDepthState(0)
     private class PrimaryDepthState(private val epoch: Int) {
         private var pipelineGeneration = 0
@@ -394,7 +395,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             setRenderer(this@CameraTestActivity)
         }
         boxes = DebugBboxOverlayView(this)
-        unknownBoxes = DebugBboxOverlayView(this)
+        unknownBoxes = DebugBboxOverlayView(this, maxSourceAgeMs = unknownResultMaxAgeMs + 1L)
         unknownStatus = TextView(this).apply {
             text = "이름 없는 영역 · FastSAM 준비 중"
             textSize = 15f
@@ -603,13 +604,17 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         }
     }
 
+    private fun createUnknownDepthPipeline() = if (BuildConfig.NO_DEVICE_CHECK)
+        UnknownObjectDepthPipeline(SystemClock::elapsedRealtime, maximumSourceAgeMs = unknownResultMaxAgeMs)
+    else UnknownObjectDepthPipeline(SystemClock::elapsedRealtime)
+
     private fun createUnknownService(epoch: Long): FastSamRuntimeService<UnknownCapture> {
         check(BuildConfig.NO_DEVICE_CHECK) { "A camera auxiliary requires the verified transferred pair" }
         check(directCameraSessionCurrent()) { "Camera account session retired" }
         auxiliaryPacing.begin(epoch)
         return FastSamRuntimeService(applicationContext, epoch, FastSamRuntimeOptions(
             FastSamRuntimeOptions.Backend.CPU, 2, false, SystemClock.elapsedRealtimeNanos() + 60_000_000_000L,
-            800L, false, false, false), unknownListener(epoch, null))
+            unknownResultMaxAgeMs, false, false, false), unknownListener(epoch, null))
     }
 
     private fun prepareDirectCameraDetector() {
@@ -867,7 +872,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         auxiliaryPacing.reset()
                         auxiliaryStartup.begin(generation)
                         unknownMaterialPoints.invalidate()
-                        unknownPipeline = UnknownObjectDepthPipeline(SystemClock::elapsedRealtime)
+                        unknownPipeline = createUnknownDepthPipeline()
                         unknownFeedbackPolicy = UnknownObjectFeedbackPolicy()
                         primaryDepth = PrimaryDepthState(generation)
                         objectPresentation.clear()
@@ -986,7 +991,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private fun createCameraXUnknownService(epoch: Long): FastSamRuntimeService<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment> {
         check(BuildConfig.NO_DEVICE_CHECK && directCameraSessionCurrent())
         return FastSamRuntimeService(applicationContext, epoch, FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU,
-            2, false, SystemClock.elapsedRealtimeNanos() + 60_000_000_000L, 800L, false, false, false),
+            2, false, SystemClock.elapsedRealtimeNanos() + 60_000_000_000L, unknownResultMaxAgeMs, false, false, false),
             object : FastSamRuntimeService.Listener<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment> {
                 override fun onCompletedCapture(result: FastSamResult<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment>) {
                     (result.attachment as? kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment)?.deliver(result)
@@ -1906,7 +1911,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         discardRetiredUnknownOverlay()
         val observation = unknownOverlay ?: return
         if (observation.capture.epoch != generation ||
-            nowMs - observation.capture.capturedAtMs !in 0L..UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS ||
+            nowMs - observation.capture.capturedAtMs !in 0L..unknownResultMaxAgeMs ||
             primaryOverlayCapture?.let { it.geometryId != observation.capture.geometryId } == true
         ) {
             unknownOverlay = null
@@ -1914,7 +1919,9 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             unknownBoxes.clear()
             return
         }
-        val rendered = CameraScenePresentation.renderUnknown(objectPresentation, observation.scene, nowMs, unknownBoxes) {
+        val rendered = CameraScenePresentation.renderUnknown(
+            objectPresentation, observation.scene, nowMs, unknownBoxes, maxSourceAgeMs = unknownResultMaxAgeMs,
+        ) {
                 merged, visible -> unknownUiPresentation.shouldRender(observation.capture, merged to visible)
         }
         if (rendered.updated) {
@@ -1922,7 +1929,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 "학습 객체와 통합 ${rendered.merged.size}개 · 추가 표시 ${rendered.visibleIndices.size}개\n" + observation.detail)
         }
         unknownUiPresentation.scheduleExpiry(observation.capture,
-            observation.predictionDeadlinesMs + (observation.capture.capturedAtMs + UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS),
+            observation.predictionDeadlinesMs + (observation.capture.capturedAtMs + unknownResultMaxAgeMs),
             nowMs, { unknownOverlay === observation && unknownTrackingLive(observation.trackingScope) }) {
             renderUnknownObjects(SystemClock.elapsedRealtime())
         }

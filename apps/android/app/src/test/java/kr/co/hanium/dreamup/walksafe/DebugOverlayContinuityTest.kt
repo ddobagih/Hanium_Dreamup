@@ -17,6 +17,17 @@ class DebugOverlayContinuityTest {
         assertEquals(399L, continuity.render(1_801L).nextRedrawDelayMs)
         assertTrue(continuity.render(2_200L).boxes.isEmpty())
     }
+
+    @Test fun delayedSamBoxStaysVisibleOnlyThroughItsOriginalTwoSecondDeadline() {
+        val continuity = DebugOverlayContinuity(maxSourceAgeMs = 2_001L)
+        val observed = box(20f)
+        continuity.update(listOf(observed), 1L, 1_000L, 2_700L, animate = false)
+
+        val rendered = continuity.render(3_000L).boxes.single()
+        assertEquals(observed, rendered.box)
+        assertEquals(1_000L, rendered.sourceCapturedAtElapsedRealtimeMs)
+        assertTrue(continuity.render(3_001L).boxes.isEmpty())
+    }
     @Test
     fun smallMovementInterpolatesOnDisplayTimeAndStopsAtObservedTarget() {
         val continuity = DebugOverlayContinuity()

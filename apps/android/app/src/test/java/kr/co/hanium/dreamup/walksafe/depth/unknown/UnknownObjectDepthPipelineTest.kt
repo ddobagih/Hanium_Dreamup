@@ -315,6 +315,21 @@ class UnknownObjectDepthPipelineTest {
         assertTrue(crossed.objects.isEmpty()); assertEquals(1, crossed.observations.size)
     }
 
+    @Test fun homeCameraBudgetKeepsDelayedMaskDepthOnTheOriginalCapture() {
+        val p = UnknownObjectDepthPipeline(elapsedRealtimeMs = { clock }, maximumSourceAgeMs = 2_000L)
+        val first = token(0)
+        clock = first.capturedElapsedNs / 1_000_000L + 1_700L
+        val result = p.process(capture(first), first, listOf(regular()), clock)
+        assertEquals(first.cameraTimestampNs / 1_000_000L, result.objects.single().timestampMs)
+        assertEquals(2f, result.observations.single().depth.axialDepthM!!.toFloat(), 0.01f)
+
+        val next = token(1)
+        clock = next.capturedElapsedNs / 1_000_000L + 2_001L
+        val expired = p.process(capture(next), next, listOf(regular()), clock)
+        assertTrue(expired.objects.isEmpty())
+        assertTrue(expired.observations.isEmpty())
+    }
+
     @Test fun partialMissAndEpochBoundariesCannotInheritApproachHistory() {
         val p = pipeline()
         val approaching = (0..10).map { i -> process(p, token(i), capture(token(i), snapshot(token(i), 5000 - i * 250))).objects.single() }
