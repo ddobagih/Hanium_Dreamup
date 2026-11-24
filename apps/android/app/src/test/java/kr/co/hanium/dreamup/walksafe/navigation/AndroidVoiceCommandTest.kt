@@ -7,6 +7,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidVoiceCommandTest {
+    @Test fun categoryQuestionsSearchOnlyTheRequestedCategory() {
+        for (category in listOf("편의점", "약국", "병원", "카페", "식당", "음식점", "화장실",
+            "지하철역", "기차역", "은행", "마트", "도서관", "공원")) {
+            for (query in listOf(category, "근처 $category")) {
+                for (phrase in listOf("$query 어디야?", "$query 알려줘")) {
+                    assertEquals(phrase, AndroidVoiceAction.SearchDestination(query),
+                        selectAndroidVoiceAction(listOf(phrase), floatArrayOf(.55f)))
+                }
+            }
+        }
+        for ((phrase, query) in listOf("가장 가까운 병원이 어디예요?" to "가장 가까운 병원",
+            "주변 카페를 알려 주세요" to "주변 카페", "인근 은행은 어디야?" to "인근 은행",
+            "구미역 찾아줘" to "구미역")) {
+            assertEquals(phrase, AndroidVoiceCommand.SetDestination(query), parseAndroidVoiceCommand(phrase))
+        }
+        assertNull(selectAndroidVoiceAction(listOf("편의점 알려줘"), floatArrayOf(.54f)))
+    }
+
+    @Test fun categoryQuestionsDoNotCaptureOtherRequestsOrJoinedCommands() {
+        for (phrase in listOf("그거 알려줘", "구미역 어디야?", "카페 영업시간 알려줘", "가까운약국 알려줘",
+            "편의점 알려주지 마", "약국 말고 편의점 알려줘", "길안내 종료 그리고 편의점 알려줘",
+            "약국 어디야 그리고 편의점 찾아줘", "약국 어디야? 그리고 편의점 찾아줘",
+            "카페 알려줘 찾아줘", "카페 알려줘. 약국 찾아줘", "가까운 편의점 안내해서")) {
+            assertNull(phrase, parseAndroidVoiceCommand(phrase))
+        }
+        assertTrue(isLocationDescriptionRequest("내 위치 어디야?"))
+        assertNull(parseAndroidVoiceCommand("내 위치 어디야?"))
+        assertEquals(AndroidVoiceCommand.NextNavigationInstruction, parseAndroidVoiceCommand("다음 안내 알려줘"))
+        assertEquals(AndroidVoiceCommand.CurrentState, parseAndroidVoiceCommand("남은 거리 알려줘"))
+    }
+
     @Test
     fun explicitSettingsCommandsOpenSettings() {
         listOf("설정", "설정 열어줘", "설정으로 이동").forEach { phrase ->

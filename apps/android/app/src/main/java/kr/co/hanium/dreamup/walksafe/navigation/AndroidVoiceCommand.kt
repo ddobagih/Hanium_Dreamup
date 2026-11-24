@@ -414,6 +414,7 @@ fun parseAndroidVoiceCommand(
     destinationFromMarkedCommand(normalized)?.let { return AndroidVoiceCommand.SetDestination(it) }
     destinationFromSuffixCommand(normalized)?.let { return AndroidVoiceCommand.SetDestination(it) }
     destinationFromNaturalCommand(normalized)?.let { return AndroidVoiceCommand.SetDestination(it) }
+    PLACE_CATEGORY_QUESTION.matchEntire(normalized)?.let { return AndroidVoiceCommand.SetDestination(it.groupValues[1]) }
     return null
 }
 
@@ -495,6 +496,7 @@ private fun hasCommandClause(destination: String): Boolean =
 private fun hasJoinedCommandClause(destination: String): Boolean {
     // An over-long place is rejected anyway; this also bounds the nested parses below.
     if (canonicalDestinationSearchQueryOrNull(destination) == null) return false
+    if (PLACE_CATEGORY_QUESTION.containsMatchIn(destination)) return true
     val words = destination.split(' ')
     for (end in 0 until words.size - 1) {
         val forms = joinedClauseCommandForms(words[end])
@@ -647,6 +649,12 @@ private val DESTINATION_MARKED_SUFFIX = Regex(
 )
 private val DESTINATION_NATURAL_SUFFIX = Regex(
     "(.+?)\\s*(찾아\\s*(?:줘|주세요)|가고\\s*싶(?:어|어요|습니다)|안내\\s*해\\s*(?:줘|주세요))",
+)
+// Keep explicit nearby modifiers intact for the server's _destination_search_intent.
+private val PLACE_CATEGORY_QUESTION = Regex(
+    """(?<!\S)((?:(?:가장 가까운|가까운|근처|주변|인근) )?""" +
+        """(?:편의점|약국|병원|카페|식당|음식점|화장실|지하철역|기차역|은행|마트|도서관|공원))""" +
+        """(?:(?:이|가|은|는)?\s*어디(?:야|예요|에요)|(?:을|를|은|는)?\s*알려\s*(?:줘|주세요))(?=$|[\s.,!?~。？！])""",
 )
 private val DESTINATION_CONTROL_WORDS = setOf(
     "목적지", "장소", "경로", "길안내", "안내", "취소", "정지", "중지", "신고", "싱고",

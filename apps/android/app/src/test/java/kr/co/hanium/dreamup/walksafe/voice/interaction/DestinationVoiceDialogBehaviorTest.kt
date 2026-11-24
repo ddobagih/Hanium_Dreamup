@@ -7,6 +7,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DestinationVoiceDialogBehaviorTest {
+    @Test fun vagueHomeQuestionAsksForAPlaceWithoutChoosingAnything() {
+        val f = InteractionFixture()
+        f.gatewayCommand("그거 알려줘", .80f)
+        assertTrue(f.spoken.single().contains("어떤 장소를 찾으세요?"))
+        assertTrue(f.events.none { it == "ui:setQueryText" || it == "startGuidance" })
+        assertNull(f.pendingDestination)
+    }
+
     @Test fun weakGatewayNumberOffersNamedConfirmationButNeverStartsGuidance() {
         for (confidence in listOf(0.15304f, 0.36437f)) {
             val f = InteractionFixture()

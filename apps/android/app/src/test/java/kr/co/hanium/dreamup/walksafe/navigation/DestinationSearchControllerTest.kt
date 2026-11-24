@@ -57,6 +57,30 @@ class DestinationSearchControllerTest {
         assertEquals(10, captured.results.size)
     }
 
+    @Test fun reportedPlaceQuestionsOfferCandidatesAtTheSimulatedLocation() {
+        val cases = listOf(
+            Triple("편의점 알려줘", .651f, "편의점"),
+            Triple("가까운 편의점 어디야?", .788f, "가까운 편의점"),
+            Triple("가까운 편의점 안내해줘", .598f, "가까운 편의점"),
+        )
+        for ((phrase, score, expectedQuery) in cases) {
+            val action = selectAndroidVoiceAction(listOf(phrase), floatArrayOf(score))
+            assertEquals(phrase, AndroidVoiceAction.SearchDestination(expectedQuery), action)
+            val f = Fixture()
+            f.query = (action as AndroidVoiceAction.SearchDestination).query
+            val store = candidate(1).copy(name = "시험 편의점")
+            f.response = DestinationSearchResponse("fixture", expectedQuery, listOf(store))
+            f.controller.requestVoiceResults(f.query)
+            f.startLocatedSearch()
+            assertEquals(Request(f.session, expectedQuery, 10, RoutePoint(fix().latitude, fix().longitude)), f.requests.single())
+            f.runWorker()
+            f.runUi()
+            val page = f.offered.single()
+            assertTrue(page.voicePrompt().contains(store.name))
+            assertFalse(page.onCommand(DestinationSearchVoiceCommand.SelectCandidate(1)).accepted)
+        }
+    }
+
     @Test fun repeatedSearchSharesThePendingLocationButOnlyLatestQueryIsSent() {
         val f = Fixture()
         assertTrue(f.controller.search(true))
