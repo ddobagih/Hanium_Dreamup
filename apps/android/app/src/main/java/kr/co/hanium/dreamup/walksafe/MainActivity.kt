@@ -3,6 +3,7 @@ package kr.co.hanium.dreamup.walksafe
 import kr.co.hanium.dreamup.walksafe.feedback.NamedWarningProbe
 import kr.co.hanium.dreamup.walksafe.feedback.StationaryYoloMarks
 import kr.co.hanium.dreamup.walksafe.runtime.vision.CausalVisionTrace
+import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionCause
 import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionResetOrigin
 
@@ -1358,6 +1359,7 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
         (if (BuildConfig.DEBUG && BuildConfig.NO_DEVICE_CHECK) {
             { message: String -> android.util.Log.d("WalkSafeObstacle", message); Unit }
         } else null).also { kr.co.hanium.dreamup.walksafe.navigation.ObstacleOutputDiagnostics.sink = it }
+    private val cameraXSamRecognitionLog by lazy { obstacleWarningLog?.let { ObstacleRecognitionLog(it, "CAMERAX") } }
 
     private fun observeArDepthlessObstacle(
         scope: FramePresentationScope<ArSessionLease>,
@@ -4365,7 +4367,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     !cameraEnvironmentOutputsAllowed() -> VisionCause.YOLO_CAMERA
                     else -> null
                 }
-            }, causalVisionTraceExport)
+            }, causalVisionTraceExport, warningLog = obstacleWarningLog)
     }
     private val advisoryLane = lazy { AdvisoryLane(applicationContext, SystemClock::elapsedRealtime) }
 
@@ -4522,6 +4524,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 }
             } else cameraAdvisoryDelivery.dispatch(action, epoch, generation, deliveryOwner)
         }, { runOnUiThread(it) }, SystemClock::elapsedRealtime,
+        warningLog = obstacleWarningLog,
     )
 
     private var surfaceWidth = 0
@@ -14679,6 +14682,9 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
             kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment.submit(capture, requireNotNull(service),
                 { current() && cameraEnvironmentOutputsAllowed() }, SystemClock::elapsedRealtimeNanos,
                 { action -> mainExecutor.execute(action) }, requireNotNull(fence)) { result ->
+                cameraXSamRecognitionLog?.let { log ->
+                    log.fastSam(Triple(epoch, generation, result.token.geometryId), result.token, result.masks)
+                }
                 cameraXSamDisplay = CameraXSamDisplay(result.token.capturedElapsedNs / 1_000_000L, epoch, generation,
                     result.token.sessionEpoch, result.masks.size)
                 if (BuildConfig.NO_DEVICE_CHECK && result.masks.isNotEmpty()) {

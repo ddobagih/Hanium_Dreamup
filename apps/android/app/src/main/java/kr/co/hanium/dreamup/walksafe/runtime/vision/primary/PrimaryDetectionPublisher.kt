@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.primary
 
 import kr.co.hanium.dreamup.walksafe.runtime.vision.CausalVisionTrace
+import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionCause
 import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionResetOrigin
 
@@ -16,6 +17,11 @@ internal fun interface PrimaryPublicationAuthority {
         if (epochAllowsPublication(epoch)) null else VisionCause.YOLO_AUTHORITY
 }
 
+private data class ArRecognitionScope(
+    val epoch: WalkRuntimeEpoch?, val detectorGeneration: Int, val cameraGeneration: Long,
+    val geometryVersion: Long?, val quarterTurns: Int,
+)
+
 /** Native/gen/geometry gates plus the same actual frame peer's snapshot/source transaction. */
 internal class PrimaryDetectionPublisher(
     private val frameStateLock: Any,
@@ -23,7 +29,10 @@ internal class PrimaryDetectionPublisher(
     private val frameOwner: FrameSynthesisController,
     private val authority: PrimaryPublicationAuthority,
     private val causal: CausalVisionTrace? = null,
+    warningLog: ((String) -> Unit)? = null,
 ) : PrimarySnapshotPublisher {
+    private val recognition = warningLog?.let { ObstacleRecognitionLog(it, "AR") }
+
     override fun publish(event: PrimarySnapshotPublication): DetectionSnapshot? {
         var stalledFlight: NativeDetectorFlight? = null
         val published = synchronized(frameStateLock) {
@@ -70,6 +79,15 @@ internal class PrimaryDetectionPublisher(
             snapshot
         }
         stalledFlight?.let(detectorOwner::requestNativeStall)
+        if (published != null && !published.partial && event.finalArDisplay) {
+            recognition?.let { log ->
+                val capturedAt = published.capturedAtElapsedRealtimeMs ?: return@let
+                val frameId = published.captureFrameId ?: return@let
+                val scope = ArRecognitionScope(event.expectedEpoch, event.generation, event.diagnosticArGeneration,
+                    event.frameEvidence.geometryVersion, event.frameEvidence.imageQuarterTurns)
+                log.yolo(scope, frameId, capturedAt, published.detections)
+            }
+        }
         return published
     }
 }

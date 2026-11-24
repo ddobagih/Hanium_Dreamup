@@ -187,7 +187,8 @@ class FramePipelineControllerTest {
         assertFalse(f.dispatchedStale)
         assertEquals(PROXIMITY_WARNING_MESSAGE, f.dispatchedAction?.message)
         assertNull(f.report?.automaticOutput)
-        assertTrue(f.warningEvents.any { "index=0 class=person" in it && "reason=PROXIMITY_CANDIDATE" in it })
+        assertTrue(f.warningEvents.any { "index=0 class=person class_id=-" in it &&
+            "depth_confidence=${output.confidence.finalScore} " in it && "reason=PROXIMITY_CANDIDATE" in it })
 
         val expired = Fixture(exactCaptureProximity = true).apply {
             frame.tracking = true
@@ -196,7 +197,8 @@ class FramePipelineControllerTest {
         expired.draw()
         assertTrue(requireNotNull(expired.dispatched).guidance.outputs.isEmpty())
         assertNull(expired.dispatchedAction)
-        assertTrue(expired.warningEvents.any { "index=0 class=person" in it && "reason=CAPTURE_EXPIRED" in it })
+        assertTrue(expired.warningEvents.any { "index=0 class=person class_id=-" in it &&
+            "depth_confidence=-" in it && "reason=CAPTURE_EXPIRED" in it })
     }
 
     @Test fun exactYoloKeepsCentralWarningsUnlessTheMeasuredBoxClearsTheWalkingCorridor() {

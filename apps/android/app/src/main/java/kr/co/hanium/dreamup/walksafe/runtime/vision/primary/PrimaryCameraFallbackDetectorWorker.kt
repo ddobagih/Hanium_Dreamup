@@ -17,6 +17,7 @@ import kr.co.hanium.dreamup.walksafe.inference.InferencePacingTicket
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackBoxProjection
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackFrameCapture
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.note
 
@@ -54,6 +55,10 @@ internal fun interface PrimaryFallbackPresentation<R> {
         fallbackGeneration: Int, deliveryOwner: R)
 }
 
+private data class CameraXRecognitionScope(
+    val epoch: WalkRuntimeEpoch, val cameraGeneration: Int, val detectorGeneration: Int, val quarterTurns: Int,
+)
+
 /** Owns the actual CameraX analysis body, including all early returns and source close/finally. */
 internal class PrimaryCameraFallbackDetectorWorker<R>(
     private val detectorOwner: PrimaryDetectorExecutionOwner,
@@ -68,7 +73,10 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
     private val presentation: PrimaryFallbackPresentation<R>,
     private val mainDispatcher: (() -> Unit) -> Unit,
     private val elapsedRealtimeMs: () -> Long,
+    warningLog: ((String) -> Unit)? = null,
 ) {
+    private val recognitionLog = warningLog?.let { ObstacleRecognitionLog(it, "CAMERAX") }
+
     fun analyze(frameCapture: CameraFallbackFrameCapture, expectedEpoch: WalkRuntimeEpoch,
         fallbackGeneration: Int) {
         var pacingTicket: InferencePacingTicket? = null
@@ -129,6 +137,8 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
             }
             if (!authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)) { denied(RecognitionStageReason.GENERATION_RETIRED); return }
             if (observed.detectorSucceeded) {
+                recognitionLog?.yolo(CameraXRecognitionScope(expectedEpoch, fallbackGeneration, detectorGeneration,
+                    quarterTurns), timestampNs, now, observed.result.detections)
                 recording.analyzed(expectedEpoch, fallbackGeneration, deliveryOwner)
                 recording.completed(PrimaryCompletedInference(expectedEpoch, observed.result,
                     observed.result.timing.totalMs ?: (elapsedRealtimeMs() - observed.detectorStartedAtElapsedRealtimeMs).coerceAtLeast(0L)))

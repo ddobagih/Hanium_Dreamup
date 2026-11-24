@@ -1,6 +1,8 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.unknown
 
 import kr.co.hanium.dreamup.walksafe.runtime.vision.CausalVisionTrace
+import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
+import kr.co.hanium.dreamup.walksafe.runtime.vision.loggedDistanceConfidence
 import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionCause
 import kr.co.hanium.dreamup.walksafe.runtime.vision.VisionResetOrigin
 
@@ -54,6 +56,7 @@ internal class UnknownCaptureCoordinator(
     private val warningLog: ((String) -> Unit)? = null,
     private val detectionInFlight: () -> Boolean,
 ) {
+    private val recognitionLog = warningLog?.let { ObstacleRecognitionLog(it, "AR") }
     private val unknownFrameCopyInFlight = AtomicBoolean(false)
     private var unknownFrameCopyOwner: UnknownFrameCopyClaim? = null // queued RGB intent; frameStateLock
     @Volatile private var physicalFrameCopyOwner: UnknownFrameCopyClaim? = null
@@ -207,10 +210,12 @@ internal class UnknownCaptureCoordinator(
     ) : CompletedArCapture {
         override fun recordHistoricalDisplay(result: FastSamResult<UnknownRuntimeAttachment>) {
             val token = result.token
-            if (!sameCapture(capture.token, token) || context.activeAttempt !== attempt ||
-                !token.isFreshAt(clock.elapsedRealtimeNanos(), MAX_HISTORICAL_SAM_AGE_MS) ||
-                !historicalSamOwnerIsCurrent(context, modelGeneration)
-            ) return
+            if (!sameCapture(capture.token, token) || context.activeAttempt !== attempt) return
+            val displayFresh = token.isFreshAt(clock.elapsedRealtimeNanos(), MAX_HISTORICAL_SAM_AGE_MS)
+            if ((!displayFresh && recognitionLog == null) ||
+                !historicalSamOwnerIsCurrent(context, modelGeneration)) return
+            recognitionLog?.fastSam(context.identity, token, result.masks)
+            if (!displayFresh) return
 
             // An invalidation racing this assignment can only affect its retired context.
             context.historicalSam = HistoricalSamObservation(modelGeneration, token.frameId,
@@ -757,15 +762,22 @@ internal class UnknownCaptureCoordinator(
         val rejection = captureReason ?: processed?.rejectionReason
         if (maskCount == 0) {
             log("model=FASTSAM stage=$stage frame=${token.frameId} track=- mask_index=- " +
-                "age_ms=$ageMs reason=${rejection ?: "no_masks"}")
+                "age_ms=$ageMs depth_confidence=- reason=${rejection ?: "no_masks"}")
             return
         }
         val outputs = batch?.outputs?.associateBy { it.trackId }
         val trackPrefix = "unknown:$contextIdentity:"
         for (index in 0 until minOf(maskCount, FastSamDecoder.MAX_DETECTIONS)) {
-            val observation = processed?.observations?.getOrNull(index)
+            val observations = processed?.observations
+            val observation = observations?.getOrNull(index)?.takeIf { it.sourceDetectionIndex == index }
+                ?: observations?.firstOrNull { it.sourceDetectionIndex == index }
             val track = (observation?.proximityRegionId ?: observation?.trackId)?.let { trackPrefix + it }
             val output = if (track != null) outputs?.get(track) else null
+            // Report the exact warning measurement even if the candidate never made the batch.
+            val depthOutput = processed?.independentWarningObjectsByMaskIndex?.get(index)
+                ?: observation?.proximityRegionId?.let { id -> processed?.proximityObjects?.firstOrNull { it.trackId == id } }
+                ?: observation?.trackId?.let { id -> processed?.objects?.firstOrNull { it.trackId == id } }
+                ?: output
             val selection = observation?.walkingSelection
             val reason = rejection ?: observation?.suppressionReason ?: selection?.reason ?:
                 observation?.depth?.reason ?: "no_observation"
@@ -773,7 +785,8 @@ internal class UnknownCaptureCoordinator(
                 "mask_index=$index age_ms=$ageMs reason=$reason frame_reason=${processed?.rejectionReason ?: "-"} " +
                 "depth_status=${observation?.depth?.status ?: "-"} depth_reason=${observation?.depth?.reason ?: "-"} " +
                 "selection_reason=${selection?.reason ?: "-"} selected_show=${selection?.show ?: "-"} " +
-                "range_m=${output?.riskDistanceM ?: observation?.proximityDistanceM ?: "-"} " +
+                "range_m=${depthOutput?.riskDistanceM ?: observation?.proximityDistanceM ?: "-"} " +
+                "depth_confidence=${depthOutput.loggedDistanceConfidence() ?: "-"} source=${depthOutput?.source ?: "-"} " +
                 "selected_warning_candidate=${selection?.warningCandidate ?: "-"} matched_batch_output=${output != null} " +
                 "matched_batch_warning_candidate=${output?.walkingObstacleCandidate ?: "-"}")
         }

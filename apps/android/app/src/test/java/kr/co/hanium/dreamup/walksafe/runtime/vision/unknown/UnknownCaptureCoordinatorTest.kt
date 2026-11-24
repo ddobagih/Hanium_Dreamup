@@ -44,6 +44,8 @@ class UnknownCaptureCoordinatorTest {
             assertEquals(1L, service.stats().stale)
             assertEquals(0L, service.stats().cpuPostCompleted)
             assertTrue(f.coordinator.freshUnknownFeedbackBatches(f.nowMs).isEmpty())
+            assertTrue(f.warningEvents.any { "model=FASTSAM stage=native_discard" in it &&
+                "depth_confidence=-" in it && "reason=stale_after_decode" in it })
 
             f.nowMs = capturedAt + 2_500L
             assertEquals(display, f.coordinator.historicalSamDisplay())
@@ -543,6 +545,7 @@ class UnknownCaptureCoordinatorTest {
         var cameraObservations = 0
         val frameLock = Any()
         private val results = ConcurrentLinkedDeque<FastSamResult<UnknownRuntimeAttachment>>()
+        val warningEvents = ConcurrentLinkedDeque<String>()
         val loadCompletions = mutableListOf<RuntimeLoadCompletion>()
         private val frameExecutor = Executor { if (rejectFrames) throw java.util.concurrent.RejectedExecutionException("private sentinel"); if (queueFrames) tasks += it else it.run() }
         private val native = UnknownRuntimeServiceTestFactory()
@@ -610,7 +613,8 @@ class UnknownCaptureCoordinatorTest {
             }, services, if (throwingDiagnostics) RecognitionStageDiagnostics { _, _ -> error("private sentinel") } else RecognitionStageDiagnostics { generation, reason ->
                 diagnostics.record(generation, reason)
                 if (reason == RecognitionStageReason.SAM_SUBMIT_ATTEMPT) onSubmitAttempt()
-            }, groupedSamPanel = { if (groupedOpen) kr.co.hanium.dreamup.walksafe.runtime.vision.advisory.GroupedSamPanel(7L) { true } else null }) { primaryInFlight() }
+            }, groupedSamPanel = { if (groupedOpen) kr.co.hanium.dreamup.walksafe.runtime.vision.advisory.GroupedSamPanel(7L) { true } else null },
+            warningLog = { warningEvents.addLast(it) }) { primaryInFlight() }
         fun startService(): FastSamRuntimeService<UnknownRuntimeAttachment> {
             services.startForWalk(UnknownWalkingSource(Any(), Any(), "runtime", 1L, WalkRuntimeEpoch("walk", 1L)) { true }, { TwoModelRuntimeConfig("test", null, TwoModelRuntimeConfig.UNIFIED_MODEL_KEY,
                 null, null, null, null) }, { RuntimeCandidate(RuntimeBackend.CPU, 1) })

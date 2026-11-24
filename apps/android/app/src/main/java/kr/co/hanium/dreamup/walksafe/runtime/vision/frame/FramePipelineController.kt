@@ -17,6 +17,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.TactileCurrentFrameDiagnostics
 import kr.co.hanium.dreamup.walksafe.navigation.TactileSnapshotFrameResult
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionFrameEvidence
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
+import kr.co.hanium.dreamup.walksafe.runtime.vision.loggedDistanceConfidence
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
 
@@ -295,8 +296,9 @@ internal class FramePipelineController<L : Any, Q, S, R>(
                 else -> output.measuredProximityRejection(nowMs)?.name ?: "PROXIMITY_CANDIDATE"
             }
             log("model=YOLO stage=$stage frame=${snapshot.captureFrameId} index=$index class=${detection.className} " +
-                "track=${output?.trackId ?: "-"} age_ms=${captureAt?.let { nowMs - it }} " +
-                "range_m=${output?.riskDistanceM} source=${output?.source} reason=$reason")
+                "class_id=${detection.rawYoloClassId ?: "-"} track=${output?.trackId ?: "-"} " +
+                "age_ms=${captureAt?.let { nowMs - it }} range_m=${output?.riskDistanceM} " +
+                "depth_confidence=${output.loggedDistanceConfidence() ?: "-"} source=${output?.source} reason=$reason")
         }
     }
 

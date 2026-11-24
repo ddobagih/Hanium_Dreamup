@@ -29,6 +29,17 @@ YOLO 모델 점수, FastSAM 기기점검 샘플 기준과 거리 계산·표시�
 경고 대상인 YOLO·FastSAM 박스는 음성 쿨다운과 독립적으로 표시되며, 음성은 실제 발화 시작부터
 3초 쿨다운을 사용한다. 별도 실험용 ONNX 미리보기 자산(`near_candidate.onnx`)은 Git에 포함하지 않는다.
 
+무점검 객체 진단은 화면에 표시하지 않는다. 시험 중 `adb -s <serial> logcat -v threadtime -s WalkSafeObstacle:D`
+출력을 PC에 저장한다. 기기의 logcat 버퍼는 순환 기록이다.
+
+- `stage=detection`: `streak_id`, `consecutive_frames`, `consecutive_ms`, `model_score`.
+  YOLO는 `class`와 실제 모델의 `class_id`도 기록한다. 연속 횟수는 같은 카메라 세대에서 고유하게 겹치는
+  모델 결과만 센다. 중복 프레임은 제외하고 미검출, 모호한 매칭, 5초 초과 간격이면 다시 센다.
+- AR 거리 판정은 같은 `model/frame/index`(YOLO) 또는 `model/frame/mask_index`(FastSAM)로 연결한다.
+  `depth_confidence`는 객체별 실측 거리 점수이며, 경고 임계값 미만도 숫자로 남는다.
+  미측정·예측·만료로 판정하지 못한 경우와 CameraX 대체 경로는 `-`다. Raw 픽셀 신뢰도나 `model_score`와는 별개다.
+  영상·박스 좌표·GPS를 남기지 않으며, 이 기록은 경고 판정에 다시 쓰지 않는다.
+
 ## 2026-10-10 책임과 테스트 경계
 
 `MainActivity`는 Android 화면·수명주기·실제 입력을 연결한다. 작업의 상태와 종료 권한은 다음 구성 요소가 갖는다. 새 동작을 추가할 때 Activity에 병렬 상태나 별도 재시도 타이머를 더 만들지 않고 해당 소유자의 진입점을 사용한다.
