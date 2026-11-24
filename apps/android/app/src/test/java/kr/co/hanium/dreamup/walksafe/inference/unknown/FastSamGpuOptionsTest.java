@@ -38,11 +38,12 @@ public final class FastSamGpuOptionsTest {
             assertTrue(selected.allowCpuFallback);
             assertTrue(selected.allowGpuInvokeFallback);
             assertFalse(selected.gpuPrecisionLossAllowed);
-            assertFalse(selected.gpuSerializationCacheEnabled);
             assertEquals(deadline,selected.loadDeadlineElapsedNs);
         }
         assertTrue(camera.cameraTest);
         assertFalse(guidance.cameraTest);
+        assertTrue("Home camera reuses the cold GPU compiler cache",camera.gpuSerializationCacheEnabled);
+        assertFalse(guidance.gpuSerializationCacheEnabled);
         assertEquals(2000,camera.maximumResultAgeMs);
         assertEquals(800,guidance.maximumResultAgeMs);
         assertFalse(options(true,false,false).allowGpuInvokeFallback);

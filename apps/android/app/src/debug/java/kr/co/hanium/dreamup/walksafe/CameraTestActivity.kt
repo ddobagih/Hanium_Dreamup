@@ -273,6 +273,8 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         requiresTransferredPair = !BuildConfig.NO_DEVICE_CHECK,
     )
     private val auxiliaryStartup = CameraAuxiliaryStartupCoordinator()
+    private val lastFastSamFrameLogMs = java.util.concurrent.atomic.AtomicLong(-5_000L)
+    private val lastFastSamResultLogMs = java.util.concurrent.atomic.AtomicLong(-5_000L)
     private var auxiliaryRetryRequested = false
     private var unknownPipeline = createUnknownDepthPipeline()
     private var primaryDepth = PrimaryDepthState(0)
@@ -666,7 +668,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                     }
                 if (accepted) {
                     status.text = "실제 인식 모델 초기화 완료 · 기기 점검 없음"
-                    if (session != null && cameraXEpoch == null) unknownRuntime.resume()
+                    if (session != null && cameraXEpoch == null) resumeUnknownAfterPrimaryLiveAttempt()
                 } else {
                     if (model != null) worker.execute { closePrimaryNative(model) }
                     if (foreground && generation == epoch) status.text = "인식 모델 초기화 실패 · 다시 연결해 주세요"
@@ -686,6 +688,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         result.runtime.numThreads != selected.numThreads)) {
                         invalidateJointRuntime(choice, "auxiliary_runtime_mismatch")
                         return
+                    }
+                    logFastSamCamera(lastFastSamResultLogMs) {
+                        "fastsam_result epoch=$epoch backend=${result.runtime.actualBackend} masks=${result.masks.size} " +
+                            "inferenceMs=${result.inferenceMs} captureToDecodeMs=${result.captureToDecodeCompleteMs}"
                     }
                     try { showUnknownResult(result) }
                     finally {
@@ -708,6 +714,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                     invalidateJointRuntime(choice, "auxiliary_execution_failed")
                 }
                 override fun onDiscard(token: FastSamFrameToken, reason: String) {
+                    logFastSamCamera(lastFastSamResultLogMs) { "fastsam_discard epoch=$epoch reason=$reason" }
                     if (reason.startsWith("stale") && foreground && unknownRuntime.accepts(token.sessionEpoch)) {
                         val now = SystemClock.elapsedRealtime()
                         auxiliaryPacing.complete(token.sessionEpoch, token.frameId, now,
@@ -812,11 +819,23 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             preparedCameraGeneration != generation ||
             !auxiliaryStartup.mayStart(generation, busy.get())
         ) return
+        if (BuildConfig.NO_DEVICE_CHECK && unknownRuntime.service == null &&
+            (primaryInferencePacing.snapshot().thermalHoldActive || thermalThrottled() == true)) {
+            logFastSamCamera(lastFastSamFrameLogMs) { "fastsam_frame stage=start_deferred gate=THERMAL_HOLD" }
+            return
+        }
         unknownRuntime.resume()
         if (auxiliaryRetryRequested) {
             auxiliaryRetryRequested = false
             unknownRuntime.retry()
         }
+    }
+
+    private inline fun logFastSamCamera(last: java.util.concurrent.atomic.AtomicLong, message: () -> String) {
+        if (!BuildConfig.NO_DEVICE_CHECK) return
+        val now = SystemClock.elapsedRealtime()
+        val previous = last.get()
+        if (now - previous >= 5_000L && last.compareAndSet(previous, now)) Log.i("WalkSafeCameraTest", message())
     }
 
     private fun startCamera() {
@@ -1413,6 +1432,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             val choice = jointChoice
             if (choice == null && !BuildConfig.NO_DEVICE_CHECK) return
             if (!cameraPairCurrent()) return
+            if (BuildConfig.NO_DEVICE_CHECK && auxiliaryPacing.holdsPrimaryForRecovery()) {
+                recordCameraLoad(frame.timestamp)
+                return
+            }
             if (!busy.compareAndSet(false, true)) { recordCameraLoad(frame.timestamp); return }
             val capturedMs = SystemClock.elapsedRealtime()
             val pacingTicket = primaryInferencePacing.tryStart(capturedMs) ?: run {
@@ -1478,10 +1501,18 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                             invalidateJointRuntime(choice, "primary_runtime_mismatch")
                             return@execute
                         }
-                        val qualifiedUnknownFrame = !primaryInferencePacing.snapshot().auxiliaryHoldActive &&
+                        val primaryLoad = primaryInferencePacing.snapshot()
+                        var samMode = cameraAuxiliaryAdmission(primaryLoad, BuildConfig.NO_DEVICE_CHECK, primaryLoad.thermalThrottled)
+                        val qualifiedUnknownFrame = samMode.canSubmit &&
                             unknownMaterialPoints.qualifyFrame(capturedSnapshot.cameraImageTimestampNs) {
                             foreground && epoch == generation && trackingGeometryGeneration == unknownGeometryGeneration.get() &&
                                 jointChoice === choice && detector === model
+                        }
+                        var samStage = when {
+                            !samMode.canSubmit -> "held"
+                            !qualifiedUnknownFrame -> "rgb_unqualified"
+                            auxiliary == null -> "no_service"
+                            else -> "service_not_ready"
                         }
                         // RGB-only captures must not read an unqualified clock for FastSAM tokens.
                         if (qualifiedUnknownFrame && auxiliary != null && foreground && epoch == generation &&
@@ -1499,24 +1530,34 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                     SystemClock.elapsedRealtime()) { unknownTrackingLive(trackingScope) }
                             }.onFailure { Log.w("WalkSafeCameraTest", "Unknown tracking frame admission failed", it) }
                             val state = auxiliary.stats()
+                            samStage = if (trackingScope == null) "scope_unavailable" else "service_busy_or_retired"
                             if (trackingScope != null && unknownTrackingLive(trackingScope) &&
                                 !state.inflight && !state.pending && !state.stopping) {
                                 val h = frozenTransform?.imagePixelsToDepthUvMatrix(ownedImage.width, ownedImage.height)
                                 val capture = FrozenUnknownDepthCapture.freeze(token,
                                     capturedSnapshot, h, frameId,
                                     imageQuarterTurns = turns)
+                                samStage = "capture_unavailable"
                                 if (capture != null) {
                                     val flight = unknownMaterialPoints.reserveCapture(trackingScope, token, turns,
                                         SystemClock.elapsedRealtime()) { unknownTrackingLive(trackingScope) }
+                                    samStage = "flight_unavailable"
                                     if (flight != null) runCatching {
+                                        val latestPrimaryLoad = primaryInferencePacing.snapshot()
+                                        samMode = cameraAuxiliaryAdmission(latestPrimaryLoad, BuildConfig.NO_DEVICE_CHECK,
+                                            if (BuildConfig.NO_DEVICE_CHECK) thermalThrottled() else null)
                                         if (!unknownTrackingLive(trackingScope) || !flight.accepts ||
                                             jointChoice !== choice || detector !== model ||
-                                            primaryInferencePacing.snapshot().auxiliaryHoldActive ||
-                                            !auxiliaryPacing.tryStart(auxiliary.sessionEpoch, frameId, capturedMs)) {
+                                            !samMode.canSubmit ||
+                                            !auxiliaryPacing.tryStart(auxiliary.sessionEpoch, frameId, capturedMs, samMode)) {
+                                            samStage = if (!samMode.canSubmit) "held_before_submit" else "pacing_or_scope_changed"
                                             unknownMaterialPoints.cancelFlight(trackingScope, flight) { unknownTrackingLive(trackingScope) }
                                         } else {
                                             val admission = auxiliary.submit(ownedImage, token, UnknownCapture(epoch, view, capture,
                                                 trackingScope, turns, flight, auxiliaryFeedbackPolicy, choice, model))
+                                            samStage = if (admission == FastSamRuntimeService.Admission.ACCEPTED ||
+                                                admission == FastSamRuntimeService.Admission.REPLACED_PENDING) "submitted"
+                                            else "not_admitted_${admission.name}"
                                             if (admission != FastSamRuntimeService.Admission.ACCEPTED &&
                                                 admission != FastSamRuntimeService.Admission.REPLACED_PENDING) {
                                                 auxiliaryPacing.cancel(auxiliary.sessionEpoch, frameId)
@@ -1524,12 +1565,20 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                             }
                                         }
                                     }.onFailure {
+                                        samStage = "submit_error"
                                         auxiliaryPacing.cancel(auxiliary.sessionEpoch, frameId)
                                         unknownMaterialPoints.cancelFlight(trackingScope, flight) { unknownTrackingLive(trackingScope) }
                                         Log.w("WalkSafeCameraTest", "FastSAM frame submission failed", it)
                                     }
                                 }
                             }
+                        }
+                        logFastSamCamera(lastFastSamFrameLogMs) {
+                            val counts = auxiliary?.runtimeScalars()
+                            "fastsam_frame stage=$samStage gate=$samMode load=${primaryLoad.observedLoadPressure} " +
+                                "primaryMs=${primaryLoad.lastEndToEndMs} ready=${counts?.prepared} " +
+                                "admitted=${counts?.admitted} entered=${counts?.nativeEntries} returned=${counts?.nativeReturns} " +
+                                "decoded=${counts?.cpuPostCompleted}"
                         }
                         val outputs = if (mapper != null && tracking == "TRACKING") {
                             val primaryPipeline = primary.forGeometry(geometryId)

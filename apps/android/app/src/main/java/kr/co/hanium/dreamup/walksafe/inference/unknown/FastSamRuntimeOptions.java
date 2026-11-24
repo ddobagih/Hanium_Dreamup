@@ -48,7 +48,7 @@ public final class FastSamRuntimeOptions {
     private static FastSamRuntimeOptions noCheckGpu(int numThreads,long loadDeadlineElapsedNs,
             long maximumResultAgeMs,boolean cameraTest) {
         return new FastSamRuntimeOptions(Backend.GPU,numThreads,true,loadDeadlineElapsedNs,maximumResultAgeMs,
-            false,false,false,0L,cameraTest,true);
+            false,false,cameraTest,0L,cameraTest,true);
     }
 
     private FastSamRuntimeOptions(Backend requestedBackend,int numThreads,boolean allowCpuFallback,

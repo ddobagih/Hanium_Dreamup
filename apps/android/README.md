@@ -43,6 +43,12 @@ YOLO 모델 점수, FastSAM 기기점검 샘플 기준과 거리 계산·표시�
 GPU 세션 안에서도 CPU에서 실행될 수 있다. `WalkSafeVisionBackend` logcat으로 첫 실제 호출과
 CPU 대체 여부를 구분한다. ARCore Depth, 거리/경고 기준, 기기점검판의 검증된 설정은 그대로다.
 
+홈 카메라는 OS 발열 상태가 심각한 동안 FastSAM을 시작하거나 새 프레임을 전달하지 않는다.
+냉각 후에도 부하가 높으면 최신 주 YOLO 결과가 있는 경우에만 최대 3초에 한 번 FastSAM에
+프레임을 전달한다. 이 복구 프레임이 처리되는 동안 새 YOLO 추론은 시작하지 않는다. 홈은
+지원되는 GPU 커널 캐시를 재사용한다. `WalkSafeCameraTest`의 `fastsam_frame`·`fastsam_result`·
+`fastsam_discard` 로그에서 중지 사유, 프레임 수락·추론·디코딩 카운터, 결과를 구분한다.
+
 무점검 객체 진단은 화면에 표시하지 않는다. 시험 중 `adb -s <serial> logcat -v threadtime -s WalkSafeObstacle:D`
 출력을 PC에 저장한다. 기기의 logcat 버퍼는 순환 기록이다.
 
