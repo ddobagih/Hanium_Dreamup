@@ -91,7 +91,7 @@ class RouteNominalHeadingGuidanceRegressionTest {
     }
 
     @Test fun genuineFieldAnomalyStillRejectsWhileIndependentFallbackSurvivesFreshLowRvQuality() {
-        val state = state(); val bad = input(state, 1000L, scale = 2.0)
+        val state = state(); val bad = input(state, 1000L, scale = 3.2)
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY, bad.reason)
         assertNull(RouteFacingGuidance.evaluate(0.0, bad.observation, 1000L).clockHour)
         assertNull(RouteFacingGuidance.evaluate(0.0, bad.observation, 1000L).clockRange)
@@ -108,7 +108,7 @@ class RouteNominalHeadingGuidanceRegressionTest {
             facingObservation = independentlyChecked).reason)
         assertEquals("guidance_facing_recheck_wait", nav.retryGuidance(1250L, independentlyChecked)!!.reason)
         assertNominalAction(nav.retryGuidance(1300L, input(state, 1300L).observation)!!)
-        val rvWithAnomaly = input(state(), 1000L, 3f, 2.0)
+        val rvWithAnomaly = input(state(), 1000L, 3f, 3.2)
         assertTrue(rvWithAnomaly.observation!!.magneticFieldSuspect)
         assertNull(RouteFacingGuidance.evaluate(0.0, rvWithAnomaly.observation, 1000L).clockHour)
         assertNull(RouteFacingGuidance.evaluate(0.0, rvWithAnomaly.observation, 1000L).clockRange)

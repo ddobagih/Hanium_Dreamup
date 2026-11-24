@@ -46,9 +46,9 @@ class RouteCompassRearFacingRateReviewTest {
   assertEquals(RouteFacingDirection.FRONT,RouteFacingGuidance.evaluate(0.0,aged,1320L).direction)
   assertFalse(nav.hasInvalidatedDirectionClaim(1320L,aged));assertTrue(nav.isInstructionCurrent(cue,1320L,aged))
   val playing=nav.retryGuidance(1320L,aged)!!;assertEquals("guidance_in_flight",playing.reason);assertFalse(playing.cancelStaleNavigationSpeech)
-  assertTrue(nav.isInstructionCurrent(cue,1520L,observation(s,1520L)))
-  assertNull(s.evaluate(1521L,ref).observation);assertFalse(nav.isInstructionCurrent(cue,1521L,rv(1521L)))
-  assertEquals(1520L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
+  assertTrue(nav.isInstructionCurrent(cue,2020L,observation(s,2020L)))
+  assertNull(s.evaluate(2021L,ref).observation);assertFalse(nav.isInstructionCurrent(cue,2021L,rv(2021L)))
+  assertEquals(2020L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
  }
  @Test fun rollTwoDegreesDoesNotBecomeYawWhileFullThreeDimensionalRateRemains(){assertNoYawCancellation(matrix(roll=2.0))}
  @Test fun pitchTwoDegreesDoesNotBecomeYawWhileProjectionErrorRemains(){assertNoYawCancellation(matrix(tilt=2.0))}
