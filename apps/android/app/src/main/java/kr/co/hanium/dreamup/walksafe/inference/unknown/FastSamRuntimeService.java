@@ -480,7 +480,9 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                 TimeoutException error=new TimeoutException("FastSAM "+expired+" deadline exceeded; native release unconfirmed; fully exit and reopen app");
                 // Functional failure is bounded. Never complete released, interrupt native, or
                 // start a replacement in its still-owned physical slot.
-                if(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && factory.actualReleasedFuture()==null)
+                // Guidance preload owns a bounded physical release wait before offering CPU.
+                if(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK && factory.actualReleasedFuture()==null
+                        && !(options.guidancePreload && expired.equals("open")))
                     kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.markRequired(expired);
                 closed.completeExceptionally(error);
                 transferred.completeExceptionally(error);

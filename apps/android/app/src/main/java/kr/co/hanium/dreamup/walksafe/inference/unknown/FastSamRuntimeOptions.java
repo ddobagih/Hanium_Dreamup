@@ -10,7 +10,7 @@ public final class FastSamRuntimeOptions {
     public final boolean allowCpuFallback, captureRawOutputs;
     public final boolean gpuPrecisionLossAllowed, gpuSerializationCacheEnabled;
     public final long loadDeadlineElapsedNs, maximumResultAgeMs, calibrationFixtureDeadlineElapsedNs;
-    final boolean cameraTest, allowGpuInvokeFallback;
+    final boolean cameraTest, allowGpuInvokeFallback, guidancePreload;
 
     public FastSamRuntimeOptions(Backend requestedBackend,int numThreads,boolean allowCpuFallback,
             long loadDeadlineElapsedNs,long maximumResultAgeMs,boolean captureRawOutputs) {
@@ -34,7 +34,7 @@ public final class FastSamRuntimeOptions {
             boolean gpuPrecisionLossAllowed,boolean gpuSerializationCacheEnabled,
             long calibrationFixtureDeadlineElapsedNs) {
         this(requestedBackend,numThreads,allowCpuFallback,loadDeadlineElapsedNs,maximumResultAgeMs,
-            captureRawOutputs,gpuPrecisionLossAllowed,gpuSerializationCacheEnabled,calibrationFixtureDeadlineElapsedNs,false,false);
+            captureRawOutputs,gpuPrecisionLossAllowed,gpuSerializationCacheEnabled,calibrationFixtureDeadlineElapsedNs,false,false,false);
     }
 
     public static FastSamRuntimeOptions forCameraTest(long loadDeadlineElapsedNs,long maximumResultAgeMs) {
@@ -45,16 +45,23 @@ public final class FastSamRuntimeOptions {
         return noCheckGpu(numThreads,loadDeadlineElapsedNs,maximumResultAgeMs,false);
     }
 
+    /** Initialization failure must be reported before the user elects to use CPU. */
+    public static FastSamRuntimeOptions forNoCheckGuidancePreload(Backend backend,int numThreads,
+            long deadlineNs,long resultAgeMs) {
+        return new FastSamRuntimeOptions(backend,numThreads,false,deadlineNs,resultAgeMs,
+            false,false,false,0L,false,backend==Backend.GPU,true);
+    }
+
     private static FastSamRuntimeOptions noCheckGpu(int numThreads,long loadDeadlineElapsedNs,
             long maximumResultAgeMs,boolean cameraTest) {
         return new FastSamRuntimeOptions(Backend.GPU,numThreads,true,loadDeadlineElapsedNs,maximumResultAgeMs,
-            false,false,cameraTest,0L,cameraTest,true);
+            false,false,cameraTest,0L,cameraTest,true,false);
     }
 
     private FastSamRuntimeOptions(Backend requestedBackend,int numThreads,boolean allowCpuFallback,
             long loadDeadlineElapsedNs,long maximumResultAgeMs,boolean captureRawOutputs,
             boolean gpuPrecisionLossAllowed,boolean gpuSerializationCacheEnabled,
-            long calibrationFixtureDeadlineElapsedNs,boolean cameraTest,boolean allowGpuInvokeFallback) {
+            long calibrationFixtureDeadlineElapsedNs,boolean cameraTest,boolean allowGpuInvokeFallback,boolean guidancePreload) {
         this.requestedBackend=Objects.requireNonNull(requestedBackend,"backend");
         if(numThreads<1 || numThreads>Math.max(1,Runtime.getRuntime().availableProcessors()))
             throw new IllegalArgumentException("threads must be within 1..availableProcessors");
@@ -69,5 +76,6 @@ public final class FastSamRuntimeOptions {
         this.gpuSerializationCacheEnabled=gpuSerializationCacheEnabled;
         this.cameraTest=cameraTest;
         this.allowGpuInvokeFallback=allowGpuInvokeFallback;
+        this.guidancePreload=guidancePreload;
     }
 }

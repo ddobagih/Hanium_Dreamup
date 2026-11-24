@@ -108,6 +108,8 @@ internal class NativePrewalkController(
             actions.showStatus("보행 준비 상태 확인 필요", "현재 보행을 안전하게 정리한 뒤 다시 시작하세요.")
             return false
         }
+        if (!permissionRecovery && walk.state == WalkSessionState.READY && !perceptionRequired &&
+            actions.deferUntilFastSamReady { begin(permissionRecovery = false) }) return false
         if (developmentBypass) { actions.beginDevelopmentGuidance(walk); return scope.runtimeActive() }
         if (perceptionRequired && (!checks.environmentProfilesPresent() || !checks.officialProfilePresent() || checks.cameraEnabled() && !checks.mountingProfilePresent())) {
             actions.cancelPendingFeatureEntry()
@@ -360,6 +362,7 @@ internal class NativePrewalkController(
         fun renderMain()
         fun startFreshWalk(reason: String)
         fun beginDevelopmentGuidance(walk: WalkSessionSnapshot)
+        fun deferUntilFastSamReady(continueStart: () -> Unit): Boolean = false
         fun clearStartupRetryRequirement()
         fun confirmEnvironment()
         fun beginCalibration(request: NativePhoneMountingCheckRequest) {}

@@ -21,6 +21,63 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionReleaseReceipt
 
 /** Real FastSam model/post owners; release futures are driven by a controlled test engine. */
 class UnknownRuntimeServiceOwnerTest {
+    @Test fun preloadedServiceDoesNotAcceptFramesUntilCurrentWalkAdoptsTheSameInstance() {
+        val f = Fixture()
+        f.native.loadEntered = CountDownLatch(1)
+        f.native.releaseLoad = CountDownLatch(1)
+        val cpu = FastSamRuntimeOptions.Backend.CPU
+        val preload = f.owner.preloadForGuidance(cpu) { true }.toCompletableFuture()
+        val service = requireNotNull(f.owner.loadingService)
+        try {
+            assertTrue(f.native.loadEntered.await(3, TimeUnit.SECONDS))
+            assertNull(f.owner.guidanceBackendIfReady())
+            f.owner.cancelCalibration("page_changed")
+            f.start(null)
+            assertSame(preload, f.owner.preloadForGuidance(cpu) { true })
+            f.native.releaseLoad.countDown()
+            service.start().get(3, TimeUnit.SECONDS)
+            f.awaitQueue(1); f.drain()
+            assertEquals(GuidanceFastSamReadiness.READY, preload.get(3, TimeUnit.SECONDS))
+            assertNull(f.owner.serviceForWalkingSource(f.source()))
+            f.start()
+            assertSame(service, f.owner.serviceForWalkingSource(f.source()))
+            assertEquals(1, f.native.creations.get())
+        } finally {
+            f.native.releaseLoad.countDown()
+            f.owner.releaseBeforePrimaryCalibrationAsync().toCompletableFuture().get(3, TimeUnit.SECONDS)
+            f.drain()
+        }
+    }
+
+    @Test fun unsuitableGpuPreloadCannotEnableCpuBeforeItsPhysicalRelease() {
+        val f = Fixture()
+        f.native.closeEntered = CountDownLatch(1)
+        f.native.releaseClose = CountDownLatch(1)
+        val preload = f.owner.preloadForGuidance(FastSamRuntimeOptions.Backend.GPU) { true }.toCompletableFuture()
+        val original = requireNotNull(f.owner.loadingService)
+        try {
+            original.start().get(3, TimeUnit.SECONDS) // Fixture reports CPU, never a fake GPU success.
+            f.awaitQueue(1); f.drain()
+            assertTrue(f.native.closeEntered.await(3, TimeUnit.SECONDS))
+            assertFalse(preload.isDone)
+            assertNull(f.owner.guidanceBackendIfReady())
+            f.native.releaseClose.countDown()
+            original.releasedFuture().get(3, TimeUnit.SECONDS)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (!preload.isDone && System.nanoTime() < deadline) { f.drain(); Thread.yield() }
+            assertEquals(GuidanceFastSamReadiness.FAILED, preload.get(3, TimeUnit.SECONDS))
+            val cpu = f.owner.preloadForGuidance(FastSamRuntimeOptions.Backend.CPU) { true }.toCompletableFuture()
+            requireNotNull(f.owner.loadingService).start().get(3, TimeUnit.SECONDS)
+            f.awaitQueue(1); f.drain()
+            assertEquals(GuidanceFastSamReadiness.READY, cpu.get(3, TimeUnit.SECONDS))
+            assertEquals(FastSamRuntimeOptions.Backend.CPU, f.owner.guidanceBackendIfReady())
+        } finally {
+            f.native.releaseClose.countDown()
+            f.owner.releaseBeforePrimaryCalibrationAsync().toCompletableFuture().get(3, TimeUnit.SECONDS)
+            f.drain()
+        }
+    }
+
     /** Real transition controller -> actual Main cancellation method -> real owner/factory/start.
      * Only unrelated transition outputs and native engine effects are controlled. */
     @Test fun walkTransitionMainCancellationKeepsTheSamePendingAndReadyWalkingService() {

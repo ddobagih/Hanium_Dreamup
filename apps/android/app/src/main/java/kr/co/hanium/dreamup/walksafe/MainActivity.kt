@@ -251,6 +251,8 @@ import kr.co.hanium.dreamup.walksafe.navigation.start.NativeGuidanceCalibrationS
 import kr.co.hanium.dreamup.walksafe.navigation.start.NativeDestinationStartAdmission
 import kr.co.hanium.dreamup.walksafe.navigation.start.NativePrewalkController
 import kr.co.hanium.dreamup.walksafe.navigation.start.NativeGuidanceEntryController
+import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeOptions.Backend
+import kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.GuidanceFastSamReadiness
 import kr.co.hanium.dreamup.walksafe.navigation.start.GuidancePreparationController.PendingGuidancePreparationSpeech
 import kr.co.hanium.dreamup.walksafe.device.environment.OfficialEnvironmentEvidenceStore
 import kr.co.hanium.dreamup.walksafe.device.environment.OfficialEnvironmentRuntimeController
@@ -898,6 +900,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
@@ -8478,6 +8481,110 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         return handleNativeFeatureBackPressed()
     }
 
+    private var homeFastSamPreload: CompletionStage<GuidanceFastSamReadiness>? = null
+    private var fastSamGuidanceDialog: AlertDialog? = null
+
+    private fun preloadGuidanceFastSam(backend: Backend): CompletionStage<GuidanceFastSamReadiness> {
+        val actor = reporterUserId
+        val gateway = GatewaySessionProcessCoordinator.snapshot().generation
+        return unknownServiceOwner.preloadForGuidance(backend) {
+            actor != null && reporterUserId == actor && GatewaySessionProcessCoordinator.snapshot().generation == gateway &&
+                isActivityForeground && !isDestroyed && !isFinishing && shouldShowNativeHome()
+        }
+    }
+
+    private fun warmFastSamOnHome() {
+        if (!BuildConfig.NO_DEVICE_CHECK || nativeUiPage != NativeUiPage.HOME ||
+            homeFastSamPreload != null || fastSamGuidanceDialog != null ||
+            !hasCameraPermission() || !nativeHomeFeatureContextAvailable() ||
+            !primaryDetectorOwner.projection().available || primaryDetectorOwner.projection().closing ||
+            cameraEntryReleasePending || primaryRestoreAfterCameraScreen || cameraFallbackRunning ||
+            runtimeArSessionCleanupPending() || arSessionOwner.observe().session != null ||
+            unknownServiceOwner.guidanceBackendIfReady() != null ||
+            kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.isRequired()) return
+        android.util.Log.i("WalkSafeFastSam", "stage=HOME_PRELOAD_REQUEST")
+        val preload = preloadGuidanceFastSam(Backend.GPU)
+        homeFastSamPreload = preload
+        preload.whenComplete { value, _ -> runOnUiThread {
+            if (homeFastSamPreload === preload && value == GuidanceFastSamReadiness.READY) homeFastSamPreload = null
+        } }
+    }
+
+    private fun dismissFastSamGuidanceDialog() {
+        val dialog = fastSamGuidanceDialog
+        fastSamGuidanceDialog = null
+        dialog?.dismiss()
+    }
+
+    private fun deferGuidanceUntilFastSamReady(continueStart: () -> Unit): Boolean {
+        if (!BuildConfig.NO_DEVICE_CHECK || !hasCameraPermission()) return false
+        if (showCloneNativeRestartIfRequired()) return true
+        unknownServiceOwner.guidanceBackendIfReady()?.let { backend ->
+            android.util.Log.i("WalkSafeFastSam", "stage=GUIDANCE_ADMITTED backend=$backend")
+            return false
+        }
+        if (fastSamGuidanceDialog != null) return true
+        val actor = reporterUserId
+        val gateway = GatewaySessionProcessCoordinator.snapshot().generation
+        val epoch = walkSessionLifecycle.snapshot().epoch
+        val destination = pendingUiDestination
+        val page = nativeUiPage
+        fun current() = isActivityForeground && !isDestroyed && !isFinishing && shouldShowNativeHome() &&
+            reporterUserId == actor && GatewaySessionProcessCoordinator.snapshot().generation == gateway &&
+            walkSessionLifecycle.snapshot().epoch == epoch && pendingUiDestination === destination && nativeUiPage == page
+        fun cancel() {
+            if (!current()) return
+            cancelNativePendingFeatureEntry()
+            if (destination != null && page == NativeUiPage.GUIDANCE) showNativeUiPage(NativeUiPage.DESTINATION_CONFIRM)
+            else renderMainUi()
+        }
+        fun waitFor(backend: Backend, outcome: CompletionStage<GuidanceFastSamReadiness>) {
+            android.util.Log.i("WalkSafeFastSam", "stage=GUIDANCE_WAITING backend=$backend")
+            val progress = android.widget.ProgressBar(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("FastSAM $backend 준비 중")
+                .setMessage("장애물 인식 모델을 준비한 뒤 카메라와 길안내를 시작합니다.")
+                .setView(LinearLayout(this).apply {
+                    gravity = Gravity.CENTER
+                    addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                })
+                .setNegativeButton("취소") { _, _ -> cancel() }
+                .setOnCancelListener { cancel() }
+                .create()
+            fastSamGuidanceDialog = dialog
+            dialog.setOnDismissListener { if (fastSamGuidanceDialog === dialog) fastSamGuidanceDialog = null }
+            dialog.show()
+            outcome.whenComplete { result, _ -> runOnUiThread {
+                if (fastSamGuidanceDialog !== dialog) return@runOnUiThread
+                dismissFastSamGuidanceDialog()
+                if (!current()) return@runOnUiThread
+                if (result == GuidanceFastSamReadiness.READY && unknownServiceOwner.guidanceBackendIfReady() != null) {
+                    continueStart()
+                } else if (result == GuidanceFastSamReadiness.RELEASE_UNCONFIRMED || showCloneNativeRestartIfRequired()) {
+                    showCloneNativeRestartIfRequired()
+                    cancel()
+                } else {
+                    val failure = AlertDialog.Builder(this)
+                        .setTitle("FastSAM $backend 준비 실패")
+                        .setMessage(if (backend == Backend.GPU) "GPU 작업이 종료되었습니다. CPU로 장애물 인식을 준비할 수 있습니다."
+                            else "장애물 인식 모델을 준비하지 못했습니다. 이전 화면으로 돌아가 다시 시도하세요.")
+                        .setNegativeButton("취소") { _, _ -> homeFastSamPreload = null; cancel() }
+                        .setOnCancelListener { homeFastSamPreload = null; cancel() }
+                    if (backend == Backend.GPU) failure.setPositiveButton("CPU로 시작") { _, _ ->
+                        if (current()) waitFor(Backend.CPU, preloadGuidanceFastSam(Backend.CPU))
+                    }
+                    val notice = failure.create()
+                    fastSamGuidanceDialog = notice
+                    notice.setOnDismissListener { if (fastSamGuidanceDialog === notice) fastSamGuidanceDialog = null }
+                    notice.show()
+                }
+            } }
+        }
+        val preload = homeFastSamPreload ?: preloadGuidanceFastSam(Backend.GPU)
+        waitFor(Backend.GPU, preload)
+        return true
+    }
+
     private var nativeGuidanceAuthorizedDestination: DestinationSearchResult? = null
     private var nativeGuidanceConfirmationScreen: View? = null
     private val nativeGuidanceCoveredViews = mutableListOf<Pair<View, Int>>()
@@ -8755,6 +8862,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         closeRecognitionDisplay(restoreFocus = false)
         guidanceTouchGuardContent?.cancelHold()
         dismissNativeGuidanceConfirmation()
+        dismissFastSamGuidanceDialog()
+        homeFastSamPreload = null
         dismissWalkExitConfirmation()
         closeVoiceHelp(announce = false)
         renderGatewayTranscript(null)
@@ -9542,6 +9651,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             firstRunOnboardingComplete() && !primaryDetectorLifecycleController.metadata().loadAttempted &&
             !primaryDetectorLifecycleController.metadata().loadInFlight) loadDetectorForCurrentProcess()
         nativeWorkflowController.renderMainUi()
+        warmFastSamOnHome()
     }
 
 
@@ -10021,7 +10131,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                         maybeAdvanceWalkSessionAfterCapabilityCheck()
                         if (nativeGuidanceConfirmationScreen != null && nativeGuidanceConfirmationCurrent?.invoke() == false) dismissNativeGuidanceConfirmation()
                     }
-                    return nativePrewalkDialog?.isShowing == true || nativeGuidanceConfirmationScreen != null
+                    return nativePrewalkDialog?.isShowing == true || nativeGuidanceConfirmationScreen != null || fastSamGuidanceDialog != null
                 }
                 override fun postStartup(action: () -> Unit) { firstRunOnboardingPresenter.readinessBinding().startupCapabilityText.post { action() } }
                 override fun cancelPendingFeatureEntry() { cancelNativePendingFeatureEntry() }
@@ -10041,6 +10151,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     }
                 }
                 override fun beginDevelopmentGuidance(walk: WalkSessionSnapshot) { beginDevelopmentGuidanceImmediately(walk) }
+                override fun deferUntilFastSamReady(continueStart: () -> Unit) = deferGuidanceUntilFastSamReady(continueStart)
                 override fun clearStartupRetryRequirement() { startupCapabilityRetryRequiresUserAction = false }
                 override fun confirmEnvironment() { confirmOfficialEnvironmentConditions() }
                 override fun beginCalibration(request: NativePhoneMountingCheckRequest) {
@@ -10082,7 +10193,13 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun completePermissionRecoveryRecheck() { completePermissionRecoveryRecheckIfPossible() }
                 override fun discardAndStopEnvironmentCamera() { officialEnvironmentPreflightController.discardAfterRelease(); stopOfficialEnvironmentCameraPreflight() }
                 override fun clearPrewalkConsent() { nativePrewalkConsentEpoch = null; nativePrewalkConsentAtElapsedRealtimeMs = null }
-                override fun dismissPreparationDialog() { dismissNativeGuidanceConfirmation(); val dialog = nativePrewalkDialog; nativePrewalkDialog = null; dialog?.dismiss() }
+                override fun dismissPreparationDialog() {
+                    dismissFastSamGuidanceDialog()
+                    dismissNativeGuidanceConfirmation()
+                    val dialog = nativePrewalkDialog
+                    nativePrewalkDialog = null
+                    dialog?.dismiss()
+                }
                 override fun cancelPreparationSpeech() { cancelGuidancePreparationSpeech() }
                 override fun postFailureRetry(delayMs: Long, action: () -> Unit) { nativeScreenPresenter.guidanceBinding().nativeGuidanceStatusText.postDelayed({ action() }, delayMs) }
                 override fun publishSpeechFailure(message: String) { guidancePreparationController.reportVisibleFailure(message) }
@@ -15296,8 +15413,7 @@ generation != cameraFallbackGeneration
     private fun prepareRuntimeServices() {
         if (isDestroyed || primaryDetectorOwner.projection().closing ||
             !BuildConfig.NO_DEVICE_CHECK && (primaryDetectorLifecycleController.metadata().loadInFlight || !primaryDetectorOwner.projection().available)) return
-        // The loaded detector already uses the persisted, fixture-checked choice. Do not replace
-        // it with an unconditional GPU instance or start a second FastSAM while on the home page.
+        warmFastSamOnHome()
         if (nativeUiPage == NativeUiPage.GUIDANCE || isWalkSessionRuntimeActive()) startUnknownRuntimeForWalk()
     }
 
@@ -15580,6 +15696,19 @@ generation != cameraFallbackGeneration
             mainPairPreparation != null) return
         if (BuildConfig.NO_DEVICE_CHECK) {
             if (!hasCameraPermission() || runtimeArSessionCleanupPending() || arSessionOwner.observe().session != null) return
+            unknownServiceOwner.pendingGuidancePreload()?.let { warming ->
+                cameraEntryReleasePending = true
+                val actor = reporterUserId
+                val gateway = GatewaySessionProcessCoordinator.snapshot().generation
+                updateStatus("카메라 준비 대기", "먼저 시작한 인식 모델 준비가 끝나면 카메라를 엽니다.")
+                warming.whenComplete { result, error -> runOnUiThread {
+                    cameraEntryReleasePending = false
+                    if (error == null && result != GuidanceFastSamReadiness.RELEASE_UNCONFIRMED &&
+                        reporterUserId == actor && GatewaySessionProcessCoordinator.snapshot().generation == gateway &&
+                        nativeHomeFeatureContextAvailable() && nativeUiPage == NativeUiPage.HOME) openLiveCameraScreen()
+                } }
+                return
+            }
             cameraEntryReleasePending = true
             primaryRestoreAfterCameraScreen = true
             val actor = reporterUserId

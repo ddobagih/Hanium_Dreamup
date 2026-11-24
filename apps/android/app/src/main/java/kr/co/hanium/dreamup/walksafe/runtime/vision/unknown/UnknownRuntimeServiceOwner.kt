@@ -33,6 +33,8 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeFailures
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionTransferResult
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRole
 
+internal enum class GuidanceFastSamReadiness { READY, FAILED, RELEASE_UNCONFIRMED }
+
 internal enum class UnknownWalkingStage {
     DETACHED, SOURCE_MISSING, SOURCE_INVALID, AUTHORITY_DENIED, REQUEST_ACCEPTED,
     ACTIVE_RETIRED, LOADING_RETIRED, REQUEST_REPLACED, CURRENT_SOURCE_INVALID,
@@ -112,6 +114,7 @@ internal class UnknownRuntimeServiceOwner(
         val walkingRequest: WalkingRequest? = null,
         val pairToken: Any? = null,
         val returning: DetachedPair? = null,
+        val guidance: CompletableFuture<GuidanceFastSamReadiness>? = null,
     ) {
         @Volatile var service: FastSamRuntimeService<UnknownRuntimeAttachment>? = null
         var jointChoice: ValidatedJointRuntimeChoice? = null
@@ -429,6 +432,114 @@ internal class UnknownRuntimeServiceOwner(
     val hasCalibration get() = unknownCalibration != null
     val status get() = unknownRuntimeStatus
     val latestLoadObservation get() = latestUnknownLoadObservation
+
+    fun guidanceBackendIfReady(): FastSamRuntimeOptions.Backend? =
+        unknownRuntimeService?.runtimeIfReady()?.actualBackend
+
+    fun pendingGuidancePreload(): CompletionStage<GuidanceFastSamReadiness>? = preparation?.guidance
+
+    /** Opens only the model; the normal walking source adopts the same native instance later. */
+    fun preloadForGuidance(backend: FastSamRuntimeOptions.Backend,
+        current: () -> Boolean): CompletionStage<GuidanceFastSamReadiness> {
+        fun completed(result: GuidanceFastSamReadiness) = CompletableFuture.completedFuture(result)
+        if (profiles.requiresJointChoice || !current()) return completed(GuidanceFastSamReadiness.FAILED)
+        val ongoingRelease = synchronized(ownerLock) {
+            preparation?.guidance?.let { return it }
+            if (guidanceBackendIfReady() != null) return completed(GuidanceFastSamReadiness.READY)
+            release
+        }
+        if (ongoingRelease != null) {
+            val waiting = CompletableFuture<GuidanceFastSamReadiness>()
+            awaitGuidanceRelease(ongoingRelease) { released ->
+                if (released && current()) preloadForGuidance(backend, current).whenComplete { value, error ->
+                    waiting.complete(if (error == null) value else GuidanceFastSamReadiness.FAILED)
+                } else waiting.complete(if (released) GuidanceFastSamReadiness.FAILED else GuidanceFastSamReadiness.RELEASE_UNCONFIRMED)
+            }
+            return waiting
+        }
+        val attempt = synchronized(ownerLock) {
+            preparation?.guidance?.let { return it }
+            if (preparation != null || unknownRuntimeService != null || release != null)
+                return completed(GuidanceFastSamReadiness.FAILED)
+            ServicePreparationAttempt(null, current, false, guidance = CompletableFuture()).also { preparation = it }
+        }
+        val outcome = requireNotNull(attempt.guidance)
+        fun failWithoutNativeWork() {
+            finishPreparation(attempt)
+            outcome.complete(GuidanceFastSamReadiness.FAILED)
+        }
+        fun retire(service: FastSamRuntimeService<UnknownRuntimeAttachment>) {
+            val retiring = synchronized(ownerLock) {
+                release?.takeIf { it.service === service } ?: if (ownsPreparation(attempt)) {
+                    attempt.terminal.set(true)
+                    reserveRelease(service)
+                } else null
+            }
+            if (retiring == null) {
+                outcome.complete(GuidanceFastSamReadiness.FAILED)
+                return
+            }
+            startRelease(retiring)
+            awaitGuidanceRelease(retiring) { released ->
+                outcome.complete(if (released) GuidanceFastSamReadiness.FAILED else GuidanceFastSamReadiness.RELEASE_UNCONFIRMED)
+            }
+        }
+        try {
+            deviceTuningExecutor.execute {
+                val epoch = unknownServiceSequence.incrementAndGet()
+                val service = try {
+                    val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+                    val options = FastSamRuntimeOptions.forNoCheckGuidancePreload(backend, threads,
+                        clock.elapsedRealtimeNanos() + 60_000_000_000L, liveSourceMaxAgeMs)
+                    factory.createService(epoch, options, listener(epoch, errorsOnMain = true))
+                } catch (_: RuntimeException) {
+                    mainDispatcher { failWithoutNativeWork() }
+                    return@execute
+                }
+                val registered = synchronized(ownerLock) {
+                    if (!ownsPreparation(attempt) || release != null) false
+                    else { attempt.service = service; true }
+                }
+                if (!registered) {
+                    service.closeAsync() // Constructor did not open native work.
+                    outcome.complete(GuidanceFastSamReadiness.FAILED)
+                    return@execute
+                }
+                val started = try { service.start() } catch (_: RuntimeException) {
+                    mainDispatcher { retire(service) }
+                    return@execute
+                }
+                started.whenComplete { info, error -> mainDispatcher {
+                    val valid = error == null && info?.actualBackend == backend && service.isReady && current()
+                    val adopted = synchronized(ownerLock) {
+                        if (!valid || !ownsPreparation(attempt) || release != null) false
+                        else {
+                            unknownRuntimeService = service
+                            unknownRuntimeStatus = "추가 물체 인식 준비 완료 · $backend"
+                            true
+                        }
+                    }
+                    if (adopted) {
+                        finishPreparation(attempt)
+                        outcome.complete(GuidanceFastSamReadiness.READY)
+                    } else retire(service)
+                } }
+            }
+        } catch (_: RuntimeException) {
+            failWithoutNativeWork()
+        }
+        return outcome
+    }
+
+    private fun awaitGuidanceRelease(retiring: ServiceReleaseAttempt, complete: (Boolean) -> Unit) {
+        val physical = retiring.service.releasedFuture().thenApply { true }
+        kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.boundedRelease(physical, 10_000L)
+            .whenComplete { released, _ -> mainDispatcher {
+                if (released == true) finishRelease(retiring, null)
+                else kr.co.hanium.dreamup.walksafe.inference.LocalNativeRecovery.markRequired("release")
+                complete(released == true)
+            } }
+    }
     fun minimumAuxiliaryIntervalMs(service: FastSamRuntimeService<UnknownRuntimeAttachment>): Long? =
         unknownJointChoice?.takeIf { unknownRuntimeService === service }?.candidate?.auxiliaryIntervalMs
     fun reportCaptureStatus(value: String) { unknownRuntimeStatus = value }
@@ -498,7 +609,7 @@ internal class UnknownRuntimeServiceOwner(
             }
             walkingRequest = retained ?: requested
             val active = activeWalkingService
-            val loading = preparation?.takeIf { !it.composition && it.pairToken == null }
+            val loading = preparation?.takeIf { !it.composition && it.pairToken == null && it.guidance == null }
             val loadingSource = loading?.walkingRequest
             val keepActive = active != null && requested != null && jointMatches && active.request.source.sameOwner(requested.source)
             val keepLoading = loadingSource != null && requested != null && loadingSource.source.sameOwner(requested.source)
@@ -1007,7 +1118,7 @@ internal class UnknownRuntimeServiceOwner(
     fun cancelCalibration(reason: String) {
         val loading = synchronized(ownerLock) {
             decision(walkingRequest, UnknownWalkingDecision.CALIBRATION_ONLY_SKIP_WALKING, walkingCancellation(reason))
-            preparation?.takeIf { it.walkingRequest == null }?.let { attempt ->
+            preparation?.takeIf { it.walkingRequest == null && it.guidance == null }?.let { attempt ->
                 attempt.terminal.set(true)
                 if (attempt.service == null) preparation = null
                 attempt.service
