@@ -63,10 +63,10 @@ class UnknownCaptureCoordinatorTest {
             assertNotNull("Named inference can run after the retired recovery drains", primary.owner.tryStartWork(f.nowMs))
 
             f.queueCapture(service, 3_049L)
-            lane.runNext()
+            while (lane.tasks.isNotEmpty()) lane.runNext() // retirement also queued a tracker reset
             assertEquals("One millisecond before the next recovery slot", 1L, service.stats().admitted)
             f.queueCapture(service, 3_050L)
-            lane.runNext()
+            while (lane.tasks.isNotEmpty()) lane.runNext()
             service.consumerIdleFuture().get(3, TimeUnit.SECONDS)
             assertEquals("Next fresh frame can take the released recovery turn", 2L, service.stats().admitted)
         } finally {
