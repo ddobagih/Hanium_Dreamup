@@ -11,12 +11,15 @@ import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamModelContract
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamResult
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeOptions
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
+import kr.co.hanium.dreamup.walksafe.runtime.vision.advisory.AndroidDonorEngine
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.AndroidPrimaryLifecyclePlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONArray
+import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -79,6 +82,51 @@ class NoCheckGpuRuntimeDeviceTest {
             assertEquals(backend == "gpu", result.runtime.gpuDelegateAttached)
         } finally {
             service.closeAsync().get(10, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test(timeout = 150_000L)
+    fun donorPreservesDecodedBoxesAndProvesWebGpuNodeExecutionWhenSelected() {
+        assumeTrue(BuildConfig.NO_DEVICE_CHECK)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixtures = RuntimeCalibrationFixtures(context)
+        val photos = fixtures.loadManifest().fixtures.filter { it.kind == RuntimeCalibrationFixtureKind.JPEG }
+        val scratch = File(context.cacheDir, "donor-profile-${SystemClock.elapsedRealtimeNanos()}")
+        check(scratch.mkdir())
+        try {
+            val expected = AndroidDonorEngine(context, preferGpu = false).use { cpu ->
+                photos.map { cpu.infer(fixtures.loadArgb(it)) { true } }
+            }
+            assertTrue("No positive advisory fixture", expected.any { it.isNotEmpty() })
+            AndroidDonorEngine(context, profilingPrefix = File(scratch, "nodes").absolutePath).use { candidate ->
+                for ((i, photo) in photos.withIndex()) {
+                    val actual = candidate.infer(fixtures.loadArgb(photo)) { true }.toMutableList()
+                    assertEquals(expected[i].size, actual.size)
+                    for (box in expected[i]) {
+                        val index = actual.indexOfFirst {
+                            it.id == box.id && kotlin.math.abs(it.score - box.score) < 0.002f && it.iou(box) > 0.98f
+                        }
+                        assertTrue("Advisory box diverged in ${photo.id}", index >= 0)
+                        actual.removeAt(index)
+                    }
+                }
+                val runtime = requireNotNull(candidate.observedRuntime())
+                assertEquals("gpu", runtime.requestedDelegate)
+                assertDelegate(runtime.activeDelegate, runtime.fallbackUsed, runtime.fallbackReason)
+                report("advisory_yolo", runtime.activeDelegate, runtime.fallbackReason, null)
+                val profile = JSONArray(File(requireNotNull(candidate.endProfiling())).readText())
+                val counts = (0 until profile.length()).mapNotNull { index ->
+                    profile.getJSONObject(index).optJSONObject("args")?.optString("provider")?.takeIf { it.isNotBlank() }
+                }.groupingBy { it }.eachCount()
+                InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
+                    putString("stream", "ADVISORY_NODES provider_events=$counts\n")
+                })
+                if (runtime.activeDelegate == "gpu") assertTrue(counts.any { (name, count) ->
+                    name.equals("WebGpuExecutionProvider", ignoreCase = true) && count > 0
+                })
+            }
+        } finally {
+            scratch.deleteRecursively()
         }
     }
 

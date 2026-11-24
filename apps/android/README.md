@@ -37,6 +37,12 @@ YOLO 모델 점수, FastSAM 기기점검 샘플 기준과 거리 계산·표시�
 경고 대상인 YOLO·FastSAM 박스는 음성 쿨다운과 독립적으로 표시되며, 음성은 실제 발화 시작부터
 3초 쿨다운을 사용한다. 별도 실험용 ONNX 미리보기 자산(`near_candidate.onnx`)은 Git에 포함하지 않는다.
 
+티맵 무점검 빌드는 홈 카메라와 길안내의 주 YOLO·FastSAM에 LiteRT FP32 GPU 위임을 먼저 요청한다.
+인식 현황의 기존 보조 YOLO는 같은 ONNX 모델을 WebGPU로 먼저 실행한다. GPU를 열지 못하거나
+실행 중 복구 가능한 오류가 나면 해당 모델은 그 세션의 CPU 경로로 전환한다. 지원하지 않는 연산은
+GPU 세션 안에서도 CPU에서 실행될 수 있다. `WalkSafeVisionBackend` logcat으로 첫 실제 호출과
+CPU 대체 여부를 구분한다. ARCore Depth, 거리/경고 기준, 기기점검판의 검증된 설정은 그대로다.
+
 무점검 객체 진단은 화면에 표시하지 않는다. 시험 중 `adb -s <serial> logcat -v threadtime -s WalkSafeObstacle:D`
 출력을 PC에 저장한다. 기기의 logcat 버퍼는 순환 기록이다.
 
