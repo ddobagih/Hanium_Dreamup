@@ -38,6 +38,7 @@
   "decoder": {
     "confidenceExclusive": 0.25,
     "noDeviceCheckLiveConfidenceExclusive": 0.4,
+    "noDeviceCheckHomeCameraTestConfidenceExclusive": 0.25,
     "nmsIouExclusive": 0.7,
     "maxInstances": 100,
     "finiteCheck": "all_detection_and_prototype_values"

@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.widget.*
 import androidx.camera.view.PreviewView
 import androidx.core.view.ViewCompat
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.DebugBboxOverlayView
 import kr.co.hanium.dreamup.walksafe.R
 
@@ -78,7 +79,8 @@ internal class NativeCameraViewComposer(private val context: Context, private va
         addView(style.accessiblePriorityUserButton("인식 현황 닫기", onClick = onClose).apply {
             contentDescription = "인식 현황 닫기. 길안내 버튼 화면으로 돌아갑니다."
         })
+        val logHeightDp = if (BuildConfig.NO_DEVICE_CHECK) 72 else 180
         addView(ScrollView(context).apply { addView(status) }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, (180 * context.resources.displayMetrics.density).roundToInt()))
+            ViewGroup.LayoutParams.MATCH_PARENT, (logHeightDp * context.resources.displayMetrics.density).roundToInt()))
     }
 }

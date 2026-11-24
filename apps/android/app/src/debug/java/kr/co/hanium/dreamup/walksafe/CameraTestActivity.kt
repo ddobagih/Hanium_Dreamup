@@ -401,12 +401,20 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             textSize = 15f
             setTextColor(Color.YELLOW)
             setBackgroundColor(0xcc000000.toInt())
+            if (BuildConfig.NO_DEVICE_CHECK) {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
         }
         feedbackStatus = TextView(this).apply {
             text = "위험 조건 충족 시 음성·진동 · 안내 시작 불필요"
             textSize = 14f
             setTextColor(Color.WHITE)
             setBackgroundColor(0xcc000000.toInt())
+            if (BuildConfig.NO_DEVICE_CHECK) {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
         }
         status = TextView(this).apply {
             text = "테스트 카메라 · 모델 준비 중\n안내 시작 없이 실행합니다."
@@ -414,6 +422,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             setTextColor(Color.WHITE)
             setBackgroundColor(0xcc000000.toInt())
             setPadding(18, 12, 18, 12)
+            if (BuildConfig.NO_DEVICE_CHECK) {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
         }
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -612,10 +624,12 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         check(BuildConfig.NO_DEVICE_CHECK) { "A camera auxiliary requires the verified transferred pair" }
         check(directCameraSessionCurrent()) { "Camera account session retired" }
         auxiliaryPacing.begin(epoch)
-        return FastSamRuntimeService(applicationContext, epoch, FastSamRuntimeOptions(
-            FastSamRuntimeOptions.Backend.CPU, 2, false, SystemClock.elapsedRealtimeNanos() + 60_000_000_000L,
-            unknownResultMaxAgeMs, false, false, false), unknownListener(epoch, null))
+        return FastSamRuntimeService(applicationContext, epoch, cameraTestSamOptions(), unknownListener(epoch, null))
     }
+
+    private fun cameraTestSamOptions() = FastSamRuntimeOptions.forCameraTest(
+        SystemClock.elapsedRealtimeNanos() + 60_000_000_000L, unknownResultMaxAgeMs,
+    )
 
     private fun prepareDirectCameraDetector() {
         if (!foreground || isDestroyed || isFinishing || !directCameraSessionCurrent()) return
@@ -990,8 +1004,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun createCameraXUnknownService(epoch: Long): FastSamRuntimeService<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment> {
         check(BuildConfig.NO_DEVICE_CHECK && directCameraSessionCurrent())
-        return FastSamRuntimeService(applicationContext, epoch, FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU,
-            2, false, SystemClock.elapsedRealtimeNanos() + 60_000_000_000L, unknownResultMaxAgeMs, false, false, false),
+        return FastSamRuntimeService(applicationContext, epoch, cameraTestSamOptions(),
             object : FastSamRuntimeService.Listener<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment> {
                 override fun onCompletedCapture(result: FastSamResult<kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment>) {
                     (result.attachment as? kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment)?.deliver(result)
@@ -1549,7 +1562,16 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                             outputs.firstOrNull { it.className == item.className && it.bboxNorm == item.bboxNorm }
                                 ?.prediction?.let { DepthPredictionPresentation.validUntilMs(it, capturedMs) ?: capturedMs - 1L }
                         }
-                        val message = "테스트 카메라 · ARCore $tracking\n" +
+                        val message = if (BuildConfig.NO_DEVICE_CHECK) {
+                            val depth = when {
+                                capture.depthError != null -> "거리 측정 오류"
+                                tracking != "TRACKING" -> "깊이 추적 대기"
+                                !snapshot.hasMetricRawDepth && !snapshot.hasFullDepth -> "거리 미확인"
+                                else -> "Depth 수신"
+                            }
+                            "YOLO ${mapped.size}개 · ${result.timing.modelInferenceMs}ms\n" +
+                                if (meanLuma < 25) "영상이 어두움 · $depth" else depth
+                        } else "테스트 카메라 · ARCore $tracking\n" +
                             "$primarySetting · 실행 ${result.timing.modelRuntime?.activeDelegate}\n" +
                             "객체 ${result.detections.size}개 · 추론 ${result.timing.modelInferenceMs}ms\n" +
                             "센서 영상 → 화면 방향 보정 ${turns * 90}° (휴대폰을 돌리라는 뜻이 아닙니다)\n" +
@@ -1562,9 +1584,14 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastNoticeMs > 2000) {
                             lastNoticeMs = now
-                            Log.i("WalkSafeCameraTest", "inferenceMs=${result.timing.modelInferenceMs} objects=${mapped.size} meanLuma=$meanLuma tracking=$tracking/$trackingFailure depthError=${capture.depthError?.javaClass?.simpleName} " +
-                                "primaryIntervalMs=${primaryInferencePacing.snapshot().targetIntervalMs} auxiliaryIntervalMs=${auxiliaryPacing.snapshot().targetIntervalMs} thermal=${thermalThrottled()} " +
-                                (capture.fullDepthTiming?.let { cameraFullDepthTimingDiagnostic(it) } ?: "Full 요청 없음"))
+                            if (BuildConfig.NO_DEVICE_CHECK) {
+                                Log.i("WalkSafeCameraTest", "yolo_objects=${mapped.size} inferenceMs=${result.timing.modelInferenceMs} " +
+                                    "tracking=$tracking depthError=${capture.depthError?.javaClass?.simpleName ?: "-"}")
+                            } else {
+                                Log.i("WalkSafeCameraTest", "inferenceMs=${result.timing.modelInferenceMs} objects=${mapped.size} meanLuma=$meanLuma tracking=$tracking/$trackingFailure depthError=${capture.depthError?.javaClass?.simpleName} " +
+                                    "primaryIntervalMs=${primaryInferencePacing.snapshot().targetIntervalMs} auxiliaryIntervalMs=${auxiliaryPacing.snapshot().targetIntervalMs} thermal=${thermalThrottled()} " +
+                                    (capture.fullDepthTiming?.let { cameraFullDepthTimingDiagnostic(it) } ?: "Full 요청 없음"))
+                            }
                         }
                         runOnUiThread {
                             if (foreground && epoch == generation && trackingGeometryGeneration == unknownGeometryGeneration.get() &&
@@ -1774,8 +1801,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             }
         }
         val diagnostic = "$speechReadiness\n${feedback.diagnostic(now)}"
-        feedbackStatus.setTextIfChanged(diagnostic + if (lastFeedbackEvent.isBlank()) "" else "\n$lastFeedbackEvent")
-        if (diagnostic != lastFeedbackLog && now - lastFeedbackLogMs >= 2_000L) {
+        feedbackStatus.setTextIfChanged(if (BuildConfig.NO_DEVICE_CHECK) diagnostic.replace('\n', ' ')
+            else diagnostic + if (lastFeedbackEvent.isBlank()) "" else "\n$lastFeedbackEvent")
+        if ((!BuildConfig.NO_DEVICE_CHECK || Log.isLoggable("WalkSafeCameraTest", Log.DEBUG)) &&
+            diagnostic != lastFeedbackLog && now - lastFeedbackLogMs >= 2_000L) {
             lastFeedbackLog = diagnostic
             lastFeedbackLogMs = now
             Log.i("WalkSafeCameraTest", "feedback=${diagnostic.replace('\n', ' ')}")
@@ -1925,7 +1954,9 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 merged, visible -> unknownUiPresentation.shouldRender(observation.capture, merged to visible)
         }
         if (rendered.updated) {
-            unknownStatus.setTextIfChanged("FastSAM ${observation.rawCount}개 → 5m 내 측정 후보 ${observation.candidateCount}개 · " +
+            unknownStatus.setTextIfChanged(if (BuildConfig.NO_DEVICE_CHECK) {
+                "FastSAM ${observation.rawCount}개 · 추가 박스 ${rendered.visibleIndices.size}개"
+            } else "FastSAM ${observation.rawCount}개 → 5m 내 측정 후보 ${observation.candidateCount}개 · " +
                 "학습 객체와 통합 ${rendered.merged.size}개 · 추가 표시 ${rendered.visibleIndices.size}개\n" + observation.detail)
         }
         unknownUiPresentation.scheduleExpiry(observation.capture,

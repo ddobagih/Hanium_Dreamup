@@ -12,14 +12,22 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionPurpose;
 
 public final class FastSamRuntimeServiceTest {
     @Test public void liveMasksRespectTheBuildsExclusiveScoreCutoff() throws Exception {
-        FastSamRuntimeOptions options = options(false);
+        assertLiveMasks(options(false), BuildConfig.NO_DEVICE_CHECK ? Set.of(3) : Set.of(1, 2, 3));
+    }
+
+    @Test public void homeCameraKeepsLowScoreMasksWithoutChangingGuidanceCutoff() throws Exception {
+        assertLiveMasks(FastSamRuntimeOptions.forCameraTest(System.nanoTime() + TimeUnit.SECONDS.toNanos(60), 2_000L),
+            Set.of(1, 2, 3));
+    }
+
+    private void assertLiveMasks(FastSamRuntimeOptions options, Set<Integer> expected) throws Exception {
         CompletableFuture<FastSamResult<Void>> delivered = new CompletableFuture<>();
         FastSamRuntimeService<Void> service = new FastSamRuntimeService<>(12, options, delivered::complete,
             () -> new Engine(options) {
                 @Override public Output invoke(int[] pixels, int width, int height) {
                     Output output = super.invoke(pixels, width, height);
                     float[] detections = output.ownedTensors[0];
-                    float[] scores = {.30f, Math.nextDown(.40f), .40f, Math.nextUp(.40f)};
+                    float[] scores = {.25f, Math.nextUp(.25f), .40f, Math.nextUp(.40f)};
                     int anchors = FastSamDecoder.ANCHORS;
                     for (int i = 0; i < scores.length; i++) {
                         detections[i] = .2f * (i + 1);
@@ -40,7 +48,7 @@ public final class FastSamRuntimeServiceTest {
             assertEquals(FastSamRuntimeService.Admission.ACCEPTED, service.submitArgb(64, 64, new int[64 * 64], frame, null));
             Set<Integer> masks = new HashSet<>();
             for (InstanceMask mask : delivered.get(3, TimeUnit.SECONDS).masks) masks.add(mask.anchorIndex());
-            assertEquals(BuildConfig.NO_DEVICE_CHECK ? Set.of(3) : Set.of(0, 1, 2, 3), masks);
+            assertEquals(expected, masks);
         } finally {
             service.closeAsync().get(3, TimeUnit.SECONDS);
         }

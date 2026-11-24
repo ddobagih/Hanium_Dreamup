@@ -478,7 +478,8 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
             if(job.output==null)throw new FastSamModelContract.NativeOutputException(
                 FastSamModelContract.NativeOutputFailureReason.INVALID_NATIVE_OUTPUT,"Native FastSAM output is missing");
             FastSamModelContract.validateRawOutputShape(job.output.ownedTensors);
-            float confidence = BuildConfig.NO_DEVICE_CHECK && job.input.token.source == FastSamFrameToken.Source.LIVE_CAMERA
+            float confidence = BuildConfig.NO_DEVICE_CHECK && !options.cameraTest &&
+                job.input.token.source == FastSamFrameToken.Source.LIVE_CAMERA
                 ? NO_CHECK_LIVE_CONFIDENCE_EXCLUSIVE : FastSamDecoder.CONFIDENCE;
             return decoder.decode(job.output.ownedTensors[0],job.output.ownedTensors[1],job.input.token.width,
                 job.input.token.height,confidence);
