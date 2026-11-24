@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.voice.input
 
+import kr.co.hanium.dreamup.walksafe.voice.VoiceInputFailure
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.RejectedExecutionException
@@ -125,8 +126,10 @@ internal class GatewayVoiceCaptureController(
             onSpeechEnded = { scheduler.runOnMain { stopGatewayVoiceCapture(interactionGeneration) } },
             onInputFailure = { failure -> scheduler.runOnMain {
                 if (activeGatewaySpeechInteraction !== active) return@runOnMain
-                inputSession.inputFailed(failure)
-                cancelGatewaySpeechInteraction("microphone_${failure.name.lowercase()}")
+                val microphoneBlocked = failure == VoiceInputFailure.SILENCED || failure == VoiceInputFailure.ROUTE_CHANGED
+                if (microphoneBlocked) inputSession.inputFailed(failure)
+                val reason = if (microphoneBlocked) "microphone_${failure.name.lowercase()}" else failure.name.lowercase()
+                cancelGatewaySpeechInteraction(reason)
                 presentation.voiceStatus(failure.guidance)
                 output.speakInteraction(failure.guidance)
             } },

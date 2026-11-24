@@ -130,6 +130,6 @@ internal class WhisperWakeTranscriber(
     }
     companion object {
         private const val TAG = "WhisperWakeTest"
-        private val nativeOwner = java.util.concurrent.Semaphore(1)
+        internal val nativeOwner = java.util.concurrent.Semaphore(1)
     }
 }
