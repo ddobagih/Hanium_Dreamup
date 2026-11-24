@@ -295,13 +295,27 @@ class VoiceInputSessionControllerBehaviorTest {
     }
 
     @Test fun synchronousInputFailureDuringStartKeepsItsGuidanceAndNeverSchedulesOrUploads() {
-        for (failure in VoiceInputFailure.entries) {
+        for (failure in listOf(VoiceInputFailure.SILENCED, VoiceInputFailure.ROUTE_CHANGED)) {
             val f = GatewayFixture(); f.platform.failureOnStart = failure
             assertFalse(f.controller.startGatewayVoiceCapture())
             assertFalse(f.controller.hasInteraction()); assertFalse(f.input.active)
             assertEquals(listOf(failure.guidance), f.output.messages)
             assertEquals(0, f.input.restarts); assertEquals(1,f.input.failures)
             assertTrue(f.platform.work.isEmpty()); assertFalse(f.platform.recorders.single().file.exists())
+        }
+    }
+    @Test fun missingSpeechOrFailedCaptureCanRetryWithoutUploadingOrRestrictingTheMicrophone() {
+        for (failure in listOf(VoiceInputFailure.NO_SPEECH, VoiceInputFailure.CAPTURE_FAILED)) {
+            val f = GatewayFixture()
+            assertTrue(f.controller.startGatewayVoiceCapture())
+            f.platform.recorders.single().fail(failure)
+            assertFalse(f.controller.hasInteraction())
+            assertEquals(listOf(failure.guidance), f.output.messages)
+            assertEquals(1, f.input.restarts)
+            assertEquals(0, f.input.failures)
+            assertTrue(f.platform.work.isEmpty())
+            assertTrue(f.controller.startGatewayVoiceCapture())
+            f.controller.cancelGatewaySpeechInteraction("cleanup")
         }
     }
     @Test fun inputFailureDuringUploadAndRetiredRecorderCallbacksCannotExecuteOrStopNewOwner() {

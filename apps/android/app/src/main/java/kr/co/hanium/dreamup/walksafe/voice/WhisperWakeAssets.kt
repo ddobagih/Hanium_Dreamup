@@ -12,10 +12,15 @@ internal object WhisperWakeAssets {
     )
     private val verified = mutableMapOf<String, Pair<Long, Long>>()
 
-    @Synchronized fun prepare(context: Context): File {
+    fun prepare(context: Context): File = prepare(context, hashes.keys)
+
+    fun prepareVad(context: Context): File = prepare(context, listOf("vad.bin")).resolve("vad.bin")
+
+    @Synchronized private fun prepare(context: Context, names: Collection<String>): File {
         val directory = File(context.noBackupFilesDir, "whisper-wake")
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create wake model directory" }
-        for ((name, expected) in hashes) {
+        for (name in names) {
+            val expected = hashes.getValue(name)
             val target = File(directory, name)
             if (isVerified(target, expected)) continue
             val temp = File.createTempFile("wake-", ".tmp", directory)

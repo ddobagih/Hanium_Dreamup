@@ -11,11 +11,49 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kr.co.hanium.dreamup.walksafe.device.RuntimeCalibrationTestHostActivity
+import kr.co.hanium.dreamup.walksafe.voice.ServerCommandRecorder
+import kr.co.hanium.dreamup.walksafe.voice.VoiceInputFailure
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class ServerRecorderSilencingDeviceTest {
+    @Test fun cancelledCommandAndSilentRetryDoNotReturnAnUploadableRecording() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("silentCommandMicrophone") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val noSpeech = CountDownLatch(1)
+        var result: VoiceInputFailure? = null
+        var recorder: ServerCommandRecorder? = null
+        fun create() = ServerCommandRecorder(context, { fail("Unexpected recording limit") },
+            { result = it; noSpeech.countDown() }, { fail("Silence became a completed command") })
+        val scenario = ActivityScenario.launch<RuntimeCalibrationTestHostActivity>(
+            Intent(context, RuntimeCalibrationTestHostActivity::class.java))
+        try {
+            scenario.onActivity {
+                recorder = create()
+                assertTrue(recorder!!.start())
+                recorder!!.cancel()
+                assertNull(recorder!!.stop())
+            }
+            val deadline = SystemClock.elapsedRealtime() + 3000
+            var started = false
+            while (!started && SystemClock.elapsedRealtime() < deadline) {
+                scenario.onActivity { recorder = create(); started = recorder!!.start() }
+                if (!started) SystemClock.sleep(50)
+            }
+            assertTrue("Cancelled capture did not release the microphone", started)
+            assertTrue(noSpeech.await(12, TimeUnit.SECONDS))
+            assertEquals(VoiceInputFailure.NO_SPEECH, result)
+            scenario.onActivity {
+                assertFalse(recorder!!.isRecording)
+                assertNull(recorder!!.stop())
+            }
+        } finally {
+            scenario.onActivity { recorder?.cancel() }
+            scenario.close()
+        }
+    }
+
     /** Real recorder with the current 12-second capture limit. No endpoint callback is installed
      * so quiet-room capture reaches the limit, then requires deletion.
      * No audio is retained or uploaded; no claim about slow human speech accuracy.

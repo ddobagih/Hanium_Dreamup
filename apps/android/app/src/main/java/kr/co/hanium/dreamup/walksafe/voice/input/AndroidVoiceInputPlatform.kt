@@ -110,12 +110,7 @@ internal class AndroidVoiceInputPlatform(private val context: Context) :
     }
     override fun createRecorder(onLimitReached: () -> Unit): GatewayVoiceRecorder = createRecorder(onLimitReached, {})
     override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit): GatewayVoiceRecorder {
-        return createRecorder(onLimitReached, onInputFailure, {})
-    }
-    override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
-                                onSpeechEnded: () -> Unit): GatewayVoiceRecorder {
-        val recorder = ForegroundAacRecorder(context.cacheDir, onLimitReached, onInputFailure,
-            onSpeechEnded = onSpeechEnded)
+        val recorder = ForegroundAacRecorder(context.cacheDir, onLimitReached, onInputFailure)
         return object : GatewayVoiceRecorder {
             override val isRecording get() = recorder.isRecording
             override fun start() = recorder.start()
@@ -123,6 +118,10 @@ internal class AndroidVoiceInputPlatform(private val context: Context) :
             override fun cancel() = recorder.cancel()
         }
     }
+    override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
+                                onSpeechEnded: () -> Unit): GatewayVoiceRecorder =
+        ServerCommandRecorder(context, onLimitReached, onInputFailure, onSpeechEnded)
+
     override fun createPlayer(): GatewayVoicePlayer {
         val player = TemporaryGatewayWavPlayer()
         return object : GatewayVoicePlayer {
