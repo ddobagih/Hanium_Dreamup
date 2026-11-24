@@ -52,6 +52,21 @@ YOLO 모델 점수, FastSAM 기기점검 샘플 기준과 거리 계산·표시�
 16kHz 모노 WAV를 기존 Gateway STT에 전송한다. 7초 동안 말소리가 없거나 녹음 제한을 넘기면
 명령을 전송하지 않는다. 호출어와 서버를 쓰지 않는 인식 경로는 그대로다.
 
+서버가 실제로 인식한 문장을 확인할 때만 무점검 debug 빌드에 `-Pwalksafe.logSttTranscript=true`를
+추가하고, 테스트 기기에서 아래와 같이 로그를 켠다. 일반 빌드에는 원문을 기록하지 않는다.
+
+```bash
+adb -s <serial> shell setprop log.tag.WalkSafeSttText DEBUG
+adb -s <serial> logcat -v threadtime -s WalkSafeSttText:D
+# 시험 후 수집을 중단하고 원문 로그를 끈다.
+adb -s <serial> shell setprop log.tag.WalkSafeSttText INFO
+```
+
+`WalkSafeSttText`는 응답의 `request_id`, `confidence`, `execution_allowed`, `transcript`를
+명령 판정 전에 Android logcat에 남긴다. 음성 품질 검사에서 거부된 응답도 포함하지만, 응답이
+없거나 취소된 요청은 기록하지 않는다. 녹음 파일은 보관하지 않는다. 전사에 장소명 등 개인정보가
+들어갈 수 있으므로 로그 원문은 공유하지 않는다. 로깅을 꺼도 이전 줄은 버퍼가 순환할 때까지 남을 수 있다.
+
 ## 2026-10-10 책임과 테스트 경계
 
 `MainActivity`는 Android 화면·수명주기·실제 입력을 연결한다. 작업의 상태와 종료 권한은 다음 구성 요소가 갖는다. 새 동작을 추가할 때 Activity에 병렬 상태나 별도 재시도 타이머를 더 만들지 않고 해당 소유자의 진입점을 사용한다.
