@@ -414,6 +414,7 @@ fun parseAndroidVoiceCommand(
     destinationFromMarkedCommand(normalized)?.let { return AndroidVoiceCommand.SetDestination(it) }
     destinationFromSuffixCommand(normalized)?.let { return AndroidVoiceCommand.SetDestination(it) }
     destinationFromNaturalCommand(normalized)?.let { return AndroidVoiceCommand.SetDestination(it) }
+    destinationFromPlaceQuestion(normalized)?.let { return AndroidVoiceCommand.SetDestination(it) }
     return null
 }
 
@@ -436,6 +437,14 @@ private fun destinationFromNaturalCommand(text: String): String? {
     val match = DESTINATION_NATURAL_SUFFIX.matchEntire(text) ?: return null
     // A lookup preserves the name verbatim; a movement request may carry an explicit particle.
     return normalizeDestination(match.groupValues[1], removeFinalParticle = !match.groupValues[2].startsWith("찾아"))
+}
+
+private fun destinationFromPlaceQuestion(text: String): String? {
+    val place = DESTINATION_PLACE_QUESTION.matchEntire(text)?.groupValues?.get(1)?.trimEnd() ?: return null
+    if (NON_PLACE_QUESTION_SUBJECT.matches(compactVoicePhrase(place))) return null
+    val query = normalizeDestination(place) ?: return null
+    // A question about a command, candidate number, or other non-place control is not a POI lookup.
+    return query.takeIf { parseAndroidVoiceCommand(place, allowBareDestinationIndex = true) == null }
 }
 
 private fun normalizeDestination(value: String, removeFinalParticle: Boolean = false): String? {
@@ -512,7 +521,8 @@ private fun hasJoinedCommandClause(destination: String): Boolean {
 
 /** Command forms of a word that ends a joined clause; empty when the word does not end a clause. */
 private fun joinedClauseCommandForms(word: String): List<String> = when {
-    word.endsWith("줘") || word.endsWith("주세요") -> listOf(word)
+    word.endsWith("줘") || word.endsWith("주세요") || word.endsWith("어디야") ||
+        word.endsWith("어디예요") || word.endsWith("있어") || word.endsWith("있어요") -> listOf(word)
     word.endsWith("주고") -> listOf(word.dropLast(2) + "줘")
     word.endsWith("하고") -> listOf(word.dropLast(2), word.dropLast(2) + "해줘")
     word.endsWith("듣고") -> listOf(word.dropLast(2) + "듣기")
@@ -550,7 +560,10 @@ fun isCompoundVoiceCommand(text: String): Boolean {
     if (parseAndroidVoiceCommand(text) != null) return false
     val normalized = normalizedVoiceInputOrNull(text) ?: return false
     if (NEGATED_COMMAND.containsMatchIn(normalized)) return false
-    return listOf(DESTINATION_PREFIX, DESTINATION_MARKED_SUFFIX, DESTINATION_SUFFIX, DESTINATION_NATURAL_SUFFIX)
+    return listOf(
+        DESTINATION_PREFIX, DESTINATION_MARKED_SUFFIX, DESTINATION_SUFFIX, DESTINATION_NATURAL_SUFFIX,
+        DESTINATION_PLACE_QUESTION,
+    )
         .mapNotNull { pattern -> pattern.matchEntire(normalized)?.groupValues?.get(1)?.trim() }
         .any { place -> hasCommandClause(place) || hasJoinedCommandClause(place) }
 }
@@ -648,6 +661,14 @@ private val DESTINATION_MARKED_SUFFIX = Regex(
 private val DESTINATION_NATURAL_SUFFIX = Regex(
     "(.+?)\\s*(찾아\\s*(?:줘|주세요)|가고\\s*싶(?:어|어요|습니다)|안내\\s*해\\s*(?:줘|주세요))",
 )
+private val DESTINATION_PLACE_QUESTION = Regex(
+    "(.+?)\\s*(?:어디\\s*(?:야|예요|(?:에\\s*)?있어(?:요)?)|알려\\s*(?:줘|주세요))",
+)
+private val NON_PLACE_QUESTION_SUBJECT = Regex(
+    "(?:(?:현재|지금|내|나의)?위치|여기|여긴|지금|나|현재|현재상태|상태|현재상황|상황|방향|" +
+        "가까운|가장가까운|다음안내|남은거리|도움말(?:화면)?|설정(?:화면)?|후보|어디|어디야|어디예요|알려줘|알려주세요)" +
+        "(?:은|는|이|가|을|를)?",
+)
 private val DESTINATION_CONTROL_WORDS = setOf(
     "목적지", "장소", "경로", "길안내", "안내", "취소", "정지", "중지", "신고", "싱고",
     "다음", "다시", "현재경로", "길", "다른경로",
@@ -659,7 +680,7 @@ private val DESTINATION_COMMAND_FRAGMENT = Regex(
         "|찾아\\s*(?:줘|주세요)|가고\\s*싶|설정\\s*(?:화면\\s*)?열어|(?:안내|길안내)\\s*시작하고",
 )
 private val NEGATED_COMMAND = Regex(
-    "(?:하지|(?:안내|선택|찾|가|시작|중지|취소|신고)\\s*지)\\s*" +
+    "(?:하지|(?:안내|선택|찾|가|시작|중지|취소|신고|알려\\s*주)\\s*지)\\s*" +
         "(?:마(?:세요|요)?|말(?:아(?:줘|주세요|요)?|고|자|라)?)(?=\\s|$|[.,!?~。？！])" +
         "|(?:^|\\s)안\\s+(?:가|해|할|하)" +
         "|(?:^|\\s)안(?:가(?:고\\s*싶(?:어|어요|습니다)|요|자|고)?|해(?:요|줘|주세요|주고|주지)?|할|하(?:지|고|자|세요)?)" +

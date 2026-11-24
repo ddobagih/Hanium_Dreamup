@@ -504,6 +504,34 @@ class AndroidVoiceCommandTest {
     }
 
     @Test
+    fun ordinaryPlaceQuestionsOnlySearchAndKeepNearbyQualifiers() {
+        val cases = mapOf(
+            "가까운 편의점 어디야?" to "가까운 편의점",
+            "편의점 알려줘" to "편의점",
+            "CU 편의점 어디예요?" to "CU 편의점",
+            "종로3가 어디에 있어요?" to "종로3가",
+            "시립 도서관 알려 주세요" to "시립 도서관",
+        )
+        cases.forEach { (phrase, query) ->
+            assertEquals(phrase, AndroidVoiceAction.SearchDestination(query),
+                selectAndroidVoiceAction(listOf(phrase), floatArrayOf(0.55f)))
+            assertNull(phrase, selectAndroidVoiceAction(listOf(phrase), floatArrayOf(0.54f)))
+        }
+    }
+
+    @Test
+    fun placeQuestionEndingsDoNotSearchForControlsOrMissingSubjects() {
+        for (phrase in listOf(
+            "알려줘", "어디야", "가까운 어디야", "내 위치가 어디예요", "여긴 어디야",
+            "현재 상태 알려줘", "설정 화면이 어디야", "안내 시작 알려줘", "2번 알려줘",
+            "편의점 말고 약국 어디야", "편의점 어디야 어디야",
+            "편의점 알려주지 마. 서울역 어디야",
+        )) {
+            assertNull(phrase, selectAndroidVoiceAction(listOf(phrase), floatArrayOf(0.9f), allowBareDestinationIndex = true))
+        }
+    }
+
+    @Test
     fun newDestinationFormsPreserveRoNamesAndLegacyDirectionalFormsStillWork() {
         val cases = mapOf(
             "종로 찾아줘" to "종로",

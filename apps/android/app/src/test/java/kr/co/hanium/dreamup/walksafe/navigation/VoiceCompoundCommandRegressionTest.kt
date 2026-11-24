@@ -54,6 +54,9 @@ class VoiceCompoundCommandRegressionTest {
             "다시 안내해주고 서울역으로 안내해줘",
             "다시 말해줘 편의점 찾아줘",
             "신고해줘 편의점 찾아줘",
+            "설정 열고 편의점 알려줘",
+            "편의점 어디야 그리고 서울역 어디야",
+            "편의점 어디에 있어요 서울역 찾아줘",
         ).forEach { phrase ->
             assertNull(phrase, parseAndroidVoiceCommand(phrase))
             assertNull(phrase, parseAndroidVoiceCommand(phrase, allowBareDestinationIndex = true))
