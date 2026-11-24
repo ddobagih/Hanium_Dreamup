@@ -24,6 +24,8 @@ import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.inference.TactileSemanticCapture
 import kr.co.hanium.dreamup.walksafe.inference.AndroidDetectionResult
 import kr.co.hanium.dreamup.walksafe.inference.AdaptiveInferencePacingPolicy
+import kr.co.hanium.dreamup.walksafe.inference.AUXILIARY_LOAD_RECOVERY_INTERVAL_MS
+import kr.co.hanium.dreamup.walksafe.inference.AuxiliaryInferenceAdmission
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamResult
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
@@ -60,6 +62,8 @@ internal class UnknownCaptureCoordinator(
     private val unknownFrameCopyInFlight = AtomicBoolean(false)
     private var unknownFrameCopyOwner: UnknownFrameCopyClaim? = null // queued RGB intent; frameStateLock
     @Volatile private var physicalFrameCopyOwner: UnknownFrameCopyClaim? = null
+    @Volatile private var recoveryClaim: UnknownFrameCopyClaim? = null
+    private var lastAuxiliaryClaimAtMs = -1L // frameStateLock
     @Volatile private var unknownProcessingContext: UnknownProcessingContext? = null
     @Volatile private var latestUnknownFeedback: UnknownFeedbackObservation? = null
     private var unknownRuntimeStatus: String
@@ -79,6 +83,7 @@ internal class UnknownCaptureCoordinator(
     private val activeCameraFrameQualityProfile get() = scopeReader.cameraProfile()
     val status: String get() = unknownRuntimeStatus
     val frameCopyInFlight: Boolean get() = physicalFrameCopyOwner != null
+    val blocksPrimaryAdmission: Boolean get() = frameCopyInFlight || recoveryClaim != null
     internal val frameCopyReserved: Boolean get() = unknownFrameCopyInFlight.get()
 
     private fun note(reason: RecognitionStageReason, generation: Int? = null) {
@@ -224,8 +229,9 @@ internal class UnknownCaptureCoordinator(
     }
 
     private class UnknownFrameCopyClaim(val context: UnknownProcessingContext, val panel: GroupedSamPanel?,
-        val distanceWindow: DisplayDistanceProbe.Window?) {
+        val distanceWindow: DisplayDistanceProbe.Window?, val recovery: Boolean) {
         val admissionFence = FastSamRuntimeService.AdmissionFence()
+        var transferred = false // frameStateLock
     }
 
     private data class UnknownFrameSubmission(
@@ -249,6 +255,7 @@ internal class UnknownCaptureCoordinator(
     fun unknownFrameCaptureIsDue(nowMs: Long): Boolean {
         if (detectionInFlight()) { note(RecognitionStageReason.SAM_PRIMARY_BUSY); return false }
         if (unknownFrameCopyInFlight.get()) { note(RecognitionStageReason.SAM_COPY_BUSY); return false }
+        if (recoveryClaim != null) return false
         val service = unknownRuntimeService ?: run { note(RecognitionStageReason.SAM_NO_SERVICE); return false }
         val state = service.stats()
         if (state.stopping || state.inflight || state.pending || state.copying) {
@@ -322,6 +329,9 @@ internal class UnknownCaptureCoordinator(
             claim.admissionFence.retire()
             unknownFrameCopyOwner = null
             unknownFrameCopyInFlight.set(false)
+        }
+        if (claim != null && recoveryClaim === claim && physicalFrameCopyOwner !== claim && !claim.transferred) {
+            recoveryClaim = null
         }
     }
 
@@ -424,7 +434,10 @@ internal class UnknownCaptureCoordinator(
         // This walking owner never replaces an existing pending/whole consumer flight.
         val serviceState = service.stats()
         if (serviceState.stopping || serviceState.inflight || serviceState.pending || serviceState.copying) { note(RecognitionStageReason.SAM_SERVICE_BUSY, generation); return }
-        if (!scopeReader.execution().auxiliaryAdmissionAllowed) { note(RecognitionStageReason.SAM_AUXILIARY_HOLD, generation); return }
+        if (!scopeReader.execution().admission.permits(claim.recovery)) {
+            note(RecognitionStageReason.SAM_AUXILIARY_HOLD, generation)
+            return
+        }
         val ticket = context.pacing.tryStart(capturedElapsedMs) ?: run { note(RecognitionStageReason.SAM_PACING, generation); return }
         val attempt = UnknownCaptureAttempt(token, ticket, context.pacing)
         context.activeAttempt = attempt
@@ -487,7 +500,7 @@ internal class UnknownCaptureCoordinator(
                         context.frameQueue.isAccepting && scope.foreground && !scope.detectorClosing &&
                         scope.epoch == epoch && scope.detectorGeneration == generation && scope.arGeneration == arGeneration &&
                         scope.modelGeneration == modelGeneration && scope.geometryVersion == geometryVersion &&
-                        scopeReader.execution().let { it.auxiliaryAdmissionAllowed && it.thermalThrottled != true } &&
+                        scopeReader.execution().let { it.admission.permits(claim.recovery) && it.thermalThrottled != true } &&
                         panel.current() && isUnknownCaptureContextCurrent(context, sourceLease)
                 }
                 synchronized(frameStateLock) {
@@ -496,6 +509,10 @@ internal class UnknownCaptureCoordinator(
                     context.grouped?.let { it.advisoryDepth.retire(); it.join.retire() }
                     context.grouped = grouped
                 }
+            }
+            if (BuildConfig.NO_DEVICE_CHECK && !scopeReader.execution().admission.permits(claim.recovery)) {
+                note(RecognitionStageReason.SAM_AUXILIARY_HOLD, generation)
+                return
             }
             note(RecognitionStageReason.SAM_SUBMIT_ATTEMPT, generation)
             val attemptId = causal?.nextId() ?: 0L
@@ -511,6 +528,13 @@ internal class UnknownCaptureCoordinator(
                 admission.ordinal.toLong())
             submitted = admission == FastSamRuntimeService.Admission.ACCEPTED ||
                 admission == FastSamRuntimeService.Admission.REPLACED_PENDING
+            if (submitted && claim.recovery) {
+                synchronized(frameStateLock) { claim.transferred = true }
+                // Keep the lane through native and CPU-post drain, even when this geometry retires.
+                service.consumerIdleFuture().whenComplete { _, _ ->
+                    synchronized(frameStateLock) { if (recoveryClaim === claim) recoveryClaim = null }
+                }
+            }
             note(when (admission) {
                 FastSamRuntimeService.Admission.ACCEPTED -> RecognitionStageReason.SAM_ACCEPTED
                 FastSamRuntimeService.Admission.REPLACED_PENDING -> RecognitionStageReason.SAM_REPLACED_PENDING
@@ -963,15 +987,25 @@ internal class UnknownCaptureCoordinator(
         try {
             val selected = synchronized(frameStateLock) {
                 if (!isUnknownCaptureContextCurrent(context, processingLease)) { note(RecognitionStageReason.SAM_CONTEXT, generation); return }
-                val due = unknownFrameCaptureIsDue(capturedElapsedMs)
-                // Named may enter the same FIFO behind a queued SAM intent. The actual
-                // RGB conversion sets the separate physical guard before touching pixels.
+                val admission = if (BuildConfig.NO_DEVICE_CHECK) scopeReader.execution().admission
+                    else AuxiliaryInferenceAdmission.REGULAR
+                val recovery = admission == AuxiliaryInferenceAdmission.LOAD_RECOVERY
+                val recoveryDue = !recovery || lastAuxiliaryClaimAtMs < 0 ||
+                    capturedElapsedMs - lastAuxiliaryClaimAtMs >= AUXILIARY_LOAD_RECOVERY_INTERVAL_MS
+                val due = admission.canSubmit && recoveryDue && unknownFrameCaptureIsDue(capturedElapsedMs)
+                if (!admission.canSubmit) note(RecognitionStageReason.SAM_AUXILIARY_HOLD, generation)
+                // Only a recovery claim blocks the named lane while queued. Ordinary claims
+                // keep the existing FIFO handoff and block only during physical RGB conversion.
                 selectUnknownAvailableFrameForQueue(due) {
                     if (!unknownFrameCopyInFlight.compareAndSet(false, true)) { note(RecognitionStageReason.SAM_COPY_BUSY, generation); false }
                     else {
                         val panel = groupedSamPanel()
-                        claim = UnknownFrameCopyClaim(context, panel, panel?.let { distanceCut?.bind(it.id, context.walkEpoch) })
-                            .also { unknownFrameCopyOwner = it }
+                        claim = UnknownFrameCopyClaim(context, panel, panel?.let { distanceCut?.bind(it.id, context.walkEpoch) },
+                            recovery).also {
+                            unknownFrameCopyOwner = it
+                            lastAuxiliaryClaimAtMs = capturedElapsedMs
+                            if (recovery) recoveryClaim = it
+                        }
                         true
                     }
                 } ?: return

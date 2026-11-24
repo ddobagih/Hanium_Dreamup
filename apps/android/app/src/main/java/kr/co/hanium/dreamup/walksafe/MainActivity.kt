@@ -1949,7 +1949,7 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
     private fun createVisionPrimaryComposition() = VisionPrimaryComposition(
         { frameStateLock }, SystemClock::elapsedRealtime, System::currentTimeMillis,
         AndroidVisionScheduler { detectorWatchdogHandler }, ::rejectBlockedNativeDetectorWork,
-        { unknownCaptureCoordinatorLazy.isInitialized() && unknownCaptureCoordinator.frameCopyInFlight },
+        { unknownCaptureCoordinatorLazy.isInitialized() && unknownCaptureCoordinator.blocksPrimaryAdmission },
         { rawCollectionTransferController.recordDueInferenceDrop() }, ::handleNativeDetectorStall,
         { runOnUiThread(it) }, { cameraReleaseHandler.removeCallbacks(it) }, MAX_DEPTH_DETECTION_SOURCE_AGE_MS,
     )
@@ -4157,8 +4157,12 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     })
                 }
                 override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch) = isCurrentFrameGeneration(generation, epoch)
-                override fun execution() = UnknownCaptureExecutionObservation(latestInferenceThermalThrottled,
-                    auxiliaryAdmissionAllowed = !primaryDetectorOwner.pacingSnapshot().auxiliaryHoldActive)
+                override fun execution(): UnknownCaptureExecutionObservation {
+                    val thermal = latestInferenceThermalThrottled
+                    return UnknownCaptureExecutionObservation(thermal,
+                        kr.co.hanium.dreamup.walksafe.inference.auxiliaryInferenceAdmission(
+                            primaryDetectorOwner.pacingSnapshot(), BuildConfig.NO_DEVICE_CHECK, thermal))
+                }
                 override fun metricOutputAllowsWork(expectedArGeneration: Long) = currentRuntimeMetricOutputAllowsWork(expectedArGeneration)
                 override fun cameraProfile() = activeCameraFrameQualityProfile
                 override fun powerSaveMode() = getSystemService(android.os.PowerManager::class.java).isPowerSaveMode

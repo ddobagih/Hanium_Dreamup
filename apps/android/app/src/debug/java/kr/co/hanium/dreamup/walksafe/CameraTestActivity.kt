@@ -43,6 +43,7 @@ import kr.co.hanium.dreamup.walksafe.depth.ObjectDepthRuntimePipeline
 import kr.co.hanium.dreamup.walksafe.depth.ObjectTracker
 import kr.co.hanium.dreamup.walksafe.depth.Point2
 import kr.co.hanium.dreamup.walksafe.inference.AdaptiveInferencePacingPolicy
+import kr.co.hanium.dreamup.walksafe.inference.auxiliaryInferenceAdmission
 import kr.co.hanium.dreamup.walksafe.inference.AndroidRuntimeLoadObservationSource
 import kr.co.hanium.dreamup.walksafe.inference.RuntimeCandidate
 import kr.co.hanium.dreamup.walksafe.inference.composite.AndroidJointRuntimeChoiceStore
@@ -1502,7 +1503,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                             return@execute
                         }
                         val primaryLoad = primaryInferencePacing.snapshot()
-                        var samMode = cameraAuxiliaryAdmission(primaryLoad, BuildConfig.NO_DEVICE_CHECK, primaryLoad.thermalThrottled)
+                        var samMode = auxiliaryInferenceAdmission(primaryLoad, BuildConfig.NO_DEVICE_CHECK, primaryLoad.thermalThrottled)
                         val qualifiedUnknownFrame = samMode.canSubmit &&
                             unknownMaterialPoints.qualifyFrame(capturedSnapshot.cameraImageTimestampNs) {
                             foreground && epoch == generation && trackingGeometryGeneration == unknownGeometryGeneration.get() &&
@@ -1544,7 +1545,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                     samStage = "flight_unavailable"
                                     if (flight != null) runCatching {
                                         val latestPrimaryLoad = primaryInferencePacing.snapshot()
-                                        samMode = cameraAuxiliaryAdmission(latestPrimaryLoad, BuildConfig.NO_DEVICE_CHECK,
+                                        samMode = auxiliaryInferenceAdmission(latestPrimaryLoad, BuildConfig.NO_DEVICE_CHECK,
                                             if (BuildConfig.NO_DEVICE_CHECK) thermalThrottled() else null)
                                         if (!unknownTrackingLive(trackingScope) || !flight.accepts ||
                                             jointChoice !== choice || detector !== model ||

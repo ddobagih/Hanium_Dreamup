@@ -1,6 +1,8 @@
 package kr.co.hanium.dreamup.walksafe
 
 import kr.co.hanium.dreamup.walksafe.inference.AdaptiveInferencePacingPolicy
+import kr.co.hanium.dreamup.walksafe.inference.AuxiliaryInferenceAdmission
+import kr.co.hanium.dreamup.walksafe.inference.auxiliaryInferenceAdmission
 import kr.co.hanium.dreamup.walksafe.inference.InferenceLoadObservation
 import org.junit.Assert.*
 import org.junit.Test
@@ -81,17 +83,17 @@ class CameraAuxiliaryPacingTest {
                     depthProcessingMs = 90, depthBudgetMs = 30)))
         }
         sample(100, 214, thermal = true)
-        val hot = cameraAuxiliaryAdmission(primary.snapshot(), noDeviceCheck = true, thermalNow = true)
-        assertEquals(CameraAuxiliaryAdmission.THERMAL_HOLD, hot)
+        val hot = auxiliaryInferenceAdmission(primary.snapshot(), noDeviceCheck = true, thermalNow = true)
+        assertEquals(AuxiliaryInferenceAdmission.THERMAL_HOLD, hot)
         assertFalse(auxiliary.tryStart(1, 1, 314, hot))
 
         sample(1_000, 214, thermal = false)
         val congested = primary.snapshot()
         assertTrue(congested.auxiliaryHoldActive)
-        assertEquals(CameraAuxiliaryAdmission.PRIMARY_HOLD, cameraAuxiliaryAdmission(congested, false, false))
-        assertEquals(CameraAuxiliaryAdmission.PRIMARY_HOLD, cameraAuxiliaryAdmission(congested, true, null))
-        val recovery = cameraAuxiliaryAdmission(congested, true, false)
-        assertEquals(CameraAuxiliaryAdmission.LOAD_RECOVERY, recovery)
+        assertEquals(AuxiliaryInferenceAdmission.PRIMARY_HOLD, auxiliaryInferenceAdmission(congested, false, false))
+        assertEquals(AuxiliaryInferenceAdmission.PRIMARY_HOLD, auxiliaryInferenceAdmission(congested, true, null))
+        val recovery = auxiliaryInferenceAdmission(congested, true, false)
+        assertEquals(AuxiliaryInferenceAdmission.LOAD_RECOVERY, recovery)
         assertTrue(auxiliary.tryStart(1, 2, 1_214, recovery))
         assertTrue(auxiliary.holdsPrimaryForRecovery())
         assertFalse(auxiliary.complete(1, 1, 1_450))
@@ -102,8 +104,8 @@ class CameraAuxiliaryPacingTest {
         assertTrue(auxiliary.tryStart(1, 4, 4_214, recovery))
 
         sample(5_000, 950, thermal = false)
-        val stale = cameraAuxiliaryAdmission(primary.snapshot(), true, false)
-        assertEquals(CameraAuxiliaryAdmission.PRIMARY_HOLD, stale)
+        val stale = auxiliaryInferenceAdmission(primary.snapshot(), true, false)
+        assertEquals(AuxiliaryInferenceAdmission.PRIMARY_HOLD, stale)
     }
 
     @Test fun pendingThermalReadingCannotOpenTheColdProbeAndRejectedProbeReleasesThePrimaryLane() {
@@ -112,8 +114,8 @@ class CameraAuxiliaryPacingTest {
         primary.complete(ticket, 300, thermalThrottled = false,
             loadObservation = InferenceLoadObservation(observedAtElapsedRealtimeMs = 300,
                 depthProcessingMs = 100, depthBudgetMs = 30))
-        assertEquals(CameraAuxiliaryAdmission.THERMAL_HOLD, cameraAuxiliaryAdmission(primary.snapshot(), true, true))
-        val recovery = cameraAuxiliaryAdmission(primary.snapshot(), true, false)
+        assertEquals(AuxiliaryInferenceAdmission.THERMAL_HOLD, auxiliaryInferenceAdmission(primary.snapshot(), true, true))
+        val recovery = auxiliaryInferenceAdmission(primary.snapshot(), true, false)
         val auxiliary = CameraAuxiliaryPacing().apply { begin(1) }
         assertTrue(auxiliary.tryStart(1, 1, 300, recovery))
         assertTrue(auxiliary.cancel(1, 1))

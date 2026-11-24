@@ -43,6 +43,30 @@ data class InferencePacingSnapshot(
     val auxiliaryHoldActive: Boolean = false,
 )
 
+internal const val AUXILIARY_LOAD_RECOVERY_INTERVAL_MS = 3_000L
+
+internal enum class AuxiliaryInferenceAdmission {
+    REGULAR, LOAD_RECOVERY, THERMAL_HOLD, PRIMARY_HOLD;
+
+    val canSubmit: Boolean get() = this == REGULAR || this == LOAD_RECOVERY
+
+    fun permits(recoveryClaim: Boolean): Boolean =
+        this == REGULAR || (recoveryClaim && this == LOAD_RECOVERY)
+}
+
+/** Congested no-check lanes can take a fresh recovery turn, never under severe heat. */
+internal fun auxiliaryInferenceAdmission(
+    primary: InferencePacingSnapshot,
+    noDeviceCheck: Boolean,
+    thermalNow: Boolean?,
+): AuxiliaryInferenceAdmission {
+    if (noDeviceCheck && (thermalNow == true || primary.thermalHoldActive)) return AuxiliaryInferenceAdmission.THERMAL_HOLD
+    if (!primary.auxiliaryHoldActive) return AuxiliaryInferenceAdmission.REGULAR
+    return if (noDeviceCheck && thermalNow == false && primary.overFreshnessBudget == false &&
+        primary.reason != InferencePacingReason.INVALID_TIMING && primary.observedLoadPressure > 0.0
+    ) AuxiliaryInferenceAdmission.LOAD_RECOVERY else AuxiliaryInferenceAdmission.PRIMARY_HOLD
+}
+
 /**
  * Durations and budgets from the same active camera/display mode, measured with elapsed realtime.
  * A missing pair is unknown, not healthy. Pass only measurements collected at [observedAtElapsedRealtimeMs];

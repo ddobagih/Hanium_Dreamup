@@ -49,6 +49,11 @@ CPU 대체 여부를 구분한다. ARCore Depth, 거리/경고 기준, 기기점
 지원되는 GPU 커널 캐시를 재사용한다. `WalkSafeCameraTest`의 `fastsam_frame`·`fastsam_result`·
 `fastsam_discard` 로그에서 중지 사유, 프레임 수락·추론·디코딩 카운터, 결과를 구분한다.
 
+무점검 길안내에도 같은 발열·부하 복구 정책을 적용한다. 정상 부하에서는 기존 순서를 그대로
+사용하고, 복구 프레임은 주 YOLO가 쉬는 시점에만 예약한다. FastSAM의 네이티브 호출과 후처리가
+끝날 때까지 다음 주 YOLO를 시작하지 않는다. 기기점검판, 카메라 소스 유효 기간, 거리·경고
+판정은 바꾸지 않는다.
+
 무점검 객체 진단은 화면에 표시하지 않는다. 시험 중 `adb -s <serial> logcat -v threadtime -s WalkSafeObstacle:D`
 출력을 PC에 저장한다. 기기의 logcat 버퍼는 순환 기록이다.
 

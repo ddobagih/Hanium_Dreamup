@@ -8,6 +8,7 @@ import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
 import kr.co.hanium.dreamup.walksafe.device.ApprovedCameraFrameQualityProfile
 import kr.co.hanium.dreamup.walksafe.depth.CameraImageTimestampEvidence
 import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
+import kr.co.hanium.dreamup.walksafe.inference.AuxiliaryInferenceAdmission
 import kr.co.hanium.dreamup.walksafe.inference.RuntimeLoadCompletion
 import kr.co.hanium.dreamup.walksafe.inference.TwoModelRuntimeConfig
 import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointLumaCapture
@@ -73,7 +74,7 @@ internal data class UnknownCaptureDepthAuthority(
 
 internal data class UnknownCaptureExecutionObservation(
     val thermalThrottled: Boolean?,
-    val auxiliaryAdmissionAllowed: Boolean = true,
+    val admission: AuxiliaryInferenceAdmission = AuxiliaryInferenceAdmission.REGULAR,
 )
 
 /** The caller reuses its actual source gates and existing lock order, not supplied success facts. */

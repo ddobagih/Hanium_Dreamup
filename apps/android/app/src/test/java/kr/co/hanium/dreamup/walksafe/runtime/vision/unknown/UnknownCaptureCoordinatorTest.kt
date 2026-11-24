@@ -28,6 +28,74 @@ import org.junit.Assume.assumeTrue
 /** Real lease/tracker/depth consumer. Controlled measured flow does not claim Android/native LK. */
 class UnknownCaptureCoordinatorTest {
 
+    @Test fun recoveryOwnsNamedLaneUntilServiceDrainsAndIsRateLimited() {
+        assumeTrue(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+        val lane = PrimaryDetectorWorkerBodiesTest.Lane()
+        val f = Fixture(nativeEnabled = true, queueFrames = true, allowSubmission = true, tasks = lane.tasks)
+        val primary = PrimaryDetectorWorkerBodiesTest.Fixture(lock = f.frameLock, lane = lane,
+            epoch = WalkRuntimeEpoch("walk", 1L), auxiliaryCopyInFlight = { f.coordinator.blocksPrimaryAdmission })
+        val service = f.startService()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        try {
+            f.admission = AuxiliaryInferenceAdmission.THERMAL_HOLD
+            f.queueCapture(service, 0L)
+            lane.runNext()
+            assertEquals(0L, service.stats().admitted)
+            assertFalse(f.coordinator.blocksPrimaryAdmission)
+
+            f.admission = AuxiliaryInferenceAdmission.LOAD_RECOVERY
+            f.queueCapture(service, 50L)
+            primary.now = f.nowMs
+            assertTrue(primary.owner.workIsDue(f.nowMs))
+            assertNull("A queued recovery reserves the named lane before native invocation", primary.owner.tryStartWork(f.nowMs))
+            f.onSamInvoke { entered.countDown(); check(release.await(3, TimeUnit.SECONDS)) }
+            lane.runNext()
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertFalse(f.coordinator.frameCopyInFlight)
+            f.coordinator.invalidateUnknownObjectObservations()
+            assertNull("Retiring the scene must not release an active native turn", primary.owner.tryStartWork(f.nowMs))
+
+            release.countDown()
+            service.consumerIdleFuture().get(3, TimeUnit.SECONDS)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3L)
+            while (f.coordinator.blocksPrimaryAdmission && System.nanoTime() < deadline) Thread.yield()
+            assertNotNull("Named inference can run after the retired recovery drains", primary.owner.tryStartWork(f.nowMs))
+
+            f.queueCapture(service, 3_049L)
+            lane.runNext()
+            assertEquals("One millisecond before the next recovery slot", 1L, service.stats().admitted)
+            f.queueCapture(service, 3_050L)
+            lane.runNext()
+            service.consumerIdleFuture().get(3, TimeUnit.SECONDS)
+            assertEquals("Next fresh frame can take the released recovery turn", 2L, service.stats().admitted)
+        } finally {
+            release.countDown()
+            f.services.closeActiveForDetector()
+            service.releasedFuture().get(3, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test fun severeHeatAfterQueueingRejectsRecoveryWithoutStrandingNamedLane() {
+        assumeTrue(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
+        val f = Fixture(nativeEnabled = true, queueFrames = true, allowSubmission = true)
+        val service = f.startService()
+        try {
+            f.admission = AuxiliaryInferenceAdmission.LOAD_RECOVERY
+            f.queueCapture(service, 0L)
+            assertTrue(f.coordinator.blocksPrimaryAdmission)
+            f.admission = AuxiliaryInferenceAdmission.THERMAL_HOLD
+            f.tasks.removeAt(0).run()
+            assertEquals(0L, service.stats().admitted)
+            assertFalse(f.coordinator.blocksPrimaryAdmission)
+            f.admission = AuxiliaryInferenceAdmission.REGULAR
+            f.queueCapture(service, 50L)
+            f.tasks.removeAt(0).run()
+            service.consumerIdleFuture().get(3, TimeUnit.SECONDS)
+            assertEquals(1L, service.stats().admitted)
+        } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+    }
+
     @Test fun lateNoCheckSamCompletionIsHistoricalOnlyUntilOriginalCaptureExpires() {
         assumeTrue(kr.co.hanium.dreamup.walksafe.BuildConfig.NO_DEVICE_CHECK)
         val f = Fixture(nativeEnabled = true, allowSubmission = true)
@@ -526,6 +594,7 @@ class UnknownCaptureCoordinatorTest {
     ) : UnknownCaptureClock {
         val diagnostics = RecognitionStageCounters(4L)
         var primaryBusy = false
+        var admission = AuxiliaryInferenceAdmission.REGULAR
         var primaryInFlight: () -> Boolean = { primaryBusy }
         var onDepthAuthority: () -> Unit = {}
         var onSubmitAttempt: () -> Unit = {}
@@ -596,7 +665,8 @@ class UnknownCaptureCoordinatorTest {
                     }) } finally { underDepthLock = false; depthOrder += "unlock" }
                 }
                 override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch) = frameOwned
-                override fun execution() = UnknownCaptureExecutionObservation(false)
+                override fun execution() = UnknownCaptureExecutionObservation(
+                    admission == AuxiliaryInferenceAdmission.THERMAL_HOLD, admission)
                 override fun metricOutputAllowsWork(expectedArGeneration: Long) = true
                 override fun cameraProfile(): ApprovedCameraFrameQualityProfile? = if (allowSubmission)
                     ApprovedCameraFrameQualityProfile("test-only", .1, .2, 180.0, -90.0, 90.0, 800L) else null
