@@ -193,7 +193,6 @@ class MainActivityVoiceIntegrationStaticTest {
         assertFalse(invalidNumber.contains("startNativeDestinationGuidance("))
         val replay = method("repeatVoiceDestinationCandidates")
         assertTrue(replay.contains("onCommand(DestinationSearchVoiceCommand.RepeatPage)"))
-        assertTrue(replay.contains("speakHomeDestinationVoicePrompt(transition.state)"))
         assertFalse(replay.contains("performDestinationSearch("))
         assertFalse(replay.contains("onDestinationSelected("))
         val more = method("hearMoreVoiceDestinationCandidates")

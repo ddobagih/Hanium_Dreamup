@@ -106,6 +106,8 @@ class DestinationSearchVoiceState(
         voicePromptsStarted += 1
     }
 
+    internal fun isPendingVoicePrompt(attempt: VoicePromptAttempt): Boolean = pendingVoicePrompt === attempt
+
     internal fun completeVoicePrompt(attempt: VoicePromptAttempt): Boolean {
         if (pendingVoicePrompt !== attempt) return false
         pendingVoicePrompt = null

@@ -2257,7 +2257,8 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
                 gateway = result.source == "gateway_stt")) {
                 kr.co.hanium.dreamup.walksafe.navigation.GuidanceStartVoicePolicy.Choice.START -> finishNativeGuidanceConfirmation(true)
                 kr.co.hanium.dreamup.walksafe.navigation.GuidanceStartVoicePolicy.Choice.CANCEL -> finishNativeGuidanceConfirmation(false)
-                kr.co.hanium.dreamup.walksafe.navigation.GuidanceStartVoicePolicy.Choice.REPEAT -> speakNativeGuidanceConfirmation()
+                kr.co.hanium.dreamup.walksafe.navigation.GuidanceStartVoicePolicy.Choice.REPEAT ->
+                    speakNativeGuidanceConfirmation(retryFailedSpeech = true)
                 null -> handleNativeGuidanceConfirmationUnrecognized()
             }
             return true
@@ -8285,7 +8286,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 when (label) {
                     "시작" -> finishNativeGuidanceConfirmation(start = true)
                     "취소" -> finishNativeGuidanceConfirmation(start = false)
-                    else -> speakNativeGuidanceConfirmation()
+                    else -> speakNativeGuidanceConfirmation(retryFailedSpeech = true)
                 }
             }.apply {
                 viewStyle.applyWsSecondaryButtonStyle(this)
@@ -8352,7 +8353,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         announceNativeGuidanceConfirmationError(message)
     }
 
-    private fun speakNativeGuidanceConfirmation(explicitAttempt: Boolean = true) {
+    private fun speakNativeGuidanceConfirmation(explicitAttempt: Boolean = true, retryFailedSpeech: Boolean = false) {
         val dialog = nativeGuidanceConfirmationScreen ?: return
         val destination = pendingUiDestination ?: return
         if (explicitAttempt) nativeGuidanceConfirmationRetries.beginExplicitAttempt()
@@ -8362,6 +8363,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         fun current() = nativeGuidanceConfirmationScreen === dialog && nativeGuidanceConfirmationCurrent?.invoke() != false && isActivityForeground &&
             nativeUiPage == NativeUiPage.GUIDANCE && pendingUiDestination == destination &&
             nativeGuidanceConfirmationGeneration == generation
+        if (!current()) return
+        if (retryFailedSpeech) ensureFeedbackActuator().retryFailedSpeechInitialization()
         var recoveryAnnounced = false
         fun failed() {
             if (!current() || recoveryAnnounced) return
@@ -8373,6 +8376,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         val started = speakCommandResponse(
             environmentNotice + "${destination.name}까지 안내를 시작할까요? 시작 또는 취소라고 말씀해 주세요.",
             preparingInput = true,
+            additionalCurrent = ::current,
             onCompleted = {
                 if (current()) {
                     voiceInputController.completePreparedPrompt(voiceRecognitionGeneration)

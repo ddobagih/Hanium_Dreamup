@@ -130,6 +130,65 @@ class VoiceCompositionBehaviorTest {
         }
     }
 
+    @Test fun explicitCandidateReplayRetriesTheFailedEngineAndWaitsForTheWholePage() {
+        val f = Fixture()
+        val page = f.showCandidatePage()
+        val dialog = f.interactions.destinations
+        assertTrue(dialog.speakHomeDestinationVoicePrompt(page))
+        f.runtime.failInitialization()
+        f.clock.advanceBy(100L)
+        assertFalse(f.controller.hasPendingCommandResponse())
+        assertTrue(dialog.retryHomeDestinationVoiceDialog("말씀을 정확히 듣지 못했습니다."))
+        assertEquals(1, f.runtime.initializations)
+        assertNull(dialog.heardDestinationPage())
+
+        dialog.repeatVoiceDestinationCandidates()
+        dialog.repeatVoiceDestinationCandidates()
+        assertEquals(2, f.runtime.initializations)
+        assertSame(page, dialog.currentVoiceDestinationDialogState())
+        assertTrue(f.voiceInput.state.promptPending)
+        assertTrue(f.runtime.spoken.isEmpty())
+
+        f.runtime.ready()
+        val expectedParts = page.voicePromptParts()
+        for (part in expectedParts) {
+            assertEquals(part, f.runtime.spoken.last().message)
+            assertNull(dialog.heardDestinationPage())
+            f.runtime.done(f.runtime.spoken.last().id)
+        }
+        assertEquals(expectedParts, f.runtime.spoken.map { it.message })
+        assertTrue(page.onCommand(DestinationSearchVoiceCommand.SelectCandidate(1)).accepted)
+        assertEquals(2, f.runtime.initializations)
+    }
+
+    @Test fun explicitCandidateReplayCannotOutliveDialogClosureOrRetryItsOwnFailure() {
+        for (terminal in listOf("closed", "page_changed", "failed", "timed_out")) {
+            val f = Fixture()
+            val page = f.showCandidatePage()
+            val dialog = f.interactions.destinations
+            assertTrue(dialog.speakHomeDestinationVoicePrompt(page))
+            f.runtime.failInitialization()
+            f.clock.advanceBy(100L)
+            dialog.repeatVoiceDestinationCandidates()
+            assertEquals(terminal, 2, f.runtime.initializations)
+
+            when (terminal) {
+                "closed" -> dialog.clearHomeDestinationVoiceDialog()
+                "page_changed" -> f.showCandidatePage()
+                "failed" -> f.runtime.failInitialization()
+            }
+            if (terminal == "closed" || terminal == "page_changed") f.runtime.ready()
+            f.clock.advanceBy(AndroidFeedbackActuator.INITIALIZATION_READINESS_TIMEOUT_MS)
+
+            assertTrue(terminal, f.runtime.spoken.isEmpty())
+            assertFalse(terminal, f.controller.hasPendingCommandResponse())
+            assertFalse(terminal, f.voiceInput.state.promptPending)
+            assertNull(terminal, dialog.heardDestinationPage())
+            assertFalse(terminal, page.onCommand(DestinationSearchVoiceCommand.SelectCandidate(1)).accepted)
+            assertEquals(terminal, 2, f.runtime.initializations)
+        }
+    }
+
     @Test fun completedDialogStillClosesOnFullCancelPageExitBackgroundOwnerRetirementAndExpiry() {
         for (retirement in listOf("full_cancel", "page_exit", "background", "actor", "process", "expiry")) {
             val f = Fixture(); val page = f.showCandidatePage()
@@ -479,8 +538,15 @@ class VoiceCompositionBehaviorTest {
         val runtime get() = runtimes.last()
         var onRisk: ((AndroidFeedbackActuator, Int, Long) -> Unit)? = null
         var inputQueries = 0
-        val voiceInput = VoiceInputSessionController(noop<VoiceInputEnvironment> { name, _ -> if(name == "foreground" || name == "microphoneGranted") false else null },
-            noop(), noop(), noop(), noop(), noop(), noop(), noop(), noop(), noop(), noop())
+        val voiceInput = VoiceInputSessionController(
+            noop<VoiceInputEnvironment> { name, _ ->
+                if (name == "page") VoiceInputPage(
+                    Page.VOICE, voiceInteraction = true, voiceCommand = true, guidance = false,
+                    destinationSearch = false, pendingVoiceCommand = false, noPendingPageOrGuidance = false,
+                ) else null
+            },
+            noop(), noop(), noop(), noop(), noop(), noop(), noop(), noop(), noop(),
+        )
         val search = DestinationSearchController(noop(), noop(), noop(), AndroidNavigationRequestCoordinator(), Executor { }, {}, { null })
         var processGeneration = 2L
         var candidateRange: DestinationSearchVoiceState? = null
@@ -618,12 +684,17 @@ class VoiceCompositionBehaviorTest {
         data class Spoken(val message: String, val id: String)
         val spoken = mutableListOf<Spoken>()
         var shutdowns = 0
+        var initializations = 0
+            private set
         private var initialized: ((Int) -> Unit)? = null
         private var listener: FeedbackSpeechRuntime.Listener? = null
         override val scheduler: FeedbackSpeechScheduler get() = this
         override val engineInitialized get() = initialized != null
         override fun elapsedRealtime() = clock.now
-        override fun initialize(onInitialized: (Int) -> Unit) { initialized = onInitialized }
+        override fun initialize(onInitialized: (Int) -> Unit) {
+            initializations++
+            initialized = onInitialized
+        }
         override fun setLanguage(language: Locale) = TextToSpeech.LANG_AVAILABLE
         override fun selectOfflineKoreanVoice() = KoreanOfflineVoiceSelection.SELECTED
         override fun configureAudioAttributes() = Unit

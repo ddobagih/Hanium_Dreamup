@@ -76,6 +76,7 @@ internal class InteractionSpeechPeerAdapter(
 ) : VoiceInteractionOutput {
     override fun responseGeneration() = speech().currentCommandGeneration()
     override fun reserveCommandSpeech() = speech().reserveCommandSpeech()
+    override fun retryFailedSpeechInitialization() = speech().ensureFeedbackActuator().retryFailedSpeechInitialization()
     override fun speakInteraction(message: String) = speech().speakInteraction(message)
     override fun speakStatusExplanation(message: String) = speech().speakStatusExplanation(message)
     override fun speakCurrentState() = currentState()

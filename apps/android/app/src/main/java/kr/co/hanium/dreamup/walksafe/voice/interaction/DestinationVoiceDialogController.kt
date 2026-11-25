@@ -112,6 +112,7 @@ internal class DestinationVoiceDialogController(
         state: DestinationSearchVoiceState,
         message: String = state.voicePrompt(),
         listenAfterPrompt: Boolean = ui.homeContextAvailable() && ui.voiceInteractionPage(),
+        retryFailedSpeech: Boolean = false,
     ): Boolean {
         clearHomeDestinationVoiceDialog()
         if (state.results.isEmpty()) return output.speakInteraction(message)
@@ -149,12 +150,14 @@ internal class DestinationVoiceDialogController(
             search().state.voicePage === state && search().state.query == state.query &&
                 search().state.generation == searchGeneration && identity.actorId() == actorId &&
                 identity.processGeneration() == sessionGeneration &&
+                state.isPendingVoicePrompt(attempt) &&
                 (!homeFollowUp || (homeDestinationVoiceDialogLease === lease &&
                     currentVoiceDestinationDialogState() === state))
         val pageParts = state.voicePromptParts(originAgeNotice)
         val prefix = if (message.contains(candidatePrompt)) message.substringBefore(candidatePrompt).trim() else message.trim()
         val suffix = if (message.contains(candidatePrompt)) message.substringAfter(candidatePrompt).trim() else ""
         val parts = (listOf(prefix) + pageParts + suffix).filter(String::isNotBlank)
+        if (retryFailedSpeech && pageCurrent()) output.retryFailedSpeechInitialization()
         return output.speakCommandParts(
             parts = parts,
             isCurrent = ::pageCurrent,
@@ -279,7 +282,7 @@ internal class DestinationVoiceDialogController(
             }
             return
         }
-        speakHomeDestinationVoicePrompt(transition.state)
+        speakHomeDestinationVoicePrompt(transition.state, retryFailedSpeech = true)
     }
 
     /** S05-11: the candidate dialog that currently owns repeat requests, or null when none is open. */

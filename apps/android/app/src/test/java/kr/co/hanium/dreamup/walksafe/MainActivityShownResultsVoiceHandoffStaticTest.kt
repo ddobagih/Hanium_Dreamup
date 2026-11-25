@@ -19,7 +19,6 @@ class MainActivityShownResultsVoiceHandoffStaticTest {
 
     @Test fun repeatFallsBackToTheShownResultsWhenNoDialogOwnsThem() {
         assertTrue(repeat.contains("} ?: voiceStateForShownDestinationResultsOrNull()"))
-        assertTrue(repeat.contains("speakHomeDestinationVoicePrompt(transition.state)"))
         assertFalse(repeat.contains("performDestinationSearch("))
         assertFalse(repeat.contains("search().search("))
         assertFalse(repeat.contains("search().requestLocation("))

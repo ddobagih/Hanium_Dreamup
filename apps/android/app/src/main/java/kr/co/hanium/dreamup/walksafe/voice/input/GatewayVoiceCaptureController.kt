@@ -36,6 +36,8 @@ internal class GatewayVoiceCaptureController(
         val expectedPage: Enum<*>,
         val candidatePage: DestinationSearchVoiceState.VoicePromptAttempt?,
     ) {
+        // Recorder retirement can precede its terminal callback; feedback belongs to the interaction.
+        var listeningFeedbackActive = false
         // A retired process callback may only cancel this interaction's worker resources.
         @Volatile var uploadFile: File? = null
         @Volatile var speechCall: CancellableNetworkCall<*>? = null
@@ -150,6 +152,7 @@ internal class GatewayVoiceCaptureController(
             return false
         }
         if (activeGatewaySpeechInteraction !== active || !recorder.isRecording) return false
+        active.listeningFeedbackActive = true
         runCatching { output.playListeningStarted() }
         inputSession.invalidateHomeWakeInput()
         inputSession.setRecordingInputActive(true)
@@ -175,7 +178,7 @@ internal class GatewayVoiceCaptureController(
         inputSession.setRecordingInputActive(false)
         val audioFile = recorder.stop()
         if (activeGatewaySpeechInteraction !== active) { audioFile?.delete(); return }
-        runCatching { output.playListeningEnded() }
+        endListeningFeedback(active)
         if (audioFile == null) {
             finishGatewaySpeechInteraction(active)
             presentation.voiceStatus("녹음이 너무 짧거나 올바르지 않습니다.")
@@ -185,6 +188,12 @@ internal class GatewayVoiceCaptureController(
         presentation.voiceStatus("음성을 처리하고 있습니다.")
         presentation.refreshControls(active = false)
         submitGatewayVoiceRecording(active, audioFile)
+    }
+
+    private fun endListeningFeedback(active: ActiveGatewaySpeechInteraction) {
+        if (!active.listeningFeedbackActive) return
+        active.listeningFeedbackActive = false
+        runCatching { output.playListeningEnded() }
     }
 
     fun submitGatewayVoiceRecording(
@@ -393,12 +402,9 @@ internal class GatewayVoiceCaptureController(
         ) return
         gatewaySpeechInteractionGeneration += 1L
         val recorder = gatewayVoiceRecorder
-        val wasRecording = recorder?.isRecording == true
         gatewayVoiceRecorder = null
         recorder?.cancel()
-        if (wasRecording) {
-            runCatching { output.playListeningEnded() }
-        }
+        if (active != null) endListeningFeedback(active)
         active?.uploadFile?.delete()
         active?.uploadFile = null
         active?.speechCall?.cancel()

@@ -55,6 +55,7 @@ internal interface VoiceInteractionInput {
 internal interface VoiceInteractionOutput {
     fun responseGeneration(): Long
     fun reserveCommandSpeech(): (Boolean) -> Unit = {}
+    fun retryFailedSpeechInitialization()
     fun speakInteraction(message: String): Boolean
     fun speakStatusExplanation(message: String): Boolean
     fun speakCurrentState()

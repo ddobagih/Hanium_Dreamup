@@ -198,6 +198,7 @@ app/src/main/assets/models/coco_yolo26n_float32.tflite
 - confirmed off-route에서는 재탐색 진행·cooldown·최대 횟수 도달 여부와 관계없이 기존 경로의 회전 안내를 반환하지 않습니다. rate-limit된 `off_route_waiting` 안전 문구만 사용하고 `currentInstruction`도 `null`로 닫힙니다.
 - turn guide와 안내 cooldown은 app navigation TTS의 `onDone` 뒤에만 acknowledge한다. TTS 초기화 중에는 길안내를 queue에 넣지 않고 상태기가 다음 위치 갱신에서 재시도하며, 위험/상호작용이 길안내를 끊으면 callback을 취소한다. 회전 지점은 안내 완료 뒤에도 지점 이후 progress margin 또는 접근 후 거리 증가가 확인돼야 소비한다. TalkBack 상태 중에도 navigation은 중복 accessibility announcement 대신 이 completion-aware app TTS를 사용한다.
 - Android route client는 TMAP provider/schema/`STAIR_AVOID`, 양수 distance·duration, 요청 origin/destination과 polyline 양끝 100m 이내 정합, polyline geometry 대비 summary 비율, guide index·route 투영·거리의 단조 순서를 모두 확인합니다. 하나라도 어긋나면 부분 route를 쓰지 않고 응답 전체를 거부합니다.
+- 새 `STAIR_AVOID` 경로 시작 안내는 계단 회피만 확인했고 보도 상태나 공사는 확인하지 못했다고 한 번 말합니다. 위치 대기 중과 이탈 재탐색에서는 이 고지를 반복하지 않습니다.
 - POI 응답도 정규화한 요청 query와 일치하고 요청 limit 이내이며 ID가 고유하고 `poi/address/alias` type·좌표·필드가 모두 유효해야 합니다. malformed 후보 하나만 버리고 나머지를 쓰지 않습니다.
 
 axis-aligned bbox만으로 점자블록의 지리 좌표나 실제 연결망을 복원할 수는 없습니다. 현재 Android projection은 camera에 보이는 짧은 구간의 연구형 local steering 관측일 뿐이며 전체 점자블록 연결망·보행 가능성·안전을 보장하지 않습니다.
@@ -216,6 +217,8 @@ axis-aligned bbox만으로 점자블록의 지리 좌표나 실제 연결망을 
 - 다음 안내 질의는 `RouteNavigator.currentInstruction`이 현재 경로 진행 상태에서 반환한 안내만 읽습니다.
 - TTS 중재는 `risk > interaction > navigation` 순서다. 위험 발화 전에 진행 중 STT를 취소하고 일반 발화를 정리하며, 위험 발화 중에는 새 STT를 시작하지 않는다.
 - TTS 초기화 중에는 위험·상호작용·길안내를 actuator 큐에 보관하지 않고 `UNAVAILABLE`로 거절하며, 거절한 문장을 초기화 뒤 다시 재생하지 않는다. 초기화 성공 뒤 위험은 다음 camera frame의 현재 관측으로 다시 평가하고, 길안내는 `scheduleNavigationSpeechRetry`로 현재 경로에서 다시 만들며, 상호작용은 호출자가 화면·요청이 아직 유효할 때만 다시 요청한다. 초기화 실패와 한국어 미지원은 `tts=init_failed`, `tts=korean_unsupported`로 구분한다.
+- 목적지 후보 또는 출발 확인을 명시적으로 `다시 듣기` 하면 실패한 한국어 TTS를 재초기화하고 같은 화면의 유효한 요청만 다시 읽습니다. 자동 재질문은 TTS를 재초기화하지 않습니다.
+- 서버 명령 녹음이 무음으로 끝나면 종료 진동으로 알리고 음성을 전송하지 않습니다. 앱 시작 때 이전 프로세스가 남긴 명령 녹음 `.wav`·`.m4a`를 앱 캐시에서 정리합니다.
 - 500ms 상태 TextView는 TalkBack live region에서 제외하고 explicit announcement만 사용한다. 동일 문구 cooldown과 `risk > interaction > navigation` 억제 창으로 중복 발화를 줄인다.
 - 이는 JVM action 연결 근거이며 실폰 microphone 인식률·TTS 청취·보행 중 조작 안전성의 Device Field PASS는 아닙니다.
 

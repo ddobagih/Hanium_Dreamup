@@ -105,8 +105,6 @@ class MainActivityRouteDisclosureOrderAndroidSourceTest {
                 assertEquals(f.destination, field(f.main, "currentDestination"))
                 assertEquals("길안내: 목적지까지의 경로가 설정되었습니다.", f.homeStatus.text.toString())
                 assertEquals(START_ANNOUNCEMENT, f.runtime.spoken.drop(requestOutputStart).first().message)
-                assertFalse("Installed start must not repeat the stair scope explanation",
-                    f.runtime.spoken.drop(requestOutputStart).first().message.contains("계단"))
                 assertEquals(1, f.runtime.spoken.count { it.message == START_ANNOUNCEMENT })
                 assertEquals(0, f.navigationDeliveries().size)
                 assertTrue(f.actuator.isAppSpeechActive())
@@ -174,7 +172,7 @@ class MainActivityRouteDisclosureOrderAndroidSourceTest {
                 assertEquals(owner, f.ownerIdentity())
                 assertEquals(cue, f.navigatorField("completedSpeechCue"))
                 assertEquals(1, f.runtime.spoken.count { it.message == direction.message })
-                assertEquals(1, f.runtime.spoken.count { it.message == START_ANNOUNCEMENT })
+                assertEquals(1, f.runtime.spoken.count { DISCLOSURE in it.message })
             }
             val loaded = requireNotNull(f.lane.submit(f.lease, null as StoredRouteSnapshot?, { true }) {
                 it.load(f.scope)
@@ -182,7 +180,7 @@ class MainActivityRouteDisclosureOrderAndroidSourceTest {
             assertEquals(f.destination, loaded.destination)
             assertEquals(f.scope, loaded.scope)
             assertTrue(f.preferencesFile.isFile)
-            Log.i(TAG, "SOURCE_ONLY_EXECUTION_WINDOW installedStartBeforeFirstDirection=true noRepeatedScopeExplanation=true " +
+            Log.i(TAG, "SOURCE_ONLY_EXECUTION_WINDOW installedStartBeforeFirstDirection=true stairScopeSpokenOnce=true " +
                 "directionCueRequiresFacing=true actualRequestAndNativeArchive=true " +
                 "rawRvCallbacks=${f.rawCallbacks.get()} heading=original_policy_output " +
                 "transport=DOUBLE speechEngine=DOUBLE physicalSensors=NOT_RUN physicalTts=NOT_RUN")
@@ -709,7 +707,8 @@ class MainActivityRouteDisclosureOrderAndroidSourceTest {
         private const val TAG = "RouteDisclosureSource1"
         private const val ACTOR = "11111111-1111-4111-8111-111111111111"
         private const val DISCLOSURE = "계단을 피하는 경로입니다. 보도 상태나 공사 같은 다른 접근성 정보는 확인되지 않았습니다."
-        private const val START_ANNOUNCEMENT = "source-only-destination까지 안내를 시작합니다. 경로 거리는 약 1000미터입니다."
+        private const val START_ANNOUNCEMENT =
+            "source-only-destination까지 안내를 시작합니다. 경로 거리는 약 1000미터입니다. $DISCLOSURE"
         private const val SNAPSHOT_KEY = "encrypted_route_snapshot_v1"
         private const val POINT_COUNT = 1_001
         private const val WAIT_SECONDS = 10L // Test orchestration bound, not a product latency criterion.

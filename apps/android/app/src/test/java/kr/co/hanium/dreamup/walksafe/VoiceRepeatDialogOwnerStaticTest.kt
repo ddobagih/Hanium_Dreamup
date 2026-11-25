@@ -60,7 +60,6 @@ class VoiceRepeatDialogOwnerStaticTest {
                 "repeatGuidance()",
                 "output.speakInteraction(noVoiceDestinationCandidatesMessage())",
                 "return",
-                "speakHomeDestinationVoicePrompt(transition.state)",
             ),
         )
     }

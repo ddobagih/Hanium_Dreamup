@@ -344,6 +344,8 @@ class VoiceInputSessionControllerBehaviorTest {
             val f = GatewayFixture(); f.platform.failureOnStart = failure
             assertFalse(f.controller.startGatewayVoiceCapture())
             assertFalse(f.controller.hasInteraction()); assertFalse(f.input.active)
+            assertEquals(0, f.output.startedCues)
+            assertEquals(0, f.output.endedCues)
             assertEquals(listOf(failure.guidance), f.output.messages)
             val inputUnavailable = failure == VoiceInputFailure.ROUTE_CHANGED || failure == VoiceInputFailure.SILENCED
             assertEquals(if (inputUnavailable) 0 else 1, f.input.restarts)
@@ -351,6 +353,49 @@ class VoiceInputSessionControllerBehaviorTest {
             assertTrue(f.platform.work.isEmpty()); assertFalse(f.platform.recorders.single().file.exists())
         }
     }
+
+    @Test fun gatewayNoSpeechAfterRecorderRetirementEndsListeningOnceWithoutUploading() {
+        val f = GatewayFixture()
+        assertTrue(f.controller.startGatewayVoiceCapture())
+        val retired = f.platform.recorders.single()
+        assertEquals(1, f.output.startedCues)
+        assertEquals(0, f.output.endedCues)
+
+        // Silero retires its recorder before reporting silence to the owner.
+        retired.fail(VoiceInputFailure.NO_SPEECH)
+
+        assertFalse(retired.isRecording)
+        assertFalse(retired.file.exists())
+        assertFalse(f.controller.hasInteraction())
+        assertFalse(f.input.active)
+        assertEquals(1, f.output.endedCues)
+        assertEquals(listOf(VoiceInputFailure.NO_SPEECH.guidance), f.output.messages)
+        assertTrue(f.platform.transcriptionCalls.isEmpty())
+        assertTrue(f.platform.work.isEmpty())
+
+        assertTrue(f.controller.startGatewayVoiceCapture())
+        retired.fail(VoiceInputFailure.NO_SPEECH)
+        assertTrue(f.controller.isRecording())
+        assertEquals(2, f.output.startedCues)
+        assertEquals(1, f.output.endedCues)
+        assertTrue(f.platform.transcriptionCalls.isEmpty())
+        f.controller.cancelGatewaySpeechInteraction("cleanup")
+    }
+
+    @Test fun gatewayNoSpeechReportedDuringStopEndsListeningOnceWithoutUploading() {
+        val f = GatewayFixture()
+        assertTrue(f.controller.startGatewayVoiceCapture())
+        f.platform.recorders.single().failureOnStop = VoiceInputFailure.NO_SPEECH
+
+        f.controller.stopGatewayVoiceCapture()
+
+        assertFalse(f.controller.hasInteraction())
+        assertEquals(1, f.output.endedCues)
+        assertEquals(listOf(VoiceInputFailure.NO_SPEECH.guidance), f.output.messages)
+        assertTrue(f.platform.transcriptionCalls.isEmpty())
+        assertTrue(f.platform.work.isEmpty())
+    }
+
     @Test fun inputFailureDuringUploadAndRetiredRecorderCallbacksCannotExecuteOrStopNewOwner() {
         val f=GatewayFixture(); assertTrue(f.controller.startGatewayVoiceCapture())
         val old=f.platform.recorders.single(); f.controller.stopGatewayVoiceCapture()
@@ -383,10 +428,12 @@ class VoiceInputSessionControllerBehaviorTest {
         val recorder = f.platform.recorders.single()
         recorder.speechEnd()
         recorder.speechEnd()
+        assertEquals(1, f.output.endedCues)
         assertEquals(1, f.platform.work.size)
         f.platform.work.single().invoke()
         assertFalse(recorder.file.exists())
         assertSame(heard, f.input.results.single().gatewayCandidatePage)
+        assertEquals(1, f.output.endedCues)
     }
 
     @Test fun revokedMicrophonePermissionBeforeEndpointPreventsUpload() {
@@ -481,10 +528,15 @@ class VoiceInputSessionControllerBehaviorTest {
     ) : GatewayVoiceRecorder {
         val file = Files.createTempFile("gateway-input-test", ".aac").toFile()
         private var recording = false
+        var failureOnStop: VoiceInputFailure? = null
         override val isRecording get() = recording
         override fun start(): Boolean { recording = true; failureOnStart?.let { fail(it); return false }; return true }
         fun fail(reason: VoiceInputFailure) { cancel(); failure(reason) }
-        override fun stop(): File { recording = false; return file }
+        override fun stop(): File? {
+            recording = false
+            failureOnStop?.let { fail(it); return null }
+            return file
+        }
         override fun cancel() { recording = false; file.delete() }
     }
     private class Player : GatewayVoicePlayer {
@@ -619,6 +671,7 @@ class VoiceInputSessionControllerBehaviorTest {
         lateinit var core: VoiceInputSessionController
         var generation = 1L; var busy = false; var done: (() -> Unit)? = null; var fail: (() -> Unit)? = null
         var startedCues = 0
+        var endedCues = 0
         override fun commandResponsePending() = false
         override fun commandGeneration() = generation
         override fun nativeOrAccessibilitySpeechActive() = busy
@@ -633,7 +686,7 @@ class VoiceInputSessionControllerBehaviorTest {
             generation++; core.cancelDeferredVoiceRecognitionStart(); core.applyCommandPromptEffect(CommandPromptEffect.CLEAR)
         }
         override fun playListeningStarted() { startedCues++ }
-        override fun playListeningEnded() = Unit
+        override fun playListeningEnded() { endedCues++ }
         override fun speakLowConfidenceReprompt(message: String, onCompleted: () -> Unit, onFailed: () -> Unit) = true
         override fun screenReaderActive() = false
         fun complete() { done!!.invoke() }

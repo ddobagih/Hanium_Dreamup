@@ -6,7 +6,7 @@ import java.nio.file.Files
 /** Only process startup calls this, before any recorder/player is created. */
 internal object TemporaryVoiceAudio {
     data class Cleanup(val removed: Int, val failures: Int)
-    private val ownedName = Regex("(?:walksafe-command-.+\\.m4a|walksafe-voice-.+\\.wav|walksafe-korean-tts-.+\\.wav)")
+    private val ownedName = Regex("(?:walksafe-command-.+\\.(?:m4a|wav)|walksafe-voice-.+\\.wav|walksafe-korean-tts-.+\\.wav)")
 
     fun cleanupAtProcessStart(cacheRoot: File, activeFiles: Set<File> = emptySet()): Cleanup {
         val root = runCatching { cacheRoot.canonicalFile }.getOrNull() ?: return Cleanup(0, 1)

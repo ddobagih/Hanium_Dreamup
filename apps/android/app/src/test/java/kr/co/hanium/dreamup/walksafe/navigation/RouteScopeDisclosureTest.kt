@@ -17,12 +17,12 @@ class RouteScopeDisclosureTest {
         assertNull(routeScopeDisclosureKo("RECOMMEND"))
     }
 
-    @Test fun installedRouteVoiceNamesDestinationAndDistanceWithoutRepeatedScopeExplanation() {
+    @Test fun installedStairAvoidRouteExplainsItsLimitsInTheStartAnnouncement() {
         val message = routeStartAnnouncementKo("테스트 편의점", 350, true, "STAIR_AVOID")
         assertTrue(message.startsWith("테스트 편의점까지 안내를 시작합니다."))
         assertTrue(message.contains("350미터"))
-        assertEquals("테스트 편의점까지 안내를 시작합니다. 경로 거리는 약 350미터입니다.", message)
-        assertFalse(message.contains("계단"))
+        assertTrue(message.contains("계단을 피하는 경로"))
+        assertTrue(message.contains("보도 상태나 공사 같은 다른 접근성 정보는 확인되지 않았습니다"))
         assertFalse(message.contains("안전한"))
     }
 
