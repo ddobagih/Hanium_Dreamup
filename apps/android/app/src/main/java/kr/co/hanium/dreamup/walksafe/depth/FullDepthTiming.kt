@@ -1,6 +1,8 @@
 package kr.co.hanium.dreamup.walksafe.depth
 
 import java.io.Closeable
+import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy.MAX_VALID_DISTANCE_METERS
+import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy.MIN_VALID_DISTANCE_METERS
 
 /** The branch requesting Full Depth; this does not claim any object's need for Full pixels. */
 enum class FullDepthRequestPurpose {
@@ -22,6 +24,38 @@ data class FullDepthTiming(
 ) {
     val conversionAndCloseDurationNs: Long?
         get() = conversionDurationNs?.let { conversion -> closeDurationNs?.let { conversion + it } }
+}
+
+/** Sampled debug telemetry only. Pixel-range counts do not imply a current or object-level measurement. */
+internal fun DepthFrameSnapshot.fullDepthDiagnostic(timing: FullDepthTiming?): String {
+    val full = fullDepth
+    val count = if (full == null) 0 else full.width * full.height
+    var zero = 0
+    var inRange = 0
+    var min = Int.MAX_VALUE
+    var max = 0
+    if (full != null) {
+        for (i in 0 until count) {
+            val mm = full.millimeters[i]
+            if (mm == 0) zero++
+            if (mm > 0) min = minOf(min, mm)
+            max = maxOf(max, mm)
+            if (mm / 1_000.0 in MIN_VALID_DISTANCE_METERS..MAX_VALID_DISTANCE_METERS) inRange++
+        }
+    }
+    val state = when {
+        timing == null -> "NOT_REQUESTED"
+        !timing.acquisitionSucceeded -> "ACQUIRE_FAILED"
+        full == null -> "COPY_FAILED"
+        !hasFreshFullDepth -> "UNALIGNED"
+        zero == count -> "ALL_ZERO"
+        inRange == 0 -> "OUT_OF_RANGE"
+        else -> "IN_RANGE"
+    }
+    val pixels = if (full == null) "MISSING"
+        else "count:$count,zero:$zero,min_mm:${if (min == Int.MAX_VALUE) 0 else min},max_mm:$max"
+    return "full_request=${timing?.purpose?.name ?: "NONE"} full_acquired=${timing?.acquisitionSucceeded == true} " +
+        "full_state=$state full_in_range_samples=$inRange full_pixels=$pixels"
 }
 
 /** One optional Full attempt. Observer/clock failures cannot change acquisition or ownership. */

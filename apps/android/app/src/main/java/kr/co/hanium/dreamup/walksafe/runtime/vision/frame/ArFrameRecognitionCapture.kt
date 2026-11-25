@@ -9,6 +9,7 @@ import com.google.ar.core.Frame
 import com.google.ar.core.TrackingState
 import kr.co.hanium.dreamup.walksafe.depth.ArCoreFrameProvider
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
+import kr.co.hanium.dreamup.walksafe.depth.FullDepthTiming
 import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
@@ -40,6 +41,7 @@ internal class ArFrameRecognitionCapture(
         frame: Frame,
         includeFullDepthWhenRawAvailable: Boolean,
         trackingAtAcquisition: Boolean = frame.camera.trackingState == TrackingState.TRACKING,
+        fullDepthTimingObserver: ((FullDepthTiming) -> Unit)? = null,
         copyInput: (android.media.Image) -> T?,
     ): FrameRecognitionCapture<T> {
         val tracking = trackingAtAcquisition
@@ -63,6 +65,7 @@ internal class ArFrameRecognitionCapture(
             frame,
             cameraImageTimestampEvidence = packet?.timestampEvidence?.takeIf { input != null },
             includeFullDepthWhenRawAvailable = includeFullDepthWhenRawAvailable,
+            fullDepthTimingObserver = fullDepthTimingObserver,
         )
         return FrameRecognitionCapture(input, snapshot, packet?.timestampEvidence?.takeIf { input != null })
     }

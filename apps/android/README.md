@@ -132,6 +132,8 @@ debug와 release APK는 같은 applicationId(`kr.co.hanium.dreamup.walksafe`; �
 
 - 길안내 중 Raw 페어에 유효한 거리 샘플이 없으면, 탐지기가 Full Depth를 따로 요청하지 않았더라도 같은 프레임의 Full Depth를 시도합니다. Raw 페어 검사와 Full Depth의 카메라 시각 일치·거리 범위 기준은 그대로 적용됩니다.
 - 디버그의 `WalkSafeDepthCheck` / `RAW_PAIR_MISMATCH`는 짝을 버리기 직전에 ARCore·CPU 카메라·Raw Depth·confidence 시각(ns), 두 영상 크기, 일치 여부를 provider당 초당 최대 한 번 기록합니다. 영상 내용과 위치는 기록하지 않습니다.
+- 다음 실기기 대조는 같은 밝은 장면의 질감 있는 물체(약 1–3m)를 두고, 홈 카메라를 켠 뒤 고정 10초 → 폰을 좌우로 천천히 옮기기(제자리 회전만 하지 않음) → 다시 고정 순서로 한다. 길안내에서도 실제 위치로 정상 진입해 같은 순서로 별도 측정한다. 기기점검의 API 지원 표시만으로 거리 측정 성공을 판정하지 않는다.
+- `adb logcat -v threadtime -s WalkSafeDepthCheck:D WalkSafeCameraTest:I`: 길안내 `RUNTIME_METRIC_FRAME`은 약 1초마다, 홈 카메라 추론 로그는 약 2초마다 `full_request`, `full_acquired`, `full_state`, `full_in_range_samples`, `full_pixels`를 기록한다. `NOT_REQUESTED`·`ACQUIRE_FAILED`는 획득 전, `UNALIGNED`는 RGB 시각 불일치/부재, `ALL_ZERO`·`OUT_OF_RANGE`는 획득했지만 유효 샘플 없음, `IN_RANGE`는 같은 RGB 프레임에 0.2–8m 픽셀이 있음을 뜻한다. `full_in_range_samples`는 전체 화면 픽셀 수로, 객체 거리 채택·경고 후보·TTS 출력의 증거가 아니다. `raw_pair=false` 또는 `full_request=RAW_UNUSABLE_FALLBACK`인 프레임은 별도 집계한다.
 
 ARCore 미지원 단말은 설치 대상에서 제외하지 않는다. 이 경우 `CAMERA_IMU_NON_METRIC` 제한 모드가 CameraX 후면 카메라와 TFLite 탐지를 사용하며, camera permission·fallback session·detector·fresh IMU가 모두 맞으면 목적지와 활성 TMAP 경로 없이도 동작한다. 같은 후보의 서로 다른 연속 3프레임·700ms 안정화 뒤 좌·가운데·우 low 보조 경고만 만들고, 전달 직전에 tier·lifecycle·freshness를 다시 확인한다. 안정 후보는 전달 중 항목을 포함해 최대 3개의 bounded FIFO에서 같은 심각도끼리 순서대로 처리한다. TTS 완료 또는 TalkBack 전달 확인 뒤에만 cooldown을 시작하며 전달 실패는 cooldown을 소모하지 않는다. gate 실패·전달 시작 전 TTL 만료·후보 소실 시 대기 경고를 버리고 카메라 보조 경고를 중단한다.
 

@@ -1423,29 +1423,25 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
                     "event=AR_UPDATE_FAILED kind=$diagnosticKind exception=${error.javaClass.simpleName}")
                 this@MainActivity.runtimeMetricSession.handleRuntimeMetricFrameFailure(status, detail, purpose, arGeneration, epoch)
             }
+            override fun shouldSampleRuntimeDepth(capturedElapsedMs: Long): Boolean =
+                BuildConfig.DEBUG && capturedElapsedMs - runtimeMetricFrameDiagnosticAtMs >= 1_000L
             override fun diagnoseRuntimeCapture(capture: ScopedArFrameCapture<ArSessionLease, ArSessionPurpose>) {
                 observeRecognitionCamera(capture.originalFrameTimestampNs, capture.capturedElapsedMs)
-                val arLease = capture.resources.originalLease
+                val fullDepthDiagnostic = capture.fullDepthDiagnostic ?: return
                 val frame = capture.frame
-                val elapsedRealtimeMs = capture.capturedElapsedMs
                 val recognitionFrame = capture.recognition
                 val snapshot = capture.snapshot
-                val provider = capture.resources.provider
-                val runtimeAcquisitionFailure = capture.acquisitionFailure
-        if (BuildConfig.DEBUG && arLease.purpose == ArSessionPurpose.RUNTIME &&
-            elapsedRealtimeMs - runtimeMetricFrameDiagnosticAtMs >= 1_000L) {
-            runtimeMetricSession.noteFrameDiagnostic(elapsedRealtimeMs)
-            val cpuTimestampNs = recognitionFrame?.input?.cameraTimestampNs
-            android.util.Log.d("WalkSafeDepthCheck",
-                "event=RUNTIME_METRIC_FRAME phase=${if (runtimeMetricActivationSession == null) "ACTIVE" else "QUALIFYING"} " +
-                    "tracking=${frame.camera.trackingState.name} tracking_reason=${frame.camera.trackingFailureReason.name} " +
-                    "input=${recognitionFrame?.input != null} cpu=${cpuTimestampNs != null} " +
-                    "source_match=${runtimeRecognitionMatchesDepth(cpuTimestampNs, frame.timestamp, snapshot)} " +
-                    "raw_pair=${snapshot.hasMetricRawDepth} raw_fresh=${snapshot.hasFreshMetricRawDepth} " +
-                    "full_fresh=${snapshot.hasFreshFullDepth} samples=${runtimeRecognitionMetricSampleCount(cpuTimestampNs, frame.timestamp, snapshot)} " +
-                    "failure=${runtimeAcquisitionFailure?.name ?: "NONE"} acquisition=${provider.runtimeAcquisitionDiagnostics()} " +
-                    snapshot.metricPixelDiagnostics())
-        }
+                runtimeMetricSession.noteFrameDiagnostic(capture.capturedElapsedMs)
+                val cpuTimestampNs = recognitionFrame?.input?.cameraTimestampNs
+                android.util.Log.d("WalkSafeDepthCheck",
+                    "event=RUNTIME_METRIC_FRAME phase=${if (runtimeMetricActivationSession == null) "ACTIVE" else "QUALIFYING"} " +
+                        "tracking=${frame.camera.trackingState.name} tracking_reason=${frame.camera.trackingFailureReason.name} " +
+                        "input=${recognitionFrame?.input != null} cpu=${cpuTimestampNs != null} " +
+                        "source_match=${runtimeRecognitionMatchesDepth(cpuTimestampNs, frame.timestamp, snapshot)} " +
+                        "raw_pair=${snapshot.hasMetricRawDepth} raw_fresh=${snapshot.hasFreshMetricRawDepth} " +
+                        "full_fresh=${snapshot.hasFreshFullDepth} samples=${runtimeRecognitionMetricSampleCount(cpuTimestampNs, frame.timestamp, snapshot)} " +
+                        "failure=${capture.acquisitionFailure?.name ?: "NONE"} acquisition=${capture.resources.provider.runtimeAcquisitionDiagnostics()} " +
+                        "${snapshot.rawPixelDiagnostics()} $fullDepthDiagnostic")
             }
             override fun processPreflight(capture: ScopedArFrameCapture<ArSessionLease, ArSessionPurpose>) {
                 handleRuntimeMetricPreflightFrame(capture.frame, capture.snapshot, capture.capturedElapsedMs,
@@ -8948,7 +8944,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     internal fun <T> acquireRuntimeRecognitionFrame(provider: ArCoreFrameProvider, frame: Frame,
         includeFullDepthWhenRawAvailable: Boolean, trackingAtAcquisition: Boolean = frame.camera.trackingState == TrackingState.TRACKING,
         copyInput: (android.media.Image) -> T?): RuntimeRecognitionFrame<T> =
-        frameRecognition.acquireFrameRecognitionCapture(provider, frame, includeFullDepthWhenRawAvailable, trackingAtAcquisition, copyInput)
+        frameRecognition.acquireFrameRecognitionCapture(provider, frame, includeFullDepthWhenRawAvailable, trackingAtAcquisition,
+            copyInput = copyInput)
 
 
 
@@ -9127,22 +9124,19 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     )
 
     /** Aggregates only copied depth values; no pixels or coordinates are written to diagnostics. */
-    private fun DepthFrameSnapshot.metricPixelDiagnostics(): String {
-        fun summarize(values: IntArray?): String {
-            if (values == null) return "MISSING"
-            var zeroCount = 0
-            var minimumPositiveMm = Int.MAX_VALUE
-            var maximumMm = 0
-            for (value in values) {
-                if (value == 0) zeroCount++
-                if (value > 0) minimumPositiveMm = minOf(minimumPositiveMm, value)
-                maximumMm = maxOf(maximumMm, value)
-            }
-            return "count:${values.size},zero:$zeroCount,min_mm:${minimumPositiveMm.takeIf { it != Int.MAX_VALUE } ?: 0},max_mm:$maximumMm"
+    private fun DepthFrameSnapshot.rawPixelDiagnostics(): String {
+        val values = rawDepth?.millimeters ?: return "raw_pixels=MISSING raw_conf_max=-1"
+        var zeroCount = 0
+        var minimumPositiveMm = Int.MAX_VALUE
+        var maximumMm = 0
+        for (value in values) {
+            if (value == 0) zeroCount++
+            if (value > 0) minimumPositiveMm = minOf(minimumPositiveMm, value)
+            maximumMm = maxOf(maximumMm, value)
         }
         val confidenceMaximum = rawConfidence?.values?.maxOfOrNull { it.toInt() and 0xff } ?: -1
-        return "raw_pixels=${summarize(rawDepth?.millimeters)} " +
-            "full_pixels=${summarize(fullDepth?.millimeters)} raw_conf_max=$confidenceMaximum"
+        return "raw_pixels=count:${values.size},zero:$zeroCount," +
+            "min_mm:${if (minimumPositiveMm == Int.MAX_VALUE) 0 else minimumPositiveMm},max_mm:$maximumMm raw_conf_max=$confidenceMaximum"
     }
 
     private fun applyAccessibleControlDefaults(root: View) = viewStyle.applyAccessibleControlDefaults(root)

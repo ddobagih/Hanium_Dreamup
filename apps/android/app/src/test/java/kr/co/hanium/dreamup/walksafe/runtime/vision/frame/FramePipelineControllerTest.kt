@@ -197,6 +197,18 @@ class FramePipelineControllerTest {
         assertNull(f.report?.automaticOutput)
     }
 
+    @Test fun allZeroFullOnTheOriginalYoloCaptureCannotCreateAMeasuredWarning() {
+        val f = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            metadataStaleReason = "source_age>800ms"
+            publishExactPerson(capturedAtMs = 98_000L, wallAgeMs = 2_000L, depthMm = 0)
+        }
+        f.draw()
+        assertEquals(1, f.synthesis.detectionSnapshot.detections.size)
+        assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+        assertFalse(f.proximityGateRead)
+    }
+
     @Test fun expiredAndForeignExactCapturesCannotWarn() {
         for ((captured, geometry) in listOf(97_999L to 0L, 99_900L to 1L)) {
             val f = Fixture(exactCaptureProximity = true).apply {
@@ -504,11 +516,11 @@ class FramePipelineControllerTest {
             exactCaptureProximity = exactCaptureProximity)
 
         fun publishExactPerson(capturedAtMs: Long, wallAgeMs: Long, geometryVersion: Long = 0L,
-                               rawYoloClassId: Int = 20, boxX: Float = .25f, mapCapture: Boolean = true) {
+                               rawYoloClassId: Int = 20, boxX: Float = .25f, mapCapture: Boolean = true, depthMm: Int = 2_000) {
             val id = 900_000_000L
             val cameraImageId = 890_000_000L
             if (mapCapture) geometry.captureScreenMapping(FakeFrame().apply { timeNs = id }, id, capturedAtMs, geometryVersion)
-            val depth = DepthFrameSnapshot(id, null, null, DepthImage16(100, 100, IntArray(10_000) { 2_000 }),
+            val depth = DepthFrameSnapshot(id, null, null, DepthImage16(100, 100, IntArray(10_000) { depthMm }),
                 fullDepthTimestampNs = cameraImageId, cameraImageTimestampNs = cameraImageId)
             val mapper = FrozenImageToTextureCoordinateMapper(id, requireNotNull(FrozenImageToDepthTransform.create(id,
                 listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f))),

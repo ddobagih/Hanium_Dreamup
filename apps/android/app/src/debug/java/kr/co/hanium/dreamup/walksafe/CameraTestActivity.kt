@@ -31,6 +31,7 @@ import com.google.ar.core.TrackingState
 import kr.co.hanium.dreamup.walksafe.depth.ArCoreFrameProvider
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.depth.FullDepthTiming
+import kr.co.hanium.dreamup.walksafe.depth.fullDepthDiagnostic
 import kr.co.hanium.dreamup.walksafe.depth.ImageSize
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.MessagePolicy
@@ -1366,6 +1367,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                             Log.i("WalkSafeCameraTest", "inferenceMs=${result.timing.modelInferenceMs} objects=${mapped.size} meanLuma=$meanLuma tracking=$tracking/$trackingFailure depthError=${capture.depthError?.javaClass?.simpleName} " +
                                 "delegate=${runtime.activeDelegate} orientation=${turns * 90} raw=${snapshot.hasMetricRawDepth} full=${snapshot.hasFullDepth} " +
                                 "primaryIntervalMs=${primaryInferencePacing.snapshot().targetIntervalMs} auxiliaryIntervalMs=${auxiliaryPacing.snapshot().targetIntervalMs} thermal=${thermalThrottled()} " +
+                                "${snapshot.fullDepthDiagnostic(capture.fullDepthTiming)} " +
                                 (capture.fullDepthTiming?.let { cameraFullDepthTimingDiagnostic(it) } ?: "Full 요청 없음"))
                         }
                         runOnUiThread {

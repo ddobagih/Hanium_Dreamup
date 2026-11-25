@@ -17,6 +17,7 @@ import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.depth.FullDepthRequestPurpose
 import kr.co.hanium.dreamup.walksafe.depth.FullDepthTiming
 import kr.co.hanium.dreamup.walksafe.depth.toSnapshotAndClose
+import kr.co.hanium.dreamup.walksafe.depth.fullDepthDiagnostic
 import kr.co.hanium.dreamup.walksafe.captureCameraTestFrame
 import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy.RUNTIME_METRIC_MIN_RAW_CONFIDENCE
 import kr.co.hanium.dreamup.walksafe.runtime.metric.AndroidRuntimeMetricFrameEvidence
@@ -116,12 +117,16 @@ class ArCoreFullDepthTimingTest {
             frame.raw.sample = 0
             if (stale) frame.full.timestampNs = CPU_NS - 1L else frame.full.sample = 0
             val snapshot = fixture.provider.acquireDepthSnapshot(frame, capture(fixture.provider, frame),
-                includeFullDepthWhenRawAvailable = false)
+                includeFullDepthWhenRawAvailable = false, fullDepthTimingObserver = fixture.events::add)
             val evidence = AndroidRuntimeMetricFrameEvidence(RUNTIME_METRIC_MIN_RAW_CONFIDENCE)
                 .observe(frame, snapshot, 1_000L, 3L, CPU_NS)
 
             assertEquals(1, frame.fullAcquisitions)
             assertEquals(0, evidence.validMetricSamplesInRange)
+            val summary = snapshot.fullDepthDiagnostic(fixture.events.single())
+            val expected = if (stale) "full_state=UNALIGNED full_in_range_samples=4"
+                else "full_state=ALL_ZERO full_in_range_samples=0"
+            assertTrue(summary.contains(expected))
         }
     }
 

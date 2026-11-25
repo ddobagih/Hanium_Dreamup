@@ -2,6 +2,8 @@ package kr.co.hanium.dreamup.walksafe.runtime.vision.frame
 
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.CameraNotAvailableException
+import kr.co.hanium.dreamup.walksafe.depth.FullDepthTiming
+import kr.co.hanium.dreamup.walksafe.depth.fullDepthDiagnostic
 import kr.co.hanium.dreamup.walksafe.depth.toSnapshotAndClose
 
 /** One synchronous GL callback. Native frames and images never become controller state. */
@@ -14,6 +16,12 @@ internal class ArFrameRenderController<L : Any, Q>(
     private val clock: ArFrameClock,
     private val observer: ArFrameRenderObserver<L, Q>,
 ) {
+    private class FullTimingProbe : (FullDepthTiming) -> Unit {
+        var result: FullDepthTiming? = null
+            private set
+        override fun invoke(timing: FullDepthTiming) { result = timing }
+    }
+
     fun draw(processRuntimeCapture: (ScopedArFrameCapture<L, Q>) -> Unit) {
         observer.onRenderCallback()
         graphics.clear()
@@ -48,10 +56,13 @@ internal class ArFrameRenderController<L : Any, Q>(
             val includeFull = source.isPreflight(lease.purpose) || synchronized(frameStateLock) {
                 demand.normalDetectionDue(elapsedMs)
             } || demand.unknownCaptureDue(elapsedMs) || demand.freshVisualSource(elapsedMs)
+            val runtime = source.isRuntime(lease.purpose)
+            val fullTiming = if (runtime && observer.shouldSampleRuntimeDepth(elapsedMs)) FullTimingProbe() else null
             val acquisitionStartedMs = clock.elapsedRealtimeMs()
             val trackingAtAcquisition = frame.camera.trackingState == TrackingState.TRACKING
             val captured = if (source.isPreflight(lease.purpose)) null else {
-                recognition.acquireFrameRecognitionCapture(lease.provider, frame, includeFull, trackingAtAcquisition) { image ->
+                recognition.acquireFrameRecognitionCapture(lease.provider, frame, includeFull, trackingAtAcquisition,
+                    fullDepthTimingObserver = fullTiming) { image ->
                     recognition.copyFrameRecognitionInput(image, frame, elapsedMs, frameGeneration, epoch,
                         lease.generation, trackingAtAcquisition)
                 }
@@ -63,8 +74,9 @@ internal class ArFrameRenderController<L : Any, Q>(
             val acquisitionMs = clock.elapsedRealtimeMs() - acquisitionStartedMs
             if (!source.leaseIsCurrent(lease.originalLease)) return
             val scope = ScopedArFrameCapture(frame, lease, frameGeneration, epoch, originalFrameTimestampNs, timestampMs, wallClockMs,
-                elapsedMs, captured, snapshot, failure, acquisitionMs)
-            if (source.isRuntime(lease.purpose)) observer.diagnoseRuntimeCapture(scope)
+                elapsedMs, captured, snapshot, failure, acquisitionMs,
+                fullDepthDiagnostic = fullTiming?.let { snapshot.fullDepthDiagnostic(it.result) })
+            if (runtime) observer.diagnoseRuntimeCapture(scope)
             if (source.isPreflight(lease.purpose)) {
                 observer.processPreflight(scope)
                 return

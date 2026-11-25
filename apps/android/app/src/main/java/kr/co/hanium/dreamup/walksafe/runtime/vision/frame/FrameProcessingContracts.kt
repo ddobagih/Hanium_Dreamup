@@ -77,6 +77,7 @@ internal data class ScopedArFrameCapture<L : Any, Q>(
     val snapshot: DepthFrameSnapshot,
     val acquisitionFailure: DepthAcquisitionFailureReason?,
     val depthProcessingMs: Long,
+    val fullDepthDiagnostic: String? = null,
 )
 
 internal interface ArFrameRenderObserver<L : Any, Q> {
@@ -86,6 +87,7 @@ internal interface ArFrameRenderObserver<L : Any, Q> {
         frameGeneration: Int, epoch: WalkRuntimeEpoch)
     fun updateFailed(status: String, detail: String, purpose: Q, arGeneration: Long,
         epoch: WalkRuntimeEpoch, diagnosticKind: String, error: Throwable)
+    fun shouldSampleRuntimeDepth(capturedElapsedMs: Long): Boolean = false
     fun diagnoseRuntimeCapture(capture: ScopedArFrameCapture<L, Q>)
     fun processPreflight(capture: ScopedArFrameCapture<L, Q>)
 }

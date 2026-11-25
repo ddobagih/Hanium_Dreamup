@@ -231,6 +231,26 @@ class ArFrameCaptureControllerTest {
         assertTrue(f.trace.contains("runtime"))
     }
 
+    @Test fun sampledFullDepthDistinguishesNativeFailureFromAUsefulSameFrameFallback() {
+        val f = Fixture()
+        f.sampleFullDepth = true
+        f.frame.rawFailure = NotYetAvailableException()
+        f.frame.full = CameraTimestampTestImage(f.frame.rgb.originalTimestampNs, 2)
+        f.draw { scope ->
+            val diagnostic = requireNotNull(scope.fullDepthDiagnostic)
+            assertTrue(diagnostic.contains("full_request=RAW_UNAVAILABLE_FALLBACK full_acquired=true"))
+            assertTrue(diagnostic.contains("full_state=IN_RANGE full_in_range_samples=4"))
+        }
+        f.frame.rgb = FramePipelineTestImage(900_000_000L)
+        f.frame.fullFailure = NotYetAvailableException()
+        f.draw { scope ->
+            val diagnostic = requireNotNull(scope.fullDepthDiagnostic)
+            assertTrue(diagnostic.contains("full_request=RAW_UNAVAILABLE_FALLBACK full_acquired=false"))
+            assertTrue(diagnostic.contains("full_state=ACQUIRE_FAILED full_in_range_samples=0"))
+        }
+        assertEquals(1, f.frame.full?.closeCalls)
+    }
+
     @Test fun fatalErrorInPreflightOrRuntimeConsumerRoutesThroughOwnedFailureHandler() {
         for (preflight in listOf(true, false)) {
             val f = Fixture(); f.preflight = preflight
@@ -280,6 +300,7 @@ class ArFrameCaptureControllerTest {
         var preflightCalls = 0
         var failure: Throwable? = null
         var failureKind: String? = null
+        var sampleFullDepth = false
         var updateError: Throwable? = null
         var afterUpdate: () -> Unit = {}
         var onQuality: () -> Unit = {}
@@ -348,6 +369,7 @@ class ArFrameCaptureControllerTest {
                 assertEquals(5L, arGeneration); assertEquals(this@Fixture.epoch, epoch)
                 failure = error; failureKind = diagnosticKind
             }
+            override fun shouldSampleRuntimeDepth(capturedElapsedMs: Long) = sampleFullDepth
             override fun diagnoseRuntimeCapture(capture: ScopedArFrameCapture<Any, Boolean>) { trace += "diagnostic" }
             override fun processPreflight(capture: ScopedArFrameCapture<Any, Boolean>) {
                 assertNull(capture.recognition)
@@ -377,6 +399,7 @@ class ArFrameCaptureControllerTest {
         var rotated = false
         var depthAcquisitions = 0
         var rawFailure: Exception? = null
+        var full: CameraTimestampTestImage? = null
         var fullFailure: Exception? = null
         var beforeConfidence: () -> Unit = {}
         override fun getTimestamp() = timeNs
@@ -385,7 +408,10 @@ class ArFrameCaptureControllerTest {
         override fun acquireCameraImage(): Image { cameraAcquisitions++; return rgb }
         override fun acquireRawDepthImage16Bits(): Image { depthAcquisitions++; rawFailure?.let { throw it }; return raw }
         override fun acquireRawDepthConfidenceImage(): Image { beforeConfidence(); return confidence }
-        override fun acquireDepthImage16Bits(): Image { fullFailure?.let { throw it }; error("Full depth unavailable") }
+        override fun acquireDepthImage16Bits(): Image {
+            fullFailure?.let { throw it }
+            return full ?: error("Full depth unavailable")
+        }
         override fun transformCoordinates2d(input: Coordinates2d, values: FloatArray,
             output: Coordinates2d, destination: FloatArray) {
             if (rotated && input == Coordinates2d.IMAGE_NORMALIZED && output == Coordinates2d.VIEW) {
