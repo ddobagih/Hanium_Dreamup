@@ -358,7 +358,7 @@ class MainActivityUnknownLumaFeedingBehaviorTest {
         kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.UnknownCaptureCoordinator::class.java.declaredClasses.single { it.simpleName == "UnknownProcessingContext" }
             .declaredConstructors.single().apply { isAccessible = true }
             .newInstance(id, service, 0, WalkRuntimeEpoch("owned-queue-cancel", 1L), 7L, "geometry-$id", 0, .7f,
-                requireNotNull(contextClocks[service]) { "Missing original Main clock for this capture service" }, null)
+                requireNotNull(contextClocks[service]) { "Missing original Main clock for this capture service" }, null, true)
 
     private fun mainField(main: MainActivity, name: String) = MainActivityControllerTestFixture.field(name).apply { isAccessible = true }
     private fun contextField(context: Any, name: String): Any? =

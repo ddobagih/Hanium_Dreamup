@@ -117,7 +117,7 @@ class HomePanelCardAvailabilityAndroidTest {
                 }
                 host.setContentView(ScrollView(host).apply { addView(content) })
                 val waiting = "기기 점검에서 검증한 인식 모델을 연결하고 있습니다."
-                content.addView(destination.nativeGuidanceControls)
+                content.addView(destination.runtimeControls)
                 presenter.applyVoiceFirstPresentation(true, NativeUiPage.GUIDANCE.name, null, waiting)
                 assertTrue(destination.nativeGuidanceStatusText.isShown)
                 assertEquals(waiting, destination.nativeGuidanceStatusText.contentDescription)
