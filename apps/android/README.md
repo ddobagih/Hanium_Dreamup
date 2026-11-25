@@ -210,6 +210,7 @@ axis-aligned bbox만으로 점자블록의 지리 좌표나 실제 연결망을 
 - Vosk 명령은 아래 기존 parser와 action을 그대로 사용합니다. 기존 Android `SpeechRecognizer` 확인 흐름 및 선택적 Gateway 녹음과 호출어 마이크는 직렬 전환하고, 앱 TTS·TalkBack 발화 중 decoder를 억제해 자기 음성 재인식을 막습니다.
 - 플랫폼 `SpeechRecognizer` 결과는 `AndroidVoiceCommand`의 순수 parser를 거쳐 실행하며 지원 명령의 부정문은 action 없이 fail-closed 처리합니다.
 - recognizer의 최상위 가설 하나만 실행 후보로 사용한다. confidence가 제공되면 0.55 미만·비유한 값은 실행하지 않으며, 낮은 순위의 positive 가설로 대체하지 않는다.
+- 목적지를 선택한 뒤 `안내를 시작할까요?` 확인 창에서만 Gateway STT의 정확한 `시작`·`취소` 응답을 0.55 미만에도 허용합니다. 서버 음질 검사를 통과한 유효한 점수(0~1)와 단일 후보가 필요하며, 다른 화면의 명령 기준은 바뀌지 않습니다.
 - 명시적 신고, 목적지 설정·변경, 목적지 후보 번호 선택, 목적지 취소, “다음 경로 뭐야?”, 길안내 중지를 실제 Activity action에 연결했습니다.
 - 목적지 설정·변경은 TMAP POI 검색 결과를 보여 주고 후보를 임의로 자동 선택하지 않습니다. 상위 3개 후보의 번호·이름·주소·거리를 bounded 음성으로 먼저 읽고, “1번 선택”, “목적지 2번 선택해”, “첫 번째 선택”처럼 유효한 번호를 말해야 `onDestinationSelected`와 TMAP route 요청이 실행됩니다. 검색 중·범위 밖 번호는 fail-closed 처리하며 검색 실패나 후보 선택 전에는 기존 목적지·경로를 보존합니다.
 - 다음 안내 질의는 `RouteNavigator.currentInstruction`이 현재 경로 진행 상태에서 반환한 안내만 읽습니다.

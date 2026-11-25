@@ -2253,7 +2253,8 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
         if (nativeGuidanceConfirmationScreen != null) {
             when (kr.co.hanium.dreamup.walksafe.navigation.GuidanceStartVoicePolicy.parse(
                 result.phrases, result.confidenceScores?.firstOrNull(),
-                result.backend == OfflineSpeechEngine.PLATFORM, result.hasAdditionalAlternatives)) {
+                result.backend == OfflineSpeechEngine.PLATFORM, result.hasAdditionalAlternatives,
+                gateway = result.source == "gateway_stt")) {
                 kr.co.hanium.dreamup.walksafe.navigation.GuidanceStartVoicePolicy.Choice.START -> finishNativeGuidanceConfirmation(true)
                 kr.co.hanium.dreamup.walksafe.navigation.GuidanceStartVoicePolicy.Choice.CANCEL -> finishNativeGuidanceConfirmation(false)
                 kr.co.hanium.dreamup.walksafe.navigation.GuidanceStartVoicePolicy.Choice.REPEAT -> speakNativeGuidanceConfirmation()
