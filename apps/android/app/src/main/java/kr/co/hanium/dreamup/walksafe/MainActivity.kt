@@ -1306,10 +1306,7 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
     private val cameraFallbackHasCamera get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.hasCamera else false
     private val cameraFallbackAfterReleasePending get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.afterReleasePending else false
     private val recognitionDiagnostics by lazy { primaryDetectorOwner.recognitionDiagnostics }
-    private val obstacleWarningLog: ((String) -> Unit)? =
-        if (BuildConfig.DEBUG && android.util.Log.isLoggable("WalkSafeObstacle", android.util.Log.DEBUG)) {
-            { message -> android.util.Log.d("WalkSafeObstacle", message); Unit }
-        } else null
+    private var obstacleWarningLog: ((String) -> Unit)? = null
 
     @Volatile private var lastSupplementalObstacleAdmission = -1
 
@@ -4094,7 +4091,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             }
         },
         diagnostics = { recognitionDiagnostics },
-        warningLog = obstacleWarningLog,
+        warningLog = { obstacleWarningLog },
         exactCaptureProximity = true,
     )
     private val unknownServiceOwnerLazy: Lazy<UnknownRuntimeServiceOwner> = visionUnknownComposition.services
@@ -6032,6 +6029,9 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BuildConfig.DEBUG && android.util.Log.isLoggable("WalkSafeObstacle", android.util.Log.DEBUG)) {
+            obstacleWarningLog = { message -> android.util.Log.d("WalkSafeObstacle", message); Unit }
+        }
         permissionFlowController.restoreInitialAppPermissionReRequestedThisLaunch(
             savedInstanceState?.getBoolean(STATE_INITIAL_APP_PERMISSION_RE_REQUESTED, false) == true
         )

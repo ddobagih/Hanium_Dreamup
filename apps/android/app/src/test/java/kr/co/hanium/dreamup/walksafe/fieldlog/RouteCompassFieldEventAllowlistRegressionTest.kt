@@ -176,7 +176,8 @@ class RouteCompassFieldEventAllowlistRegressionTest {
         val crypto = TestFieldAead()
         val log = PersistentFieldSessionLog(root, FieldSessionDeviceInfo("test", "test", "test", "test-commit"),
             aead = crypto.aead, nowMillis = { 50_000L }, idFactory = { SESSION_ID },
-            initiallyBlockedForAccountDeletion = account, initiallyBlockedForRawSourceCollection = raw)
+            initiallyBlockedForAccountDeletion = account, initiallyBlockedForRawSourceCollection = raw,
+            directorySync = { true }) // Desktop test storage has no Android directory fsync.
         return Fixture(root, crypto, log)
     }
     private data class Mapped(val compass: RouteCompassHeadingResult, val generated: Map<String, Any?>,

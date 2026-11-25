@@ -150,6 +150,8 @@ class SupplementalObstacleWarningDeliveryTest {
 
     @Test fun structuredWarningCanFinishWithFreshSurfaceDistance() {
         val f = fixture()
+        val starts = mutableListOf<Long>()
+        f.onSupplementalStart(starts)
         val measured = f.structured(MessageLevel.WARNING).copy(measuredSurfaceRangeM = 1.2f)
         assertNotNull(f.publish(measured))
         val warning = f.runtime.spoken.single()
@@ -157,6 +159,7 @@ class SupplementalObstacleWarningDeliveryTest {
         f.runtime.done(warning.id)
         assertEquals(listOf(warning.message, "카메라 기준 약 1점2미터, 감지된 표면까지입니다."),
             f.runtime.spoken.map { it.message })
+        assertEquals(listOf(f.runtime.now), starts)
         assertFalse(f.policy.obstacleSpeechAllowed(f.runtime.now))
     }
 

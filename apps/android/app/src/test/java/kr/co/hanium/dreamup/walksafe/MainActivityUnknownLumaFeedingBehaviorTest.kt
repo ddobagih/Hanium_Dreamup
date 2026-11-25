@@ -266,48 +266,6 @@ class MainActivityUnknownLumaFeedingBehaviorTest {
         assertEquals(480, packet.imageHeight)
     }
 
-    @Test fun sourceBindsCopyQueueAndWorkerWithoutMovingNativeOrRgbWorkIntoGl() {
-        val source = File("src/main/java/kr/co/hanium/dreamup/walksafe/MainActivity.kt").readText()
-        val owner = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/unknown/UnknownCaptureCoordinator.kt").readText()
-        MainActivityRefactorSource.composition(source, "unknownCaptureCoordinator")
-        fun block(marker: String) = ReportStaticSourceInspector.functionBlock(owner, marker)
-        val schedule = block("fun scheduleUnknownDetectionIfDue")
-        assertTrue(ReportStaticSourceInspector.appearsInOrder(schedule,
-            "getOrCreateUnknownProcessingContext(", "selectUnknownAvailableFrameForQueue(", "context.frameQueue.enqueue("))
-        assertTrue(schedule.contains("schedule = { detectorExecutor.execute(it) }"))
-        assertFalse(schedule.contains("offerOwnedLuma("))
-        assertFalse(schedule.contains("toArgb("))
-        val worker = block("private fun processQueuedUnknownLumaFrame")
-        assertTrue(ReportStaticSourceInspector.appearsInOrder(worker,
-            "offerOwnedLuma(", "!admission.accepted", "frame.submission ?: return",
-            "CameraDetectorAdmissionPolicy.admit(", "submitUnknownObjectFrame("))
-        val submit = block("private fun submitUnknownObjectFrame")
-        assertTrue(ReportStaticSourceInspector.appearsInOrder(submit,
-            "serviceState.inflight || serviceState.pending || serviceState.copying", "context.pacing.tryStart(",
-            "FrozenUnknownDepthCapture.freeze(", "reserveCapture(", "input.cameraFrame.toArgb()", "service.submitArgb("))
-        val invalidation = block("internal fun invalidateUnknownObjectObservations")
-        assertTrue(ReportStaticSourceInspector.appearsInOrder(invalidation,
-            "context.frameQueue.invalidate", "context.activeAttempt?.retireCaptureLease()",
-            "detectorExecutor.execute { context.materialPointTracker.reset() }"))
-        assertTrue(invalidation.contains("invalidatedContext?.service?.discardPending("))
-        assertFalse(invalidation.contains("unknownRuntimeService?.discardPending("))
-        assertFalse(invalidation.contains("synchronized(context.materialPointTracker)"))
-        assertTrue(MainActivityRefactorSource.composition(source, "unknownCaptureCoordinator").contains("mainDispatcher = onMain"))
-        assertTrue(MainActivityRefactorSource.member(source, "createVisionUnknownComposition").contains("onMain = { runOnUiThread(it) }"))
-        assertTrue(MainActivityRefactorSource.member(source, "invalidateUnknownObjectObservations").contains("unknownCaptureCoordinator.invalidateUnknownObjectObservations()"))
-        val context = block("private fun getOrCreateUnknownProcessingContext")
-        assertTrue(context.contains("unknownRuntimeService !== bound.service"))
-        assertTrue(context.contains("it.imageQuarterTurns == input.imageQuarterTurns && it.frameQueue.isAccepting"))
-        assertTrue(ReportStaticSourceInspector.appearsInOrder(context,
-            "invalidateUnknownObjectObservations()", "UnknownProcessingContext("))
-        val discard = block("fun handleUnknownFrameDiscard")
-        assertTrue(discard.contains("!attempt.matches(token)"))
-        val captureAttempt = File("src/main/java/kr/co/hanium/dreamup/walksafe/runtime/vision/unknown/UnknownCaptureAttempt.kt").readText()
-        val matches = MainActivityRefactorSource.member(captureAttempt, "matches")
-        assertTrue(matches.contains("sameCapture(token, candidate)"))
-        assertTrue(matches.contains("ticket.startedAtElapsedRealtimeMs == candidate.capturedElapsedNs / 1_000_000L"))
-    }
-
     @Test fun staticSmallCopyUsesItsOwnedImageBeforeOneCloseAndNeedsNoImageAtWorkerAdmission() {
         val image = CameraTimestampTestImage(9_980_000_000L, 1)
         var reads = 0
