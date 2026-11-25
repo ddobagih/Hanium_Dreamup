@@ -6,6 +6,7 @@ import java.io.Closeable
 enum class FullDepthRequestPurpose {
     RAW_UNAVAILABLE_FALLBACK,
     RAW_AVAILABLE_SUPPLEMENT,
+    RAW_UNUSABLE_FALLBACK,
     PREFLIGHT_PRIMARY,
 }
 

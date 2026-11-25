@@ -185,6 +185,7 @@ class FramePipelineControllerTest {
         }
         f.draw()
         val output = requireNotNull(f.dispatched).guidance.outputs.single()
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, output.source)
         assertEquals(2f, requireNotNull(output.riskDistanceM), .01f)
         assertEquals(20, output.rawYoloClassId)
         assertEquals(98_000L, output.sourceObservedAtElapsedRealtimeMs)

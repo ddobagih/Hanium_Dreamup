@@ -15,6 +15,9 @@ import com.google.ar.core.exceptions.ResourceExhaustedException
 import com.google.ar.core.Session
 import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownTravelDirection
+import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy.MAX_VALID_DISTANCE_METERS
+import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy.MIN_VALID_DISTANCE_METERS
+import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy.RUNTIME_METRIC_MIN_RAW_CONFIDENCE
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
 
@@ -295,7 +298,7 @@ class ArCoreFrameProvider(
         includeFullDepthWhenRawAvailable: Boolean = true,
         fullDepthTimingObserver: ((FullDepthTiming) -> Unit)? = null,
     ): DepthFrameSnapshot = acquireDepthSnapshotWithTimestamp(frame, includeFullDepthWhenRawAvailable,
-        fullDepthTimingObserver) {
+        fullDepthTimingObserver, fallbackForUnusableRaw = true) {
         recognitionCameraTimestamp(frame, cameraImageTimestampEvidence)
     }.let { withSemanticObservation(frame, it) }
 
@@ -324,6 +327,7 @@ class ArCoreFrameProvider(
         frame: Frame,
         includeFullDepthWhenRawAvailable: Boolean,
         noinline fullDepthTimingObserver: ((FullDepthTiming) -> Unit)?,
+        fallbackForUnusableRaw: Boolean = false,
         cameraTimestamp: () -> Long?,
     ): DepthFrameSnapshot {
         if (closed) return DepthFrameSnapshot(0L, null, null, null)
@@ -338,9 +342,21 @@ class ArCoreFrameProvider(
         ).toSnapshotAndClose().copy(
             cameraPoseEvidence = cameraPoseEvidence,
         )
-        if (!includeFullDepthWhenRawAvailable || !snapshot.hasMetricRawDepth) return snapshot
+        // A matched pair can still be all zero, low-confidence, or out of range. Do not let it
+        // suppress this frame's Full fallback just because no detector asked for a supplement.
+        // Native Raw buffers have already been closed. A missing pair already tried Full above.
+        if (!snapshot.hasMetricRawDepth) return snapshot
+        val needsFallback = !includeFullDepthWhenRawAvailable && fallbackForUnusableRaw &&
+            snapshot.cameraImageTimestampNs != null && !snapshot.hasValidRawMetricSample(
+                RUNTIME_METRIC_MIN_RAW_CONFIDENCE, MIN_VALID_DISTANCE_METERS, MAX_VALID_DISTANCE_METERS,
+            )
+        if (!includeFullDepthWhenRawAvailable && !needsFallback) return snapshot
         val fullTiming = fullDepthTimingObserver?.let {
-            FullDepthTimingCapture(FullDepthRequestPurpose.RAW_AVAILABLE_SUPPLEMENT, timingClockNs, it)
+            FullDepthTimingCapture(
+                if (needsFallback) FullDepthRequestPurpose.RAW_UNUSABLE_FALLBACK
+                else FullDepthRequestPurpose.RAW_AVAILABLE_SUPPLEMENT,
+                timingClockNs, it,
+            )
         }
         val fullDepth = acquireFullDepth(frame, fullTiming) ?: return snapshot
         val copyFullDepth = { image: Image ->

@@ -48,29 +48,44 @@ data class DepthFrameSnapshot(
         maximumDistanceMeters: Double,
         requireFreshRaw: Boolean = false,
     ): Int {
-        val raw = rawDepth
-        val confidence = rawConfidence
-        var rawCount = 0
-        if (
-            hasMetricRawDepth && (!requireFreshRaw || hasFreshMetricRawDepth) &&
-            raw != null && confidence != null &&
-            raw.width == confidence.width && raw.height == confidence.height
-        ) {
-            for (index in 0 until raw.width * raw.height) {
-                val distance = raw.millimeters[index] / 1_000.0
-                val confidenceValue = (confidence.values[index].toInt() and 0xff) / 255.0
-                if (
-                    confidenceValue >= minimumRawConfidence &&
-                    distance in minimumDistanceMeters..maximumDistanceMeters
-                ) rawCount += 1
-            }
-        }
+        val rawCount = if (!requireFreshRaw || hasFreshMetricRawDepth) {
+            countValidRawSamples(minimumRawConfidence, minimumDistanceMeters, maximumDistanceMeters)
+        } else 0
         val fullCount = fullDepth?.takeIf { hasFreshFullDepth }?.let { full ->
             (0 until full.width * full.height).count {
                 full.millimeters[it] / 1_000.0 in minimumDistanceMeters..maximumDistanceMeters
             }
         } ?: 0
         return maxOf(rawCount, fullCount)
+    }
+
+    internal fun hasValidRawMetricSample(
+        minimumRawConfidence: Double,
+        minimumDistanceMeters: Double,
+        maximumDistanceMeters: Double,
+    ): Boolean = countValidRawSamples(
+        minimumRawConfidence, minimumDistanceMeters, maximumDistanceMeters, stopAfter = 1,
+    ) > 0
+
+    private fun countValidRawSamples(
+        minimumRawConfidence: Double,
+        minimumDistanceMeters: Double,
+        maximumDistanceMeters: Double,
+        stopAfter: Int = Int.MAX_VALUE,
+    ): Int {
+        val raw = rawDepth ?: return 0
+        val confidence = rawConfidence ?: return 0
+        if (!hasMetricRawDepth) return 0
+        var count = 0
+        for (index in 0 until raw.width * raw.height) {
+            val confidenceValue = (confidence.values[index].toInt() and 0xff) / 255.0
+            if (confidenceValue >= minimumRawConfidence &&
+                raw.millimeters[index] / 1_000.0 in minimumDistanceMeters..maximumDistanceMeters) {
+                count++
+                if (count == stopAfter) break
+            }
+        }
+        return count
     }
 }
 

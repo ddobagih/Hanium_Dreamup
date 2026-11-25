@@ -18,6 +18,8 @@ import kr.co.hanium.dreamup.walksafe.depth.FullDepthRequestPurpose
 import kr.co.hanium.dreamup.walksafe.depth.FullDepthTiming
 import kr.co.hanium.dreamup.walksafe.depth.toSnapshotAndClose
 import kr.co.hanium.dreamup.walksafe.captureCameraTestFrame
+import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy.RUNTIME_METRIC_MIN_RAW_CONFIDENCE
+import kr.co.hanium.dreamup.walksafe.runtime.metric.AndroidRuntimeMetricFrameEvidence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -81,6 +83,46 @@ class ArCoreFullDepthTimingTest {
         assertEquals(1, fixture.frame.raw.closeCalls)
         assertEquals(1, fixture.frame.confidence.closeCalls)
         assertTrue(fixture.events.isEmpty())
+    }
+
+    @Test
+    fun unusableMatchedRawDoesNotSuppressFreshFullInRecognitionCapture() {
+        for ((rawMm, rawConfidence) in listOf(0 to 0, 1_000 to 0, 62_893 to 255)) {
+            val fixture = Fixture()
+            val frame = fixture.frame
+            frame.raw.sample = rawMm
+            frame.confidence.sample = rawConfidence
+            val source = capture(fixture.provider, frame)
+
+            val snapshot = fixture.provider.acquireDepthSnapshot(frame, source,
+                includeFullDepthWhenRawAvailable = false, fullDepthTimingObserver = fixture.events::add)
+            val evidence = AndroidRuntimeMetricFrameEvidence(RUNTIME_METRIC_MIN_RAW_CONFIDENCE)
+                .observe(frame, snapshot, 1_000L, 3L, CPU_NS)
+
+            assertTrue(snapshot.hasFreshMetricRawDepth)
+            assertTrue(snapshot.hasFreshFullDepth)
+            assertEquals(4, evidence.validMetricSamplesInRange)
+            assertEquals(1, frame.cameraAcquisitions)
+            assertEquals(1, frame.fullAcquisitions)
+            assertTiming(fixture.events.single(), FullDepthRequestPurpose.RAW_UNUSABLE_FALLBACK)
+        }
+    }
+
+    @Test
+    fun zeroOrStaleFullCannotQualifyAnEmptyRawCapture() {
+        for (stale in listOf(false, true)) {
+            val fixture = Fixture()
+            val frame = fixture.frame
+            frame.raw.sample = 0
+            if (stale) frame.full.timestampNs = CPU_NS - 1L else frame.full.sample = 0
+            val snapshot = fixture.provider.acquireDepthSnapshot(frame, capture(fixture.provider, frame),
+                includeFullDepthWhenRawAvailable = false)
+            val evidence = AndroidRuntimeMetricFrameEvidence(RUNTIME_METRIC_MIN_RAW_CONFIDENCE)
+                .observe(frame, snapshot, 1_000L, 3L, CPU_NS)
+
+            assertEquals(1, frame.fullAcquisitions)
+            assertEquals(0, evidence.validMetricSamplesInRange)
+        }
     }
 
     @Test
@@ -407,10 +449,12 @@ class ArCoreFullDepthTimingTest {
         var closeCalls = 0
         var failConversion = false
         var failClose = false
+        var sample = if (pixelStride == 2) 1_000 else 255
+        var timestampNs = CPU_NS
         override fun getWidth() = 2
         override fun getHeight() = 2
         override fun getFormat() = if (pixelStride == 2) 1144402265 else 35
-        override fun getTimestamp() = CPU_NS
+        override fun getTimestamp() = timestampNs
         override fun close() {
             closeCalls++
             clock.advance(closeNs)
@@ -425,7 +469,7 @@ class ArCoreFullDepthTimingTest {
                 override fun getRowStride() = 2 * pixelStride
                 override fun getBuffer(): ByteBuffer = ByteBuffer.allocate(4 * pixelStride)
                     .order(ByteOrder.LITTLE_ENDIAN).apply {
-                        repeat(4) { if (pixelStride == 2) putShort(1_000.toShort()) else put(255.toByte()) }
+                        repeat(4) { if (pixelStride == 2) putShort(sample.toShort()) else put(sample.toByte()) }
                         rewind()
                     }
             })

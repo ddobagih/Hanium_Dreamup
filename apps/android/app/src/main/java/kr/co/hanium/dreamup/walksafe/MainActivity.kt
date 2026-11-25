@@ -470,6 +470,7 @@ import kr.co.hanium.dreamup.walksafe.device.DeviceCheckLocationFixReason
 import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricDepthSupport
 import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricFrameEvidence
 import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy
+import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightPolicy.RUNTIME_METRIC_MIN_RAW_CONFIDENCE
 import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightResult
 import kr.co.hanium.dreamup.walksafe.device.RuntimeMetricPreflightSession
 import kr.co.hanium.dreamup.walksafe.device.WALKSAFE_DEVICE_PROFILE_POLICY_STATUS
@@ -19109,7 +19110,6 @@ private fun performWalkSessionSafetyStopCleanup(
         const val OFFICIAL_ENVIRONMENT_REQUIRED_CONSECUTIVE_CAMERA_FAILURES_AFTER_PASS = 2
         const val RUNTIME_CAMERA_HANDOFF_TIMEOUT_MS = 15_000L
         const val RUNTIME_METRIC_STALE_TIMEOUT_MS = 2_000L
-        const val RUNTIME_METRIC_MIN_RAW_CONFIDENCE = 0.35
         const val RUNTIME_METRIC_PREFLIGHT_POLICY_VERSION = "WS-RUNTIME-METRIC-PREFLIGHT-1.0.0"
         const val OFFICIAL_ENVIRONMENT_CONFIRM_ACTION_KO =
             "지원범위와 현재 환경 확인: 밝고 비·눈·짙은 안개 없음 · 일반 도심 보도 · 공사·심한 혼잡 없음"

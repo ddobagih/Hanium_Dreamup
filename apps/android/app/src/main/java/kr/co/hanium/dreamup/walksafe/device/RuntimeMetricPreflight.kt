@@ -45,6 +45,7 @@ object RuntimeMetricPreflightPolicy {
     const val MIN_PASSING_PERCENT = 100
     const val MIN_VALID_DISTANCE_METERS = 0.2
     const val MAX_VALID_DISTANCE_METERS = 8.0
+    internal const val RUNTIME_METRIC_MIN_RAW_CONFIDENCE = 0.35
 
     val testCandidateProfile = RuntimeMetricPreflightProfile(
         profileId = "runtime-metric-test-candidate-r002",
