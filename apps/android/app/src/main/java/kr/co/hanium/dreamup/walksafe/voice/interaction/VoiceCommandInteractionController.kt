@@ -123,7 +123,8 @@ internal class VoiceCommandInteractionController(
 
     fun handleRecognized(result: RecognizedVoiceInput) = handleVoiceCommandPhrases(result.phrases,
         result.confidenceScores?.toFloatArray(), result.expectedNavigationDecisionToken,
-        result.includeRecognizedTextInStatus, result.source, result.backend, result.hasAdditionalAlternatives)
+        result.includeRecognizedTextInStatus, result.source, result.backend, result.hasAdditionalAlternatives,
+        result.gatewayCandidatePage)
 
     fun handleVoiceCommandPhrases(
         phrases: List<String>,
@@ -133,6 +134,7 @@ internal class VoiceCommandInteractionController(
         redactedRecognitionSource: String = "device_stt",
         resultBackend: OfflineSpeechEngine? = null,
         hasAdditionalAlternatives: Boolean = false,
+        gatewayCandidatePage: DestinationSearchVoiceState.VoicePromptAttempt? = null,
     ) {
         localQuarantineRequestGeneration += 1L
         val recognized = phrases.firstOrNull().orEmpty()
@@ -182,14 +184,16 @@ internal class VoiceCommandInteractionController(
                 search().state.voicePage != null &&
                 search().state.voicePage?.query == search().state.query &&
                 !search().state.inFlight && route.destinationSearchAllowsWork())
+        val canOfferCandidateConfirmation = gatewayCandidatePage != null &&
+            redactedRecognitionSource == "gateway_stt" && !hasAdditionalAlternatives &&
+            phrases.size == 1 && confidenceScores?.singleOrNull()?.let { it in 0f..1f } == true
+        val parsedForDiagnostics = if (BuildConfig.DEBUG) {
+            parseAndroidVoiceCommand(recognized, allowBareDestinationIndex)
+        } else null
         if (BuildConfig.DEBUG) {
-            val candidate = kr.co.hanium.dreamup.walksafe.navigation.parseAndroidVoiceCommand(
-                phrases.firstOrNull().orEmpty(),
-                allowBareDestinationIndex = allowBareDestinationIndex,
-            )
             diagnostics.input(
                 VoiceInputDiagnosticEvent.COMMAND_CANDIDATE_PARSED,
-                matched = candidate != null,
+                matched = parsedForDiagnostics != null,
             )
         }
         val scoredAction = selectAndroidVoiceAction(
@@ -278,6 +282,17 @@ internal class VoiceCommandInteractionController(
             return
         }
         if (action == null) {
+            // Only this exact, fully spoken page may be previewed, never start or change a route.
+            val candidate = if (canOfferCandidateConfirmation) {
+                if (BuildConfig.DEBUG) parsedForDiagnostics else parseAndroidVoiceCommand(recognized, allowBareDestinationIndex)
+            } else null
+            if (gatewayCandidatePage != null && candidate is AndroidVoiceCommand.SelectDestinationCandidate &&
+                dialog().offerLowConfidenceCandidateConfirmation(candidate.oneBasedIndex, gatewayCandidatePage)
+            ) {
+                localQuarantineVoiceLease = null
+                diagnostics.debug("event=DESTINATION_CANDIDATE_CONFIRMATION reason=LOW_CONFIDENCE")
+                return
+            }
             ui.navigationStatus(
                 if (includeRecognizedTextInStatus) {
                     "voice=command_unmatched phrase=${recognized.toVoiceStatusToken(maxLength = 48)}"
@@ -511,6 +526,10 @@ internal class VoiceCommandInteractionController(
         } else if (kr.co.hanium.dreamup.walksafe.navigation.isLocationDescriptionRequest(recognized)) {
             "${kr.co.hanium.dreamup.walksafe.navigation.LOCATION_DESCRIPTION_UNSUPPORTED_KO} ${unrecognizedCommandHintKo()}" +
                 locationRecheckOfferKo()
+        } else if (compactVoicePhrase(recognized).let { it == "그거알려줘" || it == "그거알려주세요" } &&
+            ui.homeContextAvailable() && ui.pendingDestination() == null && !dialog().hasHomeLease()
+        ) {
+            "어떤 장소를 찾으세요? 음성 명령 버튼을 누르고 ‘약국 찾아줘’처럼 말씀해 주세요."
         } else {
             "못 알아들었습니다. ${unrecognizedCommandHintKo()}"
         }

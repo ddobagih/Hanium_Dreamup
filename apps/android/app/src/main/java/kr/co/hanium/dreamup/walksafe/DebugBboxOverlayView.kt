@@ -16,7 +16,16 @@ import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningHold
  * this class deliberately performs no camera, texture or display-rotation transform. Short screen
  * interpolation smooths detector updates; it is not camera-motion compensation or new evidence.
  */
-class DebugBboxOverlayView(context: Context) : View(context) {
+class DebugBboxOverlayView private constructor(
+    context: Context,
+    private val continuity: DebugOverlayContinuity,
+    private val homeFastSam: Boolean,
+) : View(context) {
+    constructor(context: Context) : this(context, DebugOverlayContinuity(), false)
+
+    internal constructor(context: Context, samDisplayMaxAgeMs: Long) :
+        this(context, DebugOverlayContinuity(maxSourceAgeMs = samDisplayMaxAgeMs + 1L), true)
+
     private val detectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xff00e676.toInt()
         style = Paint.Style.STROKE
@@ -55,7 +64,6 @@ class DebugBboxOverlayView(context: Context) : View(context) {
         color = 0xaa000000.toInt()
         style = Paint.Style.FILL
     }
-    private val continuity = DebugOverlayContinuity()
     private var recognitionWarning: RecognitionWarningHold? = null
     private val drawingRect = RectF()
     private val expireOverlay = Runnable { invalidate() }
@@ -147,6 +155,7 @@ class DebugBboxOverlayView(context: Context) : View(context) {
             val rect = drawingRect
             rect.set(box.rect.left, box.rect.top, box.rect.right, box.rect.bottom)
             val paint = when {
+                homeFastSam -> samWarningPaint
                 presentation.interpolated -> interpolatedPaint
                 presentation.stale -> heldPaint
                 box.best -> bestPaint
@@ -156,6 +165,7 @@ class DebugBboxOverlayView(context: Context) : View(context) {
             canvas.drawRect(rect, paint)
             canvas.drawCircle(rect.centerX(), rect.centerY(), CENTER_RADIUS, centerPaint)
             val label = when {
+                homeFastSam && presentation.stale -> "${box.label} · 이전 촬영 ${presentation.sourceAgeMs}ms"
                 presentation.interpolated -> "${box.label} · interp"
                 // A smooth display is not a current observation: show how old its source is.
                 presentation.stale -> "${box.label} · stale ${presentation.sourceAgeMs}ms"

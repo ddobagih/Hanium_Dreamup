@@ -8,7 +8,6 @@ import android.speech.RecognizerIntent
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
-import kr.co.hanium.dreamup.walksafe.feedback.ForegroundAacRecorder
 import kr.co.hanium.dreamup.walksafe.feedback.TemporaryGatewayWavPlayer
 import kr.co.hanium.dreamup.walksafe.network.*
 import kr.co.hanium.dreamup.walksafe.voice.*
@@ -108,21 +107,9 @@ internal class AndroidVoiceInputPlatform(private val context: Context) :
             override fun cancel() = probe.cancel()
         }
     }
-    override fun createRecorder(onLimitReached: () -> Unit): GatewayVoiceRecorder = createRecorder(onLimitReached, {})
-    override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit): GatewayVoiceRecorder {
-        return createRecorder(onLimitReached, onInputFailure, {})
-    }
     override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
-                                onSpeechEnded: () -> Unit): GatewayVoiceRecorder {
-        val recorder = ForegroundAacRecorder(context.cacheDir, onLimitReached, onInputFailure,
-            onSpeechEnded = onSpeechEnded)
-        return object : GatewayVoiceRecorder {
-            override val isRecording get() = recorder.isRecording
-            override fun start() = recorder.start()
-            override fun stop() = recorder.stop()
-            override fun cancel() = recorder.cancel()
-        }
-    }
+                                onSpeechEnded: () -> Unit): GatewayVoiceRecorder =
+        ServerCommandRecorder(context, onLimitReached, onInputFailure, onSpeechEnded)
     override fun createPlayer(): GatewayVoicePlayer {
         val player = TemporaryGatewayWavPlayer()
         return object : GatewayVoicePlayer {

@@ -187,7 +187,7 @@ class CalibratedFallbackClockBoundaryRegressionTest {
         assertTrue(f.nav.isInstructionCurrent(cue, 1_200L, changed))
         assertTrue(f.nav.prepareFreshDirectionStart(cue, 1_200L, changed))
         assertTrue(cue.instruction.orEmpty().contains("약 12시 방향"))
-        assertEquals(1_600L, cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_100L, cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test fun aLargerAdjacentClockChangeCannotStartTheOriginalQueuedClock() {
@@ -233,10 +233,10 @@ class CalibratedFallbackClockBoundaryRegressionTest {
         val cue = f.nav.retryGuidance(1_100L, f.observation(14.9, 1_100L))!!
         assertTrue(f.nav.reserveInstruction(cue))
         val stale = f.observation(15.1, 1_200L)
-        assertFalse(RouteFacingGuidance.isUsableObservation(stale, 1_701L))
-        assertFalse(f.nav.isInstructionCurrent(cue, 1_701L, stale))
-        assertFalse(f.nav.prepareFreshDirectionStart(cue, 1_701L, stale))
-        assertEquals(1_600L, cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
+        assertFalse(RouteFacingGuidance.isUsableObservation(stale, 2_201L))
+        assertFalse(f.nav.isInstructionCurrent(cue, 2_201L, stale))
+        assertFalse(f.nav.prepareFreshDirectionStart(cue, 2_201L, stale))
+        assertEquals(2_100L, cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test fun circularWrapsKeepTheExistingSameClockConfirmation() {

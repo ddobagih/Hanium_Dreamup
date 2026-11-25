@@ -43,6 +43,31 @@ data class InferencePacingSnapshot(
     val auxiliaryHoldActive: Boolean = false,
 )
 
+internal const val AUXILIARY_LOAD_RECOVERY_INTERVAL_MS = 3_000L
+
+internal enum class AuxiliaryInferenceAdmission {
+    REGULAR, LOAD_RECOVERY, THERMAL_HOLD, PRIMARY_HOLD;
+
+    val canSubmit: Boolean get() = permits(recoveryClaim = true)
+
+    fun permits(recoveryClaim: Boolean): Boolean =
+        this == REGULAR || (recoveryClaim && this == LOAD_RECOVERY)
+}
+
+/** Heat takes precedence over measured load. Only a timely primary sample can earn a recovery turn. */
+internal fun auxiliaryInferenceAdmission(
+    primary: InferencePacingSnapshot,
+    thermalNow: Boolean?,
+    freshPrimaryResult: Boolean,
+): AuxiliaryInferenceAdmission = when {
+    thermalNow == true || primary.thermalHoldActive -> AuxiliaryInferenceAdmission.THERMAL_HOLD
+    !primary.auxiliaryHoldActive -> AuxiliaryInferenceAdmission.REGULAR
+    thermalNow == false && freshPrimaryResult && primary.overFreshnessBudget == false &&
+        primary.reason != InferencePacingReason.INVALID_TIMING && primary.observedLoadPressure > 0.0 ->
+        AuxiliaryInferenceAdmission.LOAD_RECOVERY
+    else -> AuxiliaryInferenceAdmission.PRIMARY_HOLD
+}
+
 /**
  * Durations and budgets from the same active camera/display mode, measured with elapsed realtime.
  * A missing pair is unknown, not healthy. Pass only measurements collected at [observedAtElapsedRealtimeMs];

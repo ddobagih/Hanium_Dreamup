@@ -48,10 +48,10 @@ class RouteFacingGuidanceTest {
         assertInvalid(evaluate(0.0, null))
     }
 
-    @Test fun freshnessIncludesNowAndExactlyFiveHundredMilliseconds() {
+    @Test fun freshnessIncludesNowAndExactlyOneThousandMilliseconds() {
         assertDirection(RouteFacingDirection.FRONT, 0.0, northFacing.copy(observedAtElapsedRealtimeMs = now))
-        assertDirection(RouteFacingDirection.FRONT, 0.0, northFacing.copy(observedAtElapsedRealtimeMs = now - 500L))
-        assertInvalid(evaluate(0.0, northFacing.copy(observedAtElapsedRealtimeMs = now - 501L)))
+        assertDirection(RouteFacingDirection.FRONT, 0.0, northFacing.copy(observedAtElapsedRealtimeMs = now - 1_000L))
+        assertInvalid(evaluate(0.0, northFacing.copy(observedAtElapsedRealtimeMs = now - 1_001L)))
     }
 
     @Test fun futureAndNegativeTimestampsAreUnavailable() {

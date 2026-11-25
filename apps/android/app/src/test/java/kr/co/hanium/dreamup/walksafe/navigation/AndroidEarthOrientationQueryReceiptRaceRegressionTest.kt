@@ -52,15 +52,15 @@ class AndroidEarthOrientationQueryReceiptRaceRegressionTest {
     @Test
     fun currentReceiptDoesNotRefreshAnOriginalMeasurementPastTheFreshnessLimit() {
         val fixture = Fixture()
-        fixture.fallback(sampleMs = 9_500L, receiptMs = 10_000L)
-        fixture.assertHeading(10_000L, RouteFacingSource.GRAVITY_MAGNETIC, 9_500L)
+        fixture.fallback(sampleMs = 9_000L, receiptMs = 10_000L)
+        fixture.assertHeading(10_000L, RouteFacingSource.GRAVITY_MAGNETIC, 9_000L)
         fixture.nowMs = 10_001L
 
         val result = fixture.tracker.latestRouteCompassHeading(fixture.nowMs)
         assertEquals(RouteCompassHeadingReason.STALE, result.reason)
         assertNull(result.observation)
-        assertEquals(9_500L, fixture.state.latestGravityAt())
-        assertEquals(9_500L, fixture.state.latestMagneticAt())
+        assertEquals(9_000L, fixture.state.latestGravityAt())
+        assertEquals(9_000L, fixture.state.latestMagneticAt())
     }
 
     @Test

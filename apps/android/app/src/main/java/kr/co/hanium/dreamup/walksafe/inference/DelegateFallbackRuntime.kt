@@ -70,6 +70,7 @@ internal class DelegateFallbackRuntime<T : Closeable>(
             error !is DetectorCohortRetired &&
             error !is DetectorAttachmentInactive &&
             VisionRuntimeFailures.busy(error) == null &&
+            error !is DetectorAssetIntegrityFailure &&
             error !is DetectorTensorContractViolation &&
             (error is RuntimeException || error is LinkageError)
 

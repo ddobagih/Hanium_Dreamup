@@ -32,7 +32,7 @@ class CalibratedFallbackNativeGuidanceContinuityTest {
         assertEquals(cue, read<RouteSpeechCueToken>(h.nav, "pendingSpeechCue"))
         h.native("done", action)
         assertEquals(cue, read<RouteSpeechCueToken>(h.nav, "completedSpeechCue"))
-        assertEquals(cue.facingObservedAtElapsedRealtimeMs!! + 500L, cue.facingValidUntilElapsedRealtimeMs)
+        assertEquals(cue.facingObservedAtElapsedRealtimeMs!! + 1_000L, cue.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test fun exactPlayingClockRecoversWhenFreshNominalFullySupportsItsSameSpokenClock() = withHarness(exact = true) { h ->
@@ -52,7 +52,7 @@ class CalibratedFallbackNativeGuidanceContinuityTest {
             assertEquals(original, read<RouteSpeechCueToken>(h.nav, "pendingSpeechCue"))
             assertEquals(RouteDirectionGraceMode.NORMAL, h.nav.currentDirectionGraceSnapshot()!!.mode)
         }
-        assertEquals(original.facingObservedAtElapsedRealtimeMs!! + 500L, original.facingValidUntilElapsedRealtimeMs)
+        assertEquals(original.facingObservedAtElapsedRealtimeMs!! + 1_000L, original.facingValidUntilElapsedRealtimeMs)
         h.native("done", action)
         assertEquals(original, read<RouteSpeechCueToken>(h.nav, "completedSpeechCue"))
     }

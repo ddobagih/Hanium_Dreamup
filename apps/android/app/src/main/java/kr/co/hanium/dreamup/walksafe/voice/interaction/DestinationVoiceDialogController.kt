@@ -481,6 +481,24 @@ internal class DestinationVoiceDialogController(
 
     }
 
+    fun heardDestinationPage(): DestinationSearchVoiceState.VoicePromptAttempt? {
+        if (!ui.voiceInteractionPage() || !route.destinationSearchAllowsWork() ||
+            search().state.inFlight || search().isAcquiring
+        ) return null
+        return activeVoiceCandidateDialogOrNull()?.completedVoicePrompt
+    }
+
+    fun offerLowConfidenceCandidateConfirmation(
+        oneBasedIndex: Int,
+        heardPage: DestinationSearchVoiceState.VoicePromptAttempt,
+    ): Boolean {
+        if (heardDestinationPage() !== heardPage) return false
+        val selected = activeVoiceCandidateDialogOrNull()
+            ?.onCommand(DestinationSearchVoiceCommand.SelectCandidate(oneBasedIndex))?.selectedResult ?: return false
+        if (!walk.requireReporterUserId("login_required_voice_destination_select")) return false
+        return offerDestinationCandidateConfirmation(selected, oneBasedIndex, lowConfidence = true)
+    }
+
     fun selectVoiceDestinationCandidate(oneBasedIndex: Int) {
         if (!route.destinationSearchAllowsWork()) {
             route.explainNavigationFeatureUnavailable()
@@ -513,29 +531,40 @@ internal class DestinationVoiceDialogController(
             }
             return
         }
+        offerDestinationCandidateConfirmation(selected, oneBasedIndex)
+    }
+
+    private fun offerDestinationCandidateConfirmation(
+        selected: DestinationSearchResult,
+        oneBasedIndex: Int,
+        lowConfidence: Boolean = false,
+    ): Boolean {
+        val status = if (lowConfidence) "destination_candidate_confirmation" else "destination_candidate_selected"
+        val spokenSelection = selectedDestinationSpeechKo(selected, oneBasedIndex.takeIf { lowConfidence })
         if (ui.homeContextAvailable()) {
             search().clearVoiceSelection()
             ui.openDestinationConfirmation(selected)
-            ui.navigationStatus("voice=destination_candidate_selected index=$oneBasedIndex")
+            ui.navigationStatus("voice=$status index=$oneBasedIndex")
             output.speakInteraction(
-                "${selectedDestinationSpeechKo(selected)} 길안내 시작을 선택하면 " +
-                    "현재 상태를 확인한 뒤 안내를 시작합니다.",
+                spokenSelection + if (lowConfidence) " 맞으면 길안내 시작을 선택해 주세요."
+                else " 길안내 시작을 선택하면 현재 상태를 확인한 뒤 안내를 시작합니다.",
             )
-            return
+            return true
         }
         // S06-40 (FP-026-DETAIL-01): while walking the number only selects the place, as at home; the
         // route is requested after a separate "길안내 시작" for this selection. Until then it stays.
-        val owner = walkingDestinationChangeOwnerOrNull() ?: return
+        val owner = walkingDestinationChangeOwnerOrNull() ?: return false
         walkingDestinationChange.offer(selected, owner, scheduler.nowMs())
         search().clearVoiceSelection()
-        ui.navigationStatus("voice=destination_candidate_selected index=$oneBasedIndex start_pending=true")
+        ui.navigationStatus("voice=$status index=$oneBasedIndex start_pending=true")
         output.speakInteraction(
-            "${selectedDestinationSpeechKo(selected)} " + if (routeRun().active || route.requestPending()) {
+            "$spokenSelection " + if (routeRun().active || route.requestPending()) {
                 "지금 길안내는 그대로 계속됩니다. 이 장소로 경로를 바꾸려면 길안내 시작이라고 말해 주세요."
             } else {
                 "이 장소로 길안내를 시작하려면 길안내 시작이라고 말해 주세요."
             },
         )
+        return true
     }
 
     private fun walkingDestinationChangeOwnerOrNull(): Triple<String, Long, WalkRuntimeEpoch>? {
@@ -599,14 +628,20 @@ internal class DestinationVoiceDialogController(
      * S06-7: the chosen candidate is also said with its search-time distance basis, in the HOME and
      * the walking branch alike (the walking branch has no confirmation screen before "길안내 시작").
      */
-    private fun selectedDestinationSpeechKo(selected: DestinationSearchResult): String =
-        listOfNotNull(
-            selected.speechAddressOrNull()?.let { "${selected.name}, ${it}에 있는 장소를 선택했습니다." }
-                ?: "${selected.name} 목적지를 선택했습니다.",
+    private fun selectedDestinationSpeechKo(selected: DestinationSearchResult, proposedIndex: Int? = null): String {
+        val address = selected.speechAddressOrNull()
+        val place = if (address == null) selected.name else "${selected.name}, ${address}에 있는 장소"
+        return listOfNotNull(
+            when {
+                proposedIndex != null -> "${proposedIndex}번 $place 후보입니다."
+                address != null -> "${place}를 선택했습니다."
+                else -> "$place 목적지를 선택했습니다."
+            },
             kr.co.hanium.dreamup.walksafe.navigation.selectedDestinationDistanceSentenceKo(
                 selected,
                 search().state.origin,
                 scheduler.nowMs(),
             ),
         ).joinToString(" ")
+    }
 }

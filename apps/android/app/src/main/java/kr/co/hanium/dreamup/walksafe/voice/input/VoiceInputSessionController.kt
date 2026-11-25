@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import java.io.File
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.device.WalkSafeStartupRequirement
 import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorDecisionToken
 import kr.co.hanium.dreamup.walksafe.session.*
@@ -19,7 +20,7 @@ internal class VoiceInputSessionController(
     private val output: VoiceInputOutput,
     private val scheduler: VoiceInputScheduler,
     private val platform: VoiceInputPlatform,
-    wakePlatform: ForegroundWakePlatform,
+    private val wakePlatform: ForegroundWakePlatform,
     gatewayPlatform: GatewayVoicePlatform,
     gatewayEnvironment: GatewayVoiceEnvironment,
     private val diagnostics: VoiceInputDiagnostics = AndroidVoiceInputDiagnostics,
@@ -35,6 +36,14 @@ internal class VoiceInputSessionController(
     @Volatile private var recognitionSource: RecognitionSource? = null
     private var voiceCommandPromptPending = false
     private var voiceCommandPromptReadyGeneration: Int? = null
+    private class ListeningCueRequest(
+        val purpose: VoiceRecognitionPurpose,
+        val operationId: String?,
+        val identity: VoiceInputIdentity,
+    )
+    @Volatile private var listeningCueRequest: ListeningCueRequest? = null
+    private var listeningCue: WakeAcknowledgementEffect? = null
+    private var listeningCueReadyGeneration: Int? = null
     private var deferredVoiceRecognitionStart: Runnable? = null
     private var deferredVoiceRecognitionFailure: (() -> Unit)? = null
     private var voiceRecognitionPurpose = VoiceRecognitionPurpose.COMMAND
@@ -65,7 +74,8 @@ internal class VoiceInputSessionController(
                 return wake.hasProbe()
             }
             override fun otherInputBusy() = voiceRecognitionActive || voiceCommandPromptPending ||
-                deferredVoiceRecognitionStart != null || gateway.isRecording() || gateway.hasInteraction()
+                deferredVoiceRecognitionStart != null || listeningCueRequest != null ||
+                gateway.isRecording() || gateway.hasInteraction()
             override fun outputActive() = isHandsFreeVoiceOutputActive()
             override fun recognitionBlocked() = isHandsFreeVoiceRecognitionBlocked()
             override fun modelPrepared() { oneShotSpeechRecognitionLimited = false }
@@ -102,14 +112,15 @@ internal class VoiceInputSessionController(
     val state: VoiceInputState get() = VoiceInputState(
         voiceRecognitionActive, voiceRecognitionGeneration, voiceRecognitionPurpose,
         voiceCommandPromptPending, voiceCommandPromptReadyGeneration,
-        deferredVoiceRecognitionStart != null, handsFreeRuntime.modelDirectory,
+        deferredVoiceRecognitionStart != null || listeningCuePending(), handsFreeRuntime.modelDirectory,
         handsFreeRuntime.modelPreparing, handsFreeRuntime.modelPreparationFailed,
         handsFreeRuntime.destroyed, oneShotSpeechRecognitionLimited, handsFreeVoiceOwnsCommandPage,
     )
 
     private val wake: ForegroundWakeInputController = ForegroundWakeInputController(environment, object : ForegroundWakeSession {
         override fun state() = WakeInputState(handsFreeRuntime.destroyed, voiceRecognitionActive,
-            voiceRecognitionGeneration, voiceCommandPromptPending, deferredVoiceRecognitionStart != null,
+            voiceRecognitionGeneration, voiceCommandPromptPending,
+            deferredVoiceRecognitionStart != null || listeningCueRequest != null,
             handsFreeRuntime.modelPreparationFailed, gateway.isRecording(), gateway.hasInteraction())
         override fun homeCommandAvailable() = homeVoiceCommandAvailable()
         override fun speechActive() = isHandsFreeVoiceSpeechOutputActive()
@@ -123,7 +134,12 @@ internal class VoiceInputSessionController(
     }, presentation, wakePlatform, diagnostics)
 
     val gateway: GatewayVoiceCaptureController = GatewayVoiceCaptureController(environment, gatewayEnvironment, object : GatewayVoiceInputSession {
-        override fun inputFailed(failure: VoiceInputFailure) { reportWalkVoiceStartFailure(WalkVoiceStartFailure.INPUT_SILENCED) }
+        override fun inputFailed(failure: VoiceInputFailure) {
+            reportWalkVoiceStartFailure(
+                if (failure == VoiceInputFailure.ROUTE_CHANGED) WalkVoiceStartFailure.INPUT_ROUTE_CHANGED
+                else WalkVoiceStartFailure.INPUT_SILENCED,
+            )
+        }
         override fun recognitionActive() = voiceRecognitionActive
         override fun recognitionBlocked() = isHandsFreeVoiceRecognitionBlocked()
         override fun stopHandsFree() = stopHandsFreeVoiceService()
@@ -134,11 +150,24 @@ internal class VoiceInputSessionController(
         override fun invalidateHomeWakeInput() = wake.invalidateForegroundHomeWakeInput()
         override fun scheduleRestart() = scheduleHandsFreeVoiceRestart()
         override fun recognized(result: RecognizedVoiceInput) = commands.recognized(result)
-    }, output, presentation, gatewayPlatform, scheduler)
+        override fun heardDestinationPage() = commands.heardDestinationPage()
+    }, output, presentation, gatewayPlatform, scheduler, diagnostics)
 
     /** Process events retire only their captured local input owner; newer requests keep their lease. */
     fun onProcessSessionChanged(snapshot: kr.co.hanium.dreamup.walksafe.network.GatewaySessionProcessSnapshot) {
         gateway.onProcessSessionChanged(snapshot)
+        listeningCueRequest?.let { cue ->
+            if (snapshot.generation >= cue.identity.processGeneration &&
+                (snapshot.generation != cue.identity.processGeneration || snapshot.session?.actorId != cue.identity.actorId)
+            ) {
+                scheduler.runOnMain {
+                    if (listeningCueRequest === cue && snapshot.generation == environment.identity().processGeneration) {
+                        cancelListeningCue()
+                        scheduleHandsFreeVoiceRestart()
+                    }
+                }
+            }
+        }
         val source = recognitionSource ?: return
         if (snapshot.generation != environment.identity().processGeneration) return
         if (source.identity.processGeneration == snapshot.generation &&
@@ -170,6 +199,7 @@ internal class VoiceInputSessionController(
     fun commandInputActive() = handsFreeRuntime.commandInputActive()
     fun releaseCommandPageOwnership() { handsFreeVoiceOwnsCommandPage = false }
     fun applyCommandPromptEffect(effect: CommandPromptEffect) {
+        cancelListeningCue()
         when (effect) {
             CommandPromptEffect.PREPARING -> voiceCommandPromptPending = true
             CommandPromptEffect.ORDINARY_RESPONSE, CommandPromptEffect.CLEAR -> {
@@ -183,17 +213,27 @@ internal class VoiceInputSessionController(
         voiceCommandPromptPending = false
         voiceCommandPromptReadyGeneration = readyGeneration
     }
-    fun clearPromptReady() { voiceCommandPromptReadyGeneration = null }
-    fun markPromptReadyAfterCue() { voiceCommandPromptReadyGeneration = voiceRecognitionGeneration }
+    fun clearPromptReady() {
+        voiceCommandPromptReadyGeneration = null
+        listeningCueReadyGeneration = null
+    }
+    fun markPromptReadyAfterCue() {
+        voiceCommandPromptReadyGeneration = voiceRecognitionGeneration
+        listeningCueReadyGeneration = voiceRecognitionGeneration
+    }
     fun cancelForegroundHomeWakeListening(resetFailure: Boolean = false) = wake.cancelForegroundHomeWakeListening(resetFailure)
     fun cancelForegroundHomeWakeAcknowledgement() = wake.cancelForegroundHomeWakeAcknowledgement()
     fun invalidateForegroundHomeWakeInput() = wake.invalidateForegroundHomeWakeInput()
     fun refreshForegroundHomeWakeListening() = wake.refreshForegroundHomeWakeListening()
     fun onBeforeForegroundReturn() = handsFreeRuntime.onBeforeForegroundReturn()
-    fun onStopped() = handsFreeRuntime.onStopped()
+    fun onStopped() {
+        cancelListeningCue()
+        handsFreeRuntime.onStopped()
+    }
     fun destroyRecognizer() { speechRecognizer?.destroy(); speechRecognizer = null }
+    fun listeningCuePending(): Boolean = listeningCueRequest != null
     fun isHandsFreeVoiceOutputActive(): Boolean {
-        if (wake.acknowledgementPlaying()) return true
+        if (wake.acknowledgementPlaying() || listeningCueRequest != null) return true
         return isHandsFreeVoiceSpeechOutputActive()
     }
     fun isHandsFreeVoiceSpeechOutputActive(): Boolean =
@@ -363,7 +403,12 @@ internal class VoiceInputSessionController(
 
     fun stopHandsFreeVoiceService(): Boolean = handsFreeRuntime.stopHandsFreeVoiceService()
 
-    fun closeHandsFreeVoice() = handsFreeRuntime.closeHandsFreeVoice()
+    fun closeHandsFreeVoice() {
+        cancelListeningCue()
+        listeningCue?.close()
+        listeningCue = null
+        handsFreeRuntime.closeHandsFreeVoice()
+    }
 
     fun handleOneShotSpeechRecognitionFailure(
         detail: String,
@@ -417,6 +462,7 @@ internal class VoiceInputSessionController(
             presentation.refreshControls(active = false)
             return
         }
+        applicationEffects.retryCommandPromptSpeech()
         if (commands.handleDestinationPromptIfPresent()) return
         startVoiceCommandRecognition()
     }
@@ -425,6 +471,8 @@ internal class VoiceInputSessionController(
         purpose: VoiceRecognitionPurpose = VoiceRecognitionPurpose.COMMAND,
         expectedGatewayWalkOperationId: String? = null,
     ): Boolean {
+        if (!environment.foreground()) return false
+        listeningCueRequest?.let { return it.purpose == purpose && it.operationId == expectedGatewayWalkOperationId }
         handsFreeVoiceOwnsCommandPage = false
         wake.cancelForegroundHomeWakeAcknowledgement()
         wake.cancelForegroundHomeWakeListening()
@@ -496,12 +544,16 @@ internal class VoiceInputSessionController(
             !output.canSpeakNavigation(scheduler.nowMs()) ||
             output.prepareForRecognition() == false
         ) {
+            listeningCueReadyGeneration = null
             return deferVoiceRecognitionUntilOutputIdle(purpose, expectedGatewayWalkOperationId)
         }
         clearDeferredVoiceRecognitionStart(notifyFailure = false)
-        voiceCommandPromptReadyGeneration = null
         if (environment.serverCommandRecognitionEnabled() && purpose == VoiceRecognitionPurpose.COMMAND) {
             if (!promptCompletedForThisRequest) return prepareOneShotVoiceCommandPrompt()
+            if (listeningCueReadyGeneration != voiceRecognitionGeneration) {
+                return playListeningCue(purpose, expectedGatewayWalkOperationId, expectedNavigationDecisionToken)
+            }
+            clearPromptReady()
             val started = gateway.startGatewayVoiceCapture()
             if (!started) output.speakInteraction("서버 음성 입력을 시작할 수 없습니다. 로그인과 데이터 사용 설정을 확인해 주세요.")
             return started
@@ -515,6 +567,7 @@ internal class VoiceInputSessionController(
             environment.homeFeatureContextAvailable()
         if (handsFreeRuntime.modelDirectory == null) prepareHandsFreeVoiceModel()
         if (handsFreeRuntime.modelDirectory == null && !preferPlatform) {
+            clearPromptReady()
             presentation.voiceStatus(
                 if (handsFreeRuntime.modelPreparationFailed) "음성 모델을 준비하지 못했습니다. 다시 눌러 재시도하세요."
                 else "음성 모델을 준비하고 있습니다. 준비가 끝나면 음성 명령을 다시 눌러 주세요.",
@@ -530,6 +583,10 @@ internal class VoiceInputSessionController(
         if (purpose == VoiceRecognitionPurpose.COMMAND && !promptCompletedForThisRequest) {
             return prepareOneShotVoiceCommandPrompt()
         }
+        if (listeningCueReadyGeneration != voiceRecognitionGeneration) {
+            return playListeningCue(purpose, expectedGatewayWalkOperationId, expectedNavigationDecisionToken)
+        }
+        clearPromptReady()
         stopHandsFreeVoiceService()
         val generation = ++voiceRecognitionGeneration
         val source = RecognitionSource(generation, environment.identity(), environment.feedbackLifetimeGeneration())
@@ -606,6 +663,79 @@ internal class VoiceInputSessionController(
                 permanentlyLimit = false,
             )
         }
+    }
+
+    /** A completed native tone is a prerequisite for one-shot input, never a capability result. */
+    private fun playListeningCue(
+        purpose: VoiceRecognitionPurpose,
+        expectedGatewayWalkOperationId: String?,
+        expectedDecision: RouteNavigatorDecisionToken?,
+    ): Boolean {
+        stopHandsFreeVoiceService()
+        val request = ListeningCueRequest(purpose, expectedGatewayWalkOperationId, environment.identity())
+        val generation = voiceRecognitionGeneration
+        val responseGeneration = output.commandGeneration()
+        val lifetime = environment.feedbackLifetimeGeneration()
+        val page = environment.page().owner
+        val epoch = requireNotNull(environment.walkOrNull()).epoch
+        val confirmation = environment.confirmation()
+        val routeGeneration = environment.commandWork().routeGeneration
+        listeningCueRequest = request
+        fun finish(result: WakeAcknowledgementResult) {
+            if (listeningCueRequest !== request) return
+            listeningCueRequest = null
+            if (BuildConfig.DEBUG) diagnostics.wake("event=LISTENING_CUE_TERMINAL result=${result.name}")
+            if (result == WakeAcknowledgementResult.CANCELLED || generation != voiceRecognitionGeneration ||
+                responseGeneration != output.commandGeneration() || request.identity != environment.identity() ||
+                lifetime != environment.feedbackLifetimeGeneration() || !environment.foreground() ||
+                !environment.microphoneGranted() || page != environment.page().owner ||
+                epoch != environment.walkOrNull()?.epoch || confirmation != environment.confirmation() ||
+                routeGeneration != environment.commandWork().routeGeneration ||
+                (purpose == VoiceRecognitionPurpose.COMMAND && expectedDecision != environment.pendingNavigationDecisionToken())
+            ) {
+                if (generation == voiceRecognitionGeneration && responseGeneration == output.commandGeneration()) clearPromptReady()
+                scheduleHandsFreeVoiceRestart()
+                return
+            }
+            if (result == WakeAcknowledgementResult.COMPLETED) {
+                listeningCueReadyGeneration = generation
+                // Check current output, session and permission gates again after the tone.
+                if (startVoiceCommandRecognition(purpose, expectedGatewayWalkOperationId)) return
+            }
+            clearPromptReady()
+            when (purpose) {
+                VoiceRecognitionPurpose.COMMAND -> Unit
+                VoiceRecognitionPurpose.WALK_SESSION_RESUME -> commands.resumeRecognizerNotStarted()
+                VoiceRecognitionPurpose.WALK_SESSION_TAKEOVER -> commands.cancelTakeover(epoch, "takeover_voice_not_started")
+            }
+            val message = if (result == WakeAcknowledgementResult.FAILED) {
+                "입력 시작 알림음을 재생하지 못했습니다. 음성 명령이나 다시 듣기를 눌러 재시도해 주세요."
+            } else {
+                "듣기를 시작하지 못했습니다. 음성 명령이나 다시 듣기를 눌러 재시도해 주세요."
+            }
+            presentation.voiceStatus(message)
+            presentation.refreshControls(active = false)
+            if (purpose == VoiceRecognitionPurpose.COMMAND) applicationEffects.showListeningCueRecovery(message)
+            scheduleHandsFreeVoiceRestart()
+        }
+        if (BuildConfig.DEBUG) diagnostics.wake("event=LISTENING_CUE_STARTED")
+        try {
+            val player = listeningCue ?: wakePlatform.createAcknowledgement {
+                isHandsFreeVoiceSpeechOutputActive() || !output.canSpeakNavigation(scheduler.nowMs())
+            }.also { listeningCue = it }
+            player.play(::finish)
+        } catch (_: RuntimeException) {
+            finish(WakeAcknowledgementResult.FAILED)
+        }
+        return true
+    }
+
+    private fun cancelListeningCue() {
+        listeningCueReadyGeneration = null
+        if (listeningCueRequest == null) return
+        listeningCueRequest = null
+        clearPromptReady()
+        listeningCue?.cancel()
     }
 
     fun cancelDeferredVoiceRecognitionStart() {
@@ -719,6 +849,7 @@ internal class VoiceInputSessionController(
 
     fun cancelVoiceCommandRecognition() {
         recognitionSource = null
+        cancelListeningCue()
         commands.invalidateGuidanceStopConfirmation()
         wake.cancelForegroundHomeWakeAcknowledgement()
         gateway.cancelGatewaySpeechInteraction("voice_cancelled")

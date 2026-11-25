@@ -610,7 +610,7 @@ class AndroidFeedbackActuator private constructor(
                 )
             }
             if (owned.isEmpty()) return
-            if (ttsState == TtsState.READY) stopSpeechEngine()
+            if (ttsState == TtsState.READY) stopOwnedCommandSpeechEngine()
             synchronized(pendingUtterances) {
                 lastInteractionMessage = ""
                 lastInteractionMessageAtMs = 0L
@@ -631,10 +631,20 @@ class AndroidFeedbackActuator private constructor(
                 }
             } ?: return
             val terminal = takeUtteranceFinishEffects(id, completed = false, cancelled = true)
-            stopSpeechEngine()
+            stopOwnedCommandSpeechEngine()
             terminal
         }
         finish()
+    }
+
+    /** The caller has excluded unrelated utterances and owns the engine operation lock. */
+    private fun stopOwnedCommandSpeechEngine() {
+        val generation = ttsEngineGeneration
+        if (!stopSpeechEngineAcknowledged() && speechEngineOwnerIsCurrent(generation)) {
+            ++ttsEngineGeneration
+            ready.set(false)
+            ttsState = TtsState.FAILED
+        }
     }
 
     fun cancelPriorityUserTrainingFeedback() {
@@ -2111,14 +2121,20 @@ class AndroidFeedbackActuator private constructor(
     private fun speechEngineOwnerIsCurrent(engineGeneration: Long): Boolean =
         ttsState == TtsState.READY && ttsEngineGeneration == engineGeneration
 
-    private fun stopSpeechEngine() = synchronized(speechEngineOperationLock) {
+    private fun stopSpeechEngine() {
+        stopSpeechEngineAcknowledged()
+    }
+
+    private fun stopSpeechEngineAcknowledged(): Boolean = synchronized(speechEngineOperationLock) {
         val previousStopInProgress = speechEngineStopInProgress
         speechEngineStopInProgress = true
         try {
             speechRuntime.stop()
+            true
         } catch (_: RuntimeException) {
             // Cancellation remains cancellation; a stop exception cannot trigger fallback speech.
             logSpeechEvent("engine_stop_error")
+            false
         } finally {
             speechEngineStopInProgress = previousStopInProgress
         }

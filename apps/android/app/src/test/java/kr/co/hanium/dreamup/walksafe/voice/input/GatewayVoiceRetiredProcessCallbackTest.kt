@@ -146,7 +146,9 @@ class GatewayVoiceRetiredProcessCallbackTest {
         val recorders = mutableListOf<Recorder>(); val players = mutableListOf<Player>()
         val transcriptionCalls = mutableListOf<CancellableNetworkCall<GatewaySpeechTranscript>>()
         val work = mutableListOf<() -> Unit>(); var allowCommand = true
-        override fun createRecorder(onLimitReached: () -> Unit): GatewayVoiceRecorder = Recorder(onLimitReached).also { recorders += it }
+        override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
+                                    onSpeechEnded: () -> Unit): GatewayVoiceRecorder =
+            Recorder(onLimitReached).also { recorders += it }
         override fun createPlayer(): GatewayVoicePlayer = Player().also { players += it }
         override fun transcribe(session: GatewayFieldSession, audio: File, requestId: String) = CancellableNetworkCall({
             GatewaySpeechTranscript(requestId, "현재 상태", GatewaySpeechAcoustic(0.91, null, null, allowCommand), "test")

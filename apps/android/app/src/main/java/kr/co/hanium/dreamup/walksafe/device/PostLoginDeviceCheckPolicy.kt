@@ -195,6 +195,7 @@ object PostLoginDeviceCheckPolicy {
         foreground: Boolean,
         observation: PostLoginDeviceCheckObservation,
         requireWakePhrase: Boolean,
+        deferWakeFailureForActiveComposite: Boolean = false,
     ): PostLoginDeviceCheckSnapshot {
         if (!isCurrent(snapshot, binding)) return snapshot
         if (snapshot.state != PostLoginDeviceCheckState.RUNNING) return snapshot
@@ -205,6 +206,9 @@ object PostLoginDeviceCheckPolicy {
             return fail(snapshot, PostLoginDeviceCheckFailure.REQUIRED_PERMISSION)
         }
         if (requireWakePhrase && observation.wakePhraseRecognition == PostLoginDeviceCheckSignal.UNAVAILABLE) {
+            // Preserve the failed observation while the real camera operation drains.
+            if (deferWakeFailureForActiveComposite &&
+                observation.cameraPipeline == PostLoginDeviceCheckSignal.PENDING) return snapshot
             return fail(snapshot, PostLoginDeviceCheckFailure.WAKE_PHRASE_UNAVAILABLE)
         }
         if (hasPendingAutomaticProbe(observation, requireWakePhrase)) return snapshot

@@ -460,16 +460,18 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         }
     }
 
-    fun applyVoiceFirstPresentation(homeAvailable: Boolean, pageName: String, speechFailure: String?) = with(panels) {
+    fun applyVoiceFirstPresentation(homeAvailable: Boolean, pageName: String, speechFailure: String?,
+        preparationNotice: String? = null) = with(panels) {
         if (!homeAvailable) return@with
         val guidanceVisible = pageName == "GUIDANCE"
+        val guidanceNotice = if (guidanceVisible) speechFailure ?: preparationNotice else null
         listOf(
             home.nativeHomeRestrictionText, home.nativeHomeCompassText, home.nativeHomeRouteStatusText,
             destination.nativeDestinationConfirmationText, destination.nativeGuidanceDestinationText,
             destination.nativeGuidanceStatusText, destination.nativeGuidanceMeasurementText,
             destination.gatewayVoiceStatusText, settings.nativeSettingsTitle,
         ).forEach {
-            val shown = (it === destination.nativeGuidanceStatusText && guidanceVisible && speechFailure != null)
+            val shown = it === destination.nativeGuidanceStatusText && guidanceNotice != null
             val visibility = if (shown) View.VISIBLE else View.GONE
             val importance = if (shown) View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -485,10 +487,10 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
             if (nativeGuidanceRetryButton.contentDescription?.toString() != retryDescription) {
                 nativeGuidanceRetryButton.contentDescription = retryDescription
             }
-            speechFailure?.takeIf { guidanceVisible }?.let { failure ->
-                if (nativeGuidanceStatusText.text?.toString() != failure) nativeGuidanceStatusText.text = failure
-                if (nativeGuidanceStatusText.contentDescription?.toString() != failure) {
-                    nativeGuidanceStatusText.contentDescription = failure
+            guidanceNotice?.let { notice ->
+                if (nativeGuidanceStatusText.text?.toString() != notice) nativeGuidanceStatusText.text = notice
+                if (nativeGuidanceStatusText.contentDescription?.toString() != notice) {
+                    nativeGuidanceStatusText.contentDescription = notice
                 }
             }
         }

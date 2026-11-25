@@ -274,7 +274,7 @@ class MainActivityNativeDestinationStartRecoveryBehaviorTest {
         val f = RouteFixture(lateralM = 5.0)
         assertFalse(f.hold())
         assertTrue(f.nav.reserveInstruction(f.update))
-        assertFalse(f.nav.isInstructionCurrent(f.update, 1_501L, f.facing))
+        assertFalse(f.nav.isInstructionCurrent(f.update, 2_001L, f.facing))
         assertFalse(f.nav.isInstructionCurrent(f.update, 1_000L, f.facing.copy(degreesTrueNorth = 270.0)))
         f.nav.clear()
         assertFalse(f.nav.isInstructionCurrent(f.update, 1_000L, f.facing))

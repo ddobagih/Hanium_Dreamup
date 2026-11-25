@@ -4,6 +4,7 @@ import android.content.Intent
 import android.speech.RecognitionListener
 import java.io.File
 import kr.co.hanium.dreamup.walksafe.device.WalkSafeStartupCapabilityDecision
+import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceState
 import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorDecisionToken
 import kr.co.hanium.dreamup.walksafe.network.*
 import kr.co.hanium.dreamup.walksafe.session.*
@@ -46,6 +47,7 @@ internal data class RecognizedVoiceInput(
     val source: String = "device_stt",
     val backend: OfflineSpeechEngine? = null,
     val hasAdditionalAlternatives: Boolean = false,
+    val gatewayCandidatePage: DestinationSearchVoiceState.VoicePromptAttempt? = null,
 )
 
 /** Current external facts. SDK calls, parsing and mutable state are not exposed here. */
@@ -86,6 +88,7 @@ internal interface VoiceInputCommandEffects {
     fun commandInputMiss(error: Int)
     /** True when the existing destination owner showed its waiting status or spoke its page. */
     fun handleDestinationPromptIfPresent(): Boolean
+    fun heardDestinationPage(): DestinationSearchVoiceState.VoicePromptAttempt? = null
 }
 
 internal interface VoiceInputPresentation {
@@ -106,6 +109,8 @@ internal interface VoiceInputApplicationEffects {
     fun continueDeviceCheck()
     fun refreshCapabilityUi()
     fun limitPersistentHandsFreeRecognition()
+    fun showListeningCueRecovery(message: String)
+    fun retryCommandPromptSpeech()
 }
 
 internal interface VoiceInputOutput {
@@ -239,11 +244,11 @@ internal interface GatewayVoicePlayer {
     fun cancel()
 }
 internal interface GatewayVoicePlatform {
-    fun createRecorder(onLimitReached: () -> Unit): GatewayVoiceRecorder
-    fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit): GatewayVoiceRecorder =
-        createRecorder(onLimitReached)
-    fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
-                       onSpeechEnded: () -> Unit): GatewayVoiceRecorder = createRecorder(onLimitReached, onInputFailure)
+    fun createRecorder(
+        onLimitReached: () -> Unit,
+        onInputFailure: (VoiceInputFailure) -> Unit,
+        onSpeechEnded: () -> Unit,
+    ): GatewayVoiceRecorder
     fun createPlayer(): GatewayVoicePlayer
     fun transcribe(session: GatewayFieldSession, audio: File, requestId: String): CancellableNetworkCall<GatewaySpeechTranscript>
     fun synthesize(session: GatewayFieldSession, message: String, requestId: String): CancellableNetworkCall<GatewaySpeechAudio>
@@ -266,6 +271,7 @@ internal interface GatewayVoiceInputSession {
     fun scheduleRestart()
     fun recognized(result: RecognizedVoiceInput)
     fun inputFailed(failure: VoiceInputFailure) = Unit
+    fun heardDestinationPage(): DestinationSearchVoiceState.VoicePromptAttempt? = null
 }
 
 /** Current core facts for presentation/admission only; all transitions stay with the controller. */

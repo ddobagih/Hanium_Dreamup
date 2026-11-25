@@ -115,7 +115,7 @@ class AndroidEarthOrientationTracker(
         val generation = ++registrationGeneration
         routeObservationPublisher.reset(generation)
         val listener = createListener(generation)
-        // A busy UI must not delay sensor delivery past the 500 ms freshness limit.
+        // A busy UI must not delay sensor delivery past the route compass freshness limit.
         val thread = HandlerThread("WalkSafeOrientation").apply { start() }
         sensorThread = thread
         val handler = Handler(thread.looper)

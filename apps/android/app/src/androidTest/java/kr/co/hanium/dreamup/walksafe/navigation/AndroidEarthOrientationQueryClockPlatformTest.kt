@@ -576,7 +576,7 @@ class AndroidEarthOrientationQueryClockPlatformTest {
 
     private companion object {
         // Existing production freshness/watchdog values; other values are observation/cleanup budgets.
-        const val FRESHNESS_MS = 500L
+        const val FRESHNESS_MS = RouteCompassHeading.MAXIMUM_AGE_MS
         const val MAXIMUM_EVENT_GAP_MS = 2_000L
         const val MAXIMUM_REREGISTRATIONS_PER_START = 2
         const val FUTURE_QUERY_OFFSET_MS = 30_001L

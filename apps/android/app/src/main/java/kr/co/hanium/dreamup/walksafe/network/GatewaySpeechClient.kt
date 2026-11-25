@@ -68,7 +68,7 @@ internal class AndroidGatewaySpeechClient {
         return cancellableHttpCall { cancellation ->
             val connection = openPost(session, endpoint, requestId).apply {
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("Content-Type", "audio/mp4")
+                setRequestProperty("Content-Type", if (audioFile.extension.equals("wav", ignoreCase = true)) "audio/wav" else "audio/mp4")
                 setFixedLengthStreamingMode(length)
                 readTimeout = SPEECH_STT_READ_TIMEOUT_MS
             }

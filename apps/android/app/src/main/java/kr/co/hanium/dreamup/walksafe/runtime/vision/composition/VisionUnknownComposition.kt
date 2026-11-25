@@ -33,6 +33,7 @@ internal class VisionUnknownComposition<S : Any>(
     private val interaction: VisionUnknownPreparationInteraction,
     private val diagnostics: () -> RecognitionStageDiagnostics = { RecognitionStageDiagnostics.NONE },
     private val exactCaptureProximity: Boolean = false,
+    private val warningLog: ((String) -> Unit)? = null,
 ) {
     val services: Lazy<UnknownRuntimeServiceOwner> = lazy {
         UnknownRuntimeServiceOwner(
@@ -61,6 +62,7 @@ internal class VisionUnknownComposition<S : Any>(
             services = services.value,
             detectionInFlight = { primary().projection().workInFlight },
             diagnostics = diagnostics(),
+            warningLog = warningLog,
             exactCaptureProximity = exactCaptureProximity,
         )
     }

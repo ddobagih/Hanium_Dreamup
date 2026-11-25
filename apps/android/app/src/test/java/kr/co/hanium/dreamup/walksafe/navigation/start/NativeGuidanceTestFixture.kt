@@ -32,6 +32,7 @@ internal class NativeGuidanceTestFixture(val enableRealCalibration: Boolean = fa
     var runtimeActive = false
     var homeAvailable = true
     var firstRunComplete = true
+    var checkedPairPreparing = false
     var developmentBypass = false
     var preflightFailed = false
     var retryRequired = false
@@ -118,6 +119,7 @@ internal class NativeGuidanceTestFixture(val enableRealCalibration: Boolean = fa
             when (name) {
                 "firstRunComplete" -> firstRunComplete
                 "postLoginState" -> PostLoginDeviceCheckState.NOT_RUN
+                "checkedPairPreparing" -> checkedPairPreparing
                 "environmentProfilesPresent", "officialProfilePresent", "mountingProfilePresent" -> true
                 "cameraEnabled" -> false
                 "preflightFailedOrTimedOut" -> preflightFailed

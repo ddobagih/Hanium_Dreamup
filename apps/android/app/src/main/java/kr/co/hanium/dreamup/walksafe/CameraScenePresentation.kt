@@ -6,7 +6,10 @@ import kr.co.hanium.dreamup.walksafe.depth.DepthPredictionPresentation
 import kr.co.hanium.dreamup.walksafe.depth.DepthSource
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
+import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownDepthObservation
+import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
 
 /** Shared HOME/check selection, mapping, merge and overlay update; callers retain source/UI leases. */
 internal object CameraScenePresentation {
@@ -25,15 +28,7 @@ internal object CameraScenePresentation {
         admitted: List<TrackedObjectDepth>, viewBasis: FloatArray): UnknownSnapshot {
         require(viewBasis.size >= 6 && viewBasis.all { it.isFinite() })
         val selected = CameraUnknownObservation.selectForDisplay(observations, outputs, admitted, limit = Int.MAX_VALUE)
-        val mapped = selected.map { candidate ->
-            val rect = candidate.bboxNorm
-            val corners = listOf(point(viewBasis, rect.x, rect.y),
-                point(viewBasis, rect.x + rect.width, rect.y),
-                point(viewBasis, rect.x, rect.y + rect.height),
-                point(viewBasis, rect.x + rect.width, rect.y + rect.height))
-            DebugBboxOverlayView.DebugOverlayBox(RectF(corners.minOf { it.first }, corners.minOf { it.second },
-                corners.maxOf { it.first }, corners.maxOf { it.second }), label(candidate), true, "unnamed-obstacle")
-        }
+        val mapped = selected.map { candidate -> mappedUnknownBox(viewBasis, candidate.bboxNorm, label(candidate)) }
         val regions = selected.map { candidate ->
             CameraObjectPresentation.Region(candidate.bboxNorm, candidate.feedbackId,
                 candidate.output.trustedPresentationDistanceM()?.takeIf { distance ->
@@ -46,12 +41,44 @@ internal object CameraScenePresentation {
         return UnknownSnapshot(capture, selected, regions, mapped, deadlines)
     }
 
+    /** Display-only RGB geometry from this exact capture. No range, tracking, or warning output. */
+    fun prepareHistoricalUnknown(capture: CameraObjectPresentation.Capture, token: FastSamFrameToken,
+        masks: List<InstanceMask>, viewBasis: FloatArray): UnknownSnapshot {
+        require(viewBasis.size >= 6 && viewBasis.all { it.isFinite() })
+        val boxes = ArrayList<DebugBboxOverlayView.DebugOverlayBox>(minOf(6, masks.size))
+        for (index in 0 until minOf(6, masks.size)) {
+            val mask = masks[index]
+            val rect = RectNorm(mask.maskLeft().toFloat() / token.width, mask.maskTop().toFloat() / token.height,
+                (mask.maskRightExclusive() - mask.maskLeft()).toFloat() / token.width,
+                (mask.maskBottomExclusive() - mask.maskTop()).toFloat() / token.height)
+            boxes += mappedUnknownBox(viewBasis, rect, "FastSAM 영역 · 거리 미확인")
+        }
+        return UnknownSnapshot(capture, emptyList(), emptyList(), boxes, List(boxes.size) { null })
+    }
+
+    private fun mappedUnknownBox(basis: FloatArray, rect: RectNorm, label: String): DebugBboxOverlayView.DebugOverlayBox {
+        val dx = basis[2] - basis[0]
+        val dy = basis[4] - basis[0]
+        val ex = basis[3] - basis[1]
+        val ey = basis[5] - basis[1]
+        val right = rect.x + rect.width
+        val bottom = rect.y + rect.height
+        return DebugBboxOverlayView.DebugOverlayBox(RectF(
+            basis[0] + minOf(dx * rect.x, dx * right) + minOf(dy * rect.y, dy * bottom),
+            basis[1] + minOf(ex * rect.x, ex * right) + minOf(ey * rect.y, ey * bottom),
+            basis[0] + maxOf(dx * rect.x, dx * right) + maxOf(dy * rect.y, dy * bottom),
+            basis[1] + maxOf(ex * rect.x, ex * right) + maxOf(ey * rect.y, ey * bottom)),
+            label, true, "unnamed-obstacle")
+    }
+
     /** Called on UI after source authority checks; returns the exact set sent to the actual View. */
     fun renderUnknown(presentation: CameraObjectPresentation, snapshot: UnknownSnapshot,
         nowMs: Long, overlay: DebugBboxOverlayView,
+        maxSourceAgeMs: Long = 800L,
         shouldRender: (Map<Int, Int>, List<Int>) -> Boolean = { _, _ -> true }): RenderedUnknown {
-        val merged = presentation.mergedUnknownIndices(snapshot.capture, snapshot.regions, nowMs)
-        val fresh = nowMs - snapshot.capture.capturedAtMs in 0L..800L
+        val merged = if (snapshot.regions.isEmpty()) emptyMap() else
+            presentation.mergedUnknownIndices(snapshot.capture, snapshot.regions, nowMs)
+        val fresh = nowMs - snapshot.capture.capturedAtMs in 0L..maxSourceAgeMs
         val visible = if (!fresh) emptyList() else snapshot.boxes.indices.filter { index -> index !in merged &&
             snapshot.predictionDeadlinesMs[index]?.let { nowMs <= it } != false }.take(6)
         val updated = shouldRender(merged, visible)
@@ -90,8 +117,4 @@ internal object CameraScenePresentation {
     private fun TrackedObjectDepth?.trustedPresentationDistanceM(): Double? = this?.takeIf {
         it.source.metric && it.confidence.hardGate > 0f && it.confidence.freshnessQuality > 0f
     }?.riskDistanceM?.takeIf { it.isFinite() && it > 0f }?.toDouble()
-
-    private fun point(basis: FloatArray, x: Float, y: Float) =
-        Pair(basis[0] + x * (basis[2] - basis[0]) + y * (basis[4] - basis[0]),
-            basis[1] + x * (basis[3] - basis[1]) + y * (basis[5] - basis[1]))
 }

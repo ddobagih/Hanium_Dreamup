@@ -33,8 +33,8 @@ class RouteFacingPlaybackGuardRegressionTest {
         assertTrue(navigator.isInstructionCurrent(numeric, 1_002L, facing(1_002L)))
         assertFalse(navigator.isInstructionCurrent(numeric, 1_003L, facing(1_003L, 270.0)))
         assertFalse(navigator.isInstructionCurrent(numeric, 1_004L, facing(1_004L).copy(headingAccuracyDegrees = 20.0)))
-        assertFalse(navigator.isInstructionCurrent(numeric, 1_600L, facing(1_004L)))
-        assertFalse(navigator.isInstructionCurrent(numeric, 1_601L, null))
+        assertFalse(navigator.isInstructionCurrent(numeric, 2_100L, facing(1_004L)))
+        assertFalse(navigator.isInstructionCurrent(numeric, 2_101L, null))
     }
 
     @Test fun recheckCueIsRevokedWhenTheMeasuredDirectionContextChanges() {

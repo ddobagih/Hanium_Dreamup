@@ -46,7 +46,7 @@ class RouteNominalHeadingGuidanceRegressionTest {
         assertTrue(nav.reserveInstruction(action))
         assertTrue(nav.isInstructionCurrent(action, 1200L, second.observation))
         assertEquals(1200L, action.speechCueToken!!.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1700L, action.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2200L, action.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
         nav.acknowledgeInstruction(action, 1201L)
         assertEquals("guidance_rate_limited", nav.retryGuidance(1202L, second.observation, second.reason)!!.reason)
         assertNull(second.observation!!.headingAccuracyDegrees)
@@ -117,7 +117,7 @@ class RouteNominalHeadingGuidanceRegressionTest {
     @Test fun originalAgeGeometryAndQualityStillRejectUnsafeApproximateReferences() {
         val good = input(state(), 1000L).observation!!
         for ((at, observation, bearing, spread) in listOf(
-            Unsafe(1501L, good, 0.0, 0.0), Unsafe(999L, good, 0.0, 0.0),
+            Unsafe(2001L, good, 0.0, 0.0), Unsafe(999L, good, 0.0, 0.0),
             Unsafe(1000L, good, null, 0.0), Unsafe(1000L, good, 0.0, 25.0),
             Unsafe(1000L, good, 0.0, Double.NaN),
             Unsafe(1000L, good.copy(headingAccuracyDegrees = 3.0), 0.0, 0.0),

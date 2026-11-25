@@ -58,7 +58,7 @@ class RouteInstructionSpeechActuatorIntegrationTest {
         f.runtime.done(informationId)
         assertEquals(1, f.informationFinished)
         assertEquals(2, f.runtime.spoken.size)
-        assertEquals(1_500L, action.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, action.speechCueToken?.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test
@@ -139,7 +139,7 @@ class RouteInstructionSpeechActuatorIntegrationTest {
             val actionId = f.runtime.spoken.single().id
             when (cause) {
                 "expired" -> {
-                    f.runtime.advance(501L)
+                    f.runtime.advance(1_001L)
                     f.runtime.start(actionId)
                 }
                 "cancelled" -> assertTrue(f.actuator.cancelNavigationSpeech())
@@ -216,7 +216,7 @@ class RouteInstructionSpeechActuatorIntegrationTest {
         f.runtime.done(newActionId)
         assertEquals(2, f.actionCompleted)
         assertEquals(1, f.informationFinished)
-        assertEquals(1_500L, first.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, first.speechCueToken?.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test
@@ -266,7 +266,7 @@ class RouteInstructionSpeechActuatorIntegrationTest {
             assertEquals(0, f.actionFailed)
             assertEquals(1, f.informationFinished)
             assertEquals(3, f.runtime.spoken.size)
-            assertEquals(1_500L, first.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+            assertEquals(2_000L, first.speechCueToken?.facingValidUntilElapsedRealtimeMs)
             assertFalse(f.navigator.reserveInformation(requireNotNull(first.infoUtterance), f.runtime.now))
         }
     }

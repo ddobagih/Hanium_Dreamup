@@ -510,7 +510,8 @@ internal class PostLoginDeviceCheckController(
         if (expireBeforeAcceptance(binding)) return
         val previous = current
         val next = PostLoginDeviceCheckPolicy.evaluate(previous, binding, facts.actor().foreground, observation,
-            requireWakePhrase = !config.emulatorDiagnosticsWithoutWakePhrase)
+            requireWakePhrase = !config.emulatorDiagnosticsWithoutWakePhrase,
+            deferWakeFailureForActiveComposite = probes.signals.compositeRuntimeActive)
         if (current !== previous || !isSnapshotBindingLive(binding)) return
         if (next.passesFeatureGate && expireBeforeAcceptance(binding)) return
         if (next.passesFeatureGate && next != previous) {

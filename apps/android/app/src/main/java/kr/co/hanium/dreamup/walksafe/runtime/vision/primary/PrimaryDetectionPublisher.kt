@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.runtime.vision.primary
 
 import kr.co.hanium.dreamup.walksafe.inference.NativeDetectorFlight
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
+import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.FrameSynthesisController
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
@@ -16,7 +17,12 @@ internal class PrimaryDetectionPublisher(
     private val detectorOwner: PrimaryDetectorExecutionOwner,
     private val frameOwner: FrameSynthesisController,
     private val authority: PrimaryPublicationAuthority,
+    warningLog: ((String) -> Unit)? = null,
 ) : PrimarySnapshotPublisher {
+    private data class RecognitionScope(val epoch: WalkRuntimeEpoch?, val detector: Int, val camera: Long?,
+        val geometry: Long?, val quarterTurns: Int)
+    private val recognition = warningLog?.let { ObstacleRecognitionLog(it, "AR") }
+
     override fun publish(event: PrimarySnapshotPublication): DetectionSnapshot? {
         var stalledFlight: NativeDetectorFlight? = null
         val published = synchronized(frameStateLock) {
@@ -40,6 +46,16 @@ internal class PrimaryDetectionPublisher(
             snapshot
         }
         stalledFlight?.let(detectorOwner::requestNativeStall)
+        if (published != null && !published.partial && event.result.inferenceCompleted) {
+            recognition?.let { log ->
+                val capturedAt = published.capturedAtElapsedRealtimeMs ?: return@let
+                val frameId = published.captureFrameId ?: return@let
+                val evidence = event.frameEvidence
+                val scope = RecognitionScope(event.expectedEpoch, event.generation, evidence.visualFrameKey?.epoch,
+                    evidence.geometryVersion, evidence.imageQuarterTurns)
+                log.yolo(scope, frameId, capturedAt, published.detections)
+            }
+        }
         return published
     }
 }

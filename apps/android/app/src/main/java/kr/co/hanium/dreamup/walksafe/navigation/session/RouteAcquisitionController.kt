@@ -308,11 +308,11 @@ internal class RouteAcquisitionController(
         retireConfirmedArrival()
         val resume = suspendedNavigationResume
         publishCompletion()
-        if (resume != null && suspendedNavigationResume === resume && facts.foreground &&
+        if (resume != null && resume.approvedEpoch == null && suspendedNavigationResume === resume && facts.foreground &&
             lifecycle.isRuntimeEpochCurrent(epoch) && resume.matches(epoch, routeRequestGeneration, currentDestination) &&
             navigationResumeSessionOrNull(resume.session)?.isUsableFor(resume.session.actorId) == true &&
             !isRouteActive && !routeRequestInFlight.get() && !routeNavigator.hasRoute()) {
-            suspendedNavigationResume = resume.copy(approvedEpoch = epoch)
+            suspendedNavigationResume = resume.copy(approvedEpoch = epoch, gpsRetryAttempted = false)
             requestNavigation(resume.destination, "walk_resume", true, resume.destinationCoordinateEvidence)
         }
     }
@@ -357,6 +357,7 @@ internal class RouteAcquisitionController(
         val approvedEpoch: WalkRuntimeEpoch? = null,
         val requestGatewayGeneration: Long? = null,
         val retryAfterFixMs: Long? = null,
+        val gpsRetryAttempted: Boolean = false,
     ) {
         fun matches(currentEpoch: WalkRuntimeEpoch, generation: Int, currentDestination: RoutePoint?): Boolean =
             epoch.walkSessionId == currentEpoch.walkSessionId &&
@@ -1000,6 +1001,30 @@ internal class RouteAcquisitionController(
     private fun resumeRetryArchiveCurrent(): Boolean = !archive.purgeFailed && archive.resetParticipant == null &&
         archive.leaseOrNull?.let(archive::routeSnapshotActivityIsCurrent) == true
 
+    /** Wait on the same checked resume owner, even when collection is open but its origin is absent. */
+    private fun deferApprovedResumeForGps(
+        destination: RoutePoint,
+        evidence: DestinationCoordinateEvidence?,
+    ): Boolean {
+        val resume = suspendedNavigationResume ?: return false
+        val epoch = resume.approvedEpoch ?: return false
+        val gateway = facts.gateway
+        val session = gateway.session ?: return false
+        if (resume.gpsRetryAttempted || !resume.matches(epoch, routeRequestGeneration, destination) ||
+            resume.destinationCoordinateEvidence != evidence ||
+            gateway.storageBlocked || gateway.deletionRecoveryOnly ||
+            !resumeGatewayOwnerCurrent(resume, gateway, session) ||
+            !approvedResumeAuthorityCurrent(resume, epoch, session) || !resumeRetryArchiveCurrent() ||
+            isRouteActive || routeRequestInFlight.get() || routeNavigator.hasRoute()
+        ) return false
+        val afterFixMs = maxOf(resume.retryAfterFixMs ?: 0L, facts.latestRawLocation?.elapsedRealtimeMs ?: 0L,
+            facts.latestTrustedLocation?.elapsedRealtimeMs ?: 0L)
+        suspendedNavigationResume = resume.copy(session = session,
+            requestGatewayGeneration = gateway.generation, retryAfterFixMs = afterFixMs)
+        presentation.navigationStatus("navigation=route_waiting trusted_gps_missing resume_request_pending")
+        return true
+    }
+
     private fun continueApprovedResumeAfterGpsGate() {
         val resume = suspendedNavigationResume ?: return
         val afterFixMs = resume.retryAfterFixMs ?: return
@@ -1020,8 +1045,9 @@ internal class RouteAcquisitionController(
             LocationTrustPolicy.freshOrNull(location, elapsedRealtimeMs()) == null ||
             LocationTrustPolicy.trustedOrNull(location.latitude, location.longitude,
                 location.accuracyM, location.elapsedRealtimeMs) == null) return
-        // Spend this observation once. The normal request path must still admit a new HTTP call.
-        suspendedNavigationResume = resume.copy(retryAfterFixMs = null)
+        // One automatic continuation per explicit resume. A second refusal needs a new action.
+        suspendedNavigationResume = resume.copy(retryAfterFixMs = null, gpsRetryAttempted = true)
+        effects.recordStage("ROUTE_RESUME_GPS_CONTINUATION_DISPATCHED")
         requestRoute(resume.destination, "walk_resume", destinationCoordinateEvidence = resume.destinationCoordinateEvidence)
     }
 
@@ -1396,7 +1422,7 @@ internal class RouteAcquisitionController(
         ) ownedExplicitRouteStartContextOrNull(explicit.destination, explicit.coordinateEvidence)
             ?.takeIf(::explicitStartOwnerCurrent) else null
         val retainedResume = suspendedNavigationResume?.takeIf { resume ->
-            allowResumeGpsRetry && environmentRejectedAfterFixMs != null &&
+            allowResumeGpsRetry && !resume.gpsRetryAttempted && environmentRejectedAfterFixMs != null &&
                 (completedResponse || environmentCancelledBeforeProvider) &&
                 !preserveExistingRoute && reason == "walk_resume" &&
                 owner != null && owner.requestId == expectedRequestId && owner.reason == reason &&
@@ -1496,26 +1522,7 @@ internal class RouteAcquisitionController(
         if (!facts.navigationAllowed) {
             effects.recordStage("ROUTE_REQUEST_NAVIGATION_BLOCKED")
             if (reason == "walk_resume" && !facts.environmentOutputsAllowed) {
-                val resume = suspendedNavigationResume
-                val epoch = resume?.approvedEpoch
-                val gateway = facts.gateway
-                val session = gateway.session
-                if (resume != null && epoch != null && session != null &&
-                    resume.matches(epoch, routeRequestGeneration, destination) &&
-                    resume.destinationCoordinateEvidence == destinationCoordinateEvidence &&
-                    !gateway.storageBlocked && !gateway.deletionRecoveryOnly &&
-                    resumeGatewayOwnerCurrent(resume, gateway, session) &&
-                    approvedResumeAuthorityCurrent(resume, epoch, session) && resumeRetryArchiveCurrent() &&
-                    !isRouteActive && !routeRequestInFlight.get() && !routeNavigator.hasRoute()
-                ) {
-                    // The checked runtime may be admitted before GPS output reopens. Own the
-                    // wait without starting any provider work or reusing a pre-gate observation.
-                    val afterFixMs = maxOf(facts.latestRawLocation?.elapsedRealtimeMs ?: 0L,
-                        facts.latestTrustedLocation?.elapsedRealtimeMs ?: 0L)
-                    suspendedNavigationResume = resume.copy(session = session,
-                        requestGatewayGeneration = gateway.generation, retryAfterFixMs = afterFixMs)
-                    presentation.navigationStatus("navigation=route_waiting trusted_gps_missing resume_request_pending")
-                }
+                deferApprovedResumeForGps(destination, destinationCoordinateEvidence)
             }
             return
         }
@@ -1606,6 +1613,11 @@ internal class RouteAcquisitionController(
                 if (facts.locationPermissionReady) {
                     effects.setRoutePermissionRequested(true)
                     effects.requestLocationServices()
+                }
+                if (reason == "walk_resume" &&
+                    deferApprovedResumeForGps(destination, requestedDestinationCoordinateEvidence)) {
+                    presentation.updateRouteButton()
+                    return
                 }
             }
             presentation.updateRouteButton()

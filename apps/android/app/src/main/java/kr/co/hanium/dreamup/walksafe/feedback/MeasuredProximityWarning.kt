@@ -20,7 +20,8 @@ private val warningDistanceM = MessagePolicyConfig().warningDistanceM
 private val checkedRiskMinConfidence = FeedbackPolicyConfig().minConfidence
 
 internal const val DEMO_MEASURED_WARNING_MAX_AGE_MS = 2_000L
-internal const val MEASURED_OBSTACLE_MIN_CONFIDENCE = 0.3f
+private const val MIN_GENERAL_OBSTACLE_CONFIDENCE = 0.50f
+private const val MIN_URGENT_OBSTACLE_CONFIDENCE = 0.30f
 internal const val PROXIMITY_WARNING_MESSAGE = "주변에 장애물이 있습니다. 주변을 확인하세요."
 internal const val MEASURED_PROXIMITY_WARNING_REASON = "fresh_metric_depth_alert"
 
@@ -53,6 +54,9 @@ internal fun usesMeasuredProximity(className: String): Boolean =
     !WalkMateClassPolicy.isTactileClass(className) && !WalkMateClassPolicy.isTrafficLightClass(className) &&
         !CrosswalkReferencePolicy.isCrosswalkDetectorClass(className)
 
+internal fun minimumMeasuredObstacleConfidence(generalWarning: Boolean): Float =
+    if (generalWarning) MIN_GENERAL_OBSTACLE_CONFIDENCE else MIN_URGENT_OBSTACLE_CONFIDENCE
+
 internal enum class MeasuredProximityRejection {
     REFERENCE_CLASS, DISTANCE_UNAVAILABLE, OUTSIDE_2_5M, DEPTH_UNRELIABLE, INDEPENDENT_MASK_DEPTH_UNAVAILABLE,
     CAPTURE_LEASE_MISSING, CAPTURE_EXPIRED, DEPTH_CAPTURE_MISMATCH,
@@ -84,8 +88,9 @@ internal fun TrackedObjectDepth.measuredProximityRejection(
         !source.metric || source == DepthSource.MONOCULAR_METRIC_DEPTH || depthAvailability != DepthAvailability.MEASURED ||
             distance == null || !distance.isFinite() || distance <= 0f -> MeasuredProximityRejection.DISTANCE_UNAVAILABLE
         distance.outsideDemoWarningRange() -> MeasuredProximityRejection.OUTSIDE_2_5M
-        validSampleCount <= 0 || !confidence.finalScore.let { it.isFinite() && it >= MEASURED_OBSTACLE_MIN_CONFIDENCE } ->
-            MeasuredProximityRejection.DEPTH_UNRELIABLE
+        validSampleCount <= 0 || !confidence.finalScore.let {
+            it.isFinite() && it >= minimumMeasuredObstacleConfidence(generalWarning)
+        } -> MeasuredProximityRejection.DEPTH_UNRELIABLE
         className == UnknownObjectFeedbackPolicy.CLASS_NAME && !walkingObstacleCandidate ->
             MeasuredProximityRejection.INDEPENDENT_MASK_DEPTH_UNAVAILABLE
         observed == null || observed < 0L || until == null || until !in observed until Long.MAX_VALUE ||

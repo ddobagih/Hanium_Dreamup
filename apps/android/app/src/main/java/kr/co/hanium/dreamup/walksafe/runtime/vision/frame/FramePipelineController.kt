@@ -19,6 +19,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.TactileCurrentFrameDiagnostics
 import kr.co.hanium.dreamup.walksafe.navigation.TactileSnapshotFrameResult
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionFrameEvidence
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
+import kr.co.hanium.dreamup.walksafe.runtime.vision.loggedDistanceConfidence
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
 /** Actual frame transaction: acquire, qualify, synthesize and publish, all on the original GL call. */
@@ -305,7 +306,13 @@ internal class FramePipelineController<L : Any, Q, S, R>(
                 output == null -> "NO_DEPTH_OBJECT"
                 else -> output.measuredProximityRejection(nowMs)?.name ?: "PROXIMITY_CANDIDATE"
             }
-            runCatching { log("model=YOLO stage=$stage frame=${snapshot.captureFrameId} index=$index reason=$reason") }
+            val age = snapshot.capturedAtElapsedRealtimeMs?.let { nowMs - it }?.takeIf { it >= 0L } ?: "-"
+            runCatching {
+                log("model=YOLO stage=$stage frame=${snapshot.captureFrameId} index=$index class=${candidate.className} " +
+                    "class_id=${candidate.rawYoloClassId ?: "-"} track=${output?.trackId ?: "-"} age_ms=$age " +
+                    "range_m=${output?.riskDistanceM ?: "-"} depth_confidence=${output.loggedDistanceConfidence() ?: "-"} " +
+                    "source=${output?.source ?: "-"} reason=$reason")
+            }
         }
     }
 

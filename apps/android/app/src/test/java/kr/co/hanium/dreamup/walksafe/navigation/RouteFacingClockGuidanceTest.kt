@@ -21,6 +21,6 @@ class RouteFacingClockGuidanceTest {
     @Test fun unavailableOrUncertainDirectionDoesNotAcquirePrecisionFromClockFormatting() {
         assertNull(RouteFacingGuidance.evaluate(0.0, null, 1_000).clockHour)
         assertNull(RouteFacingGuidance.evaluate(30.0, RouteFacingObservation(0.0, 30.0, 1_000), 1_000).clockHour)
-        assertNull(RouteFacingGuidance.evaluate(0.0, RouteFacingObservation(0.0, 5.0, 499), 1_000).clockHour)
+        assertNull(RouteFacingGuidance.evaluate(0.0, RouteFacingObservation(0.0, 5.0, 499), 1_500).clockHour)
     }
 }

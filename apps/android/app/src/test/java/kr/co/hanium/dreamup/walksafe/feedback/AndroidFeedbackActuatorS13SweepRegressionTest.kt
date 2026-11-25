@@ -173,6 +173,27 @@ class AndroidFeedbackActuatorS13SweepRegressionTest {
         assertEquals(0, training.completed + training.failed)
     }
 
+    @Test fun failedExclusiveCommandStopRetiresTheEngineUntilExplicitRetry() {
+        val (runtime, actuator) = readyActuator()
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED,
+            actuator.speakInteraction("명령 안내", onCompleted = {}, onFailed = {}))
+        val first = runtime.spoken.single()
+        runtime.stopThrows = true
+        actuator.cancelCommandInteraction()
+        runtime.done(first.id)
+        assertTrue(actuator.hasTerminalSpeechFailure())
+        assertEquals(1, runtime.engineCount)
+        assertEquals(1, runtime.spoken.size)
+
+        runtime.stopThrows = false
+        actuator.retryFailedSpeechInitialization()
+        runtime.ready()
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED,
+            actuator.speakInteraction("다시 시작", onCompleted = {}, onFailed = {}))
+        assertEquals(2, runtime.engineCount)
+        assertEquals("다시 시작", runtime.spoken.last().message)
+    }
+
     @Test
     fun protectedTrainingReplacedByRiskLeavesNoGhostWhenASameRankRiskIsSuppressed() {
         val (runtime, actuator) = readyActuator()
@@ -387,6 +408,7 @@ class AndroidFeedbackActuatorS13SweepRegressionTest {
         var toneCreates = 0
         var toneStopThrows = false
         var stops = 0
+        var stopThrows = false
         var focusRequests = 0
         val grantedFocus = mutableListOf<AudioManager.OnAudioFocusChangeListener>()
         private var initialized: ((Int) -> Unit)? = null
@@ -416,6 +438,7 @@ class AndroidFeedbackActuatorS13SweepRegressionTest {
         }
         override fun stop() {
             stops += 1
+            if (stopThrows) throw IllegalStateException("stop not acknowledged")
             engineQueue.clear()
         }
         override fun shutdown() = Unit

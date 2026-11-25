@@ -407,13 +407,16 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 },
                 onSpeechCancelled = cancelDelivery,
                 distanceAfterWarning = distance@{
-                    if (obstacleSpeech) return@distance null
+                    // The supplemental alert does not claim a surface distance. A structured
+                    // hazard can retain its fresh, independently validated distance continuation.
+                    if (measuredWarning) return@distance null
                     val source = latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey] ?: return@distance null
                     val refreshed = action.copy(validUntilMs = source.sourceValidUntilElapsedRealtimeMs ?: return@distance null)
                     val text = source.distanceBriefingFor(action, scheduler.nowMs()) ?: return@distance null
                     fun detailCurrent(): Boolean {
                         if (cancelled || expectedWalkEpoch == null ||
                             !admission.lifecycleCurrent(generation) || admission.runtimeEpochOrNull() != expectedWalkEpoch) return false
+                        if (obstacleSpeech && (actuator.isMappedTurnPending() || output.guidanceVoiceInputActive())) return false
                         val currentState = latestFeedbackDeliveryState
                         val currentSource = currentState.distanceOutputsByDeliveryKey[action.deliveryKey]
                         val currentScope = currentState.producerScope

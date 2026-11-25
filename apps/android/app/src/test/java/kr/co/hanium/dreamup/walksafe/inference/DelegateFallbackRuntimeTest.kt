@@ -177,6 +177,18 @@ class DelegateFallbackRuntimeTest {
         session.close()
     }
 
+    @Test fun aBadModelAssetCannotEarnACpuRetry() {
+        val created = mutableListOf<String>()
+        val invalid = DetectorAssetIntegrityFailure(DetectorLoadFailureCode.HASH_MISMATCH, "asset hash differs")
+        assertSame(invalid, assertThrows(DetectorAssetIntegrityFailure::class.java) {
+            DelegateFallbackRuntime<FakeRuntime>(ModelRuntimeOptions("gpu")) {
+                created += it
+                throw invalid
+            }
+        })
+        assertEquals(listOf("gpu"), created)
+    }
+
     /** S10-5 (originals/10.txt:74): a wrong model tensor contract is identical on CPU. */
     @Test
     fun tensorContractViolationAtInitializationIsNotRetriedOnCpu() {

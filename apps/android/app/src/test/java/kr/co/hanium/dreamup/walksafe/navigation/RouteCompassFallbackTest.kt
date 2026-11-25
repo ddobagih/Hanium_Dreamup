@@ -38,7 +38,7 @@ class RouteCompassFallbackTest {
         assertEquals(0.0, observation.degreesTrueNorth, 0.00001)
     }
 
-    @Test fun invalidOrStaleGravityDoesNotHideValidIndependentAccelerometer() {
+    @Test fun invalidOrUnpairedGravityDoesNotHideValidIndependentAccelerometer() {
         listOf(gravity.copy(x = Double.NaN), gravity.copy(y = 0.0), gravity.copy(observedAtMs = 499L),
             gravity.copy(accuracy = EarthOrientationAccuracy.UNRELIABLE)).forEach {
             assertEquals(RouteFacingSource.ACCELEROMETER_MAGNETIC,
@@ -65,9 +65,9 @@ class RouteCompassFallbackTest {
     }
 
     @Test fun eachStreamMustBeFreshAndTheObservationUsesTheOlderTime() {
-        assertEquals(500L, fallback(gravity.copy(observedAtMs = 500L), magnetic = magnetic.copy(observedAtMs = 750L)).observation?.observedAtElapsedRealtimeMs)
-        assertReason(RouteCompassHeadingReason.STALE, fallback(gravity.copy(observedAtMs = 499L)))
-        assertReason(RouteCompassHeadingReason.STALE, fallback(magnetic = magnetic.copy(observedAtMs = 499L)))
+        assertEquals(0L, fallback(gravity.copy(observedAtMs = 0L), magnetic = magnetic.copy(observedAtMs = 250L)).observation?.observedAtElapsedRealtimeMs)
+        assertReason(RouteCompassHeadingReason.STALE, fallback(gravity.copy(observedAtMs = 0L), nowMs = now + 1L))
+        assertReason(RouteCompassHeadingReason.STALE, fallback(magnetic = magnetic.copy(observedAtMs = 0L), nowMs = now + 1L))
         assertReason(RouteCompassHeadingReason.SENSOR_SKEW, fallback(gravity.copy(observedAtMs = 749L)))
     }
 
@@ -109,13 +109,13 @@ class RouteCompassFallbackTest {
     }
 
     @Test fun staleRawAccelerationDoesNotInvalidateFreshFusedGravity() {
-        assertNotNull(fallback(acceleration = gravity.copy(y = 15.0, observedAtMs = 499L)).observation)
+        assertNotNull(fallback(acceleration = gravity.copy(y = 15.0, observedAtMs = 0L), nowMs = now + 1L).observation)
     }
 
     @Test fun nonfiniteAndDisturbedMagneticFieldsAreRejectedWithoutReusingPriorOutput() {
         assertNotNull(fallback().observation)
         listOf(magnetic.copy(x = Double.NaN), magnetic.copy(z = Double.POSITIVE_INFINITY),
-            sample(0.0, 0.0, 0.0), sample(0.0, -80.0, -60.0), sample(0.0, -20.0, -15.0)).forEach {
+            sample(0.0, 0.0, 0.0), sample(0.0, -128.0, -96.0), sample(0.0, -20.0, -15.0)).forEach {
             assertReason(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY, fallback(magnetic = it))
         }
     }
@@ -175,7 +175,8 @@ class RouteCompassFallbackTest {
         assertEquals(RouteFacingDirection.RIGHT, RouteFacingGuidance.evaluate(25.0, observation, now).direction)
         assertEquals(RouteFacingDirection.BEHIND, RouteFacingGuidance.evaluate(156.0, observation, now).direction)
         assertEquals(RouteFacingDirection.LEFT, RouteFacingGuidance.evaluate(270.0, observation, now).direction)
-        assertEquals(RouteFacingDirection.UNKNOWN, RouteFacingGuidance.evaluate(0.0, observation, now + 501L).direction)
+        assertEquals(RouteFacingDirection.FRONT, RouteFacingGuidance.evaluate(0.0, observation, now + 1_000L).direction)
+        assertEquals(RouteFacingDirection.UNKNOWN, RouteFacingGuidance.evaluate(0.0, observation, now + 1_001L).direction)
     }
 
     @Test fun randomQuaternionOracleChecksAxesTiltRollDeclinationAndPolarProjection() {

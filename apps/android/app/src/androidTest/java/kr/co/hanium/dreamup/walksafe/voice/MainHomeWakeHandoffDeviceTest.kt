@@ -110,12 +110,14 @@ assertTrue("A current HOME ready callback is required: $handoff", handoff.homeRe
                 assertTrue("UI ready follows backend", handoff.uiReadyAt > handoff.readyAt)
                 assertTrue("Offline backend identified", handoff.backend != null)
             } else {
-                assertTrue("Native capture starts after cue", handoff.serverRecordingAt > handoff.acknowledgementTerminalAt)
+                assertEquals("COMPLETED", handoff.listeningCueResult)
+                assertTrue("Pre-record cue follows the wake cue", handoff.listeningCueTerminalAt > handoff.acknowledgementTerminalAt)
+                assertTrue("Native capture starts after the pre-record cue", handoff.serverRecordingAt > handoff.listeningCueTerminalAt)
                 captureDelayMs = onMain(instrumentation) {
-                    val recorder = requireNotNull(mainField(activity, "gatewayVoiceRecorder")) as kr.co.hanium.dreamup.walksafe.feedback.ForegroundAacRecorder
-                    assertTrue("Observe actual MediaRecorder, not just log metadata", recorder.isRecording)
-                    val active = recorder.javaClass.getDeclaredField("active").apply { isAccessible = true }.get(recorder)!!
-                    val started = active.javaClass.getDeclaredField("startedAtElapsedRealtimeMs").apply { isAccessible = true }.getLong(active)
+                    val recorder = requireNotNull(mainField(activity, "gatewayVoiceRecorder")) as ServerCommandRecorder
+                    assertTrue("Observe the actual PCM capture owner, not just log metadata", recorder.isRecording)
+                    val started = ServerCommandRecorder::class.java.getDeclaredField("startedAt")
+                        .apply { isAccessible = true }.getLong(recorder)
                     assertFalse(mainField(activity, "isRouteActive") as Boolean)
                     assertEquals("No command is executed from the synthetic inline phrase", null, mainField(activity, "voiceHelpScreen"))
                     started - wakeAt
@@ -140,7 +142,7 @@ assertTrue("HOME re-entry needs a new actual ready: $returned", returned.homeRea
                     "stream",
                     "HOME_WAKE_HANDOFF actual_home_ready=true synthetic_final=true " +
                         "actual_cue_terminal=true actual_command_ready=true home_reentry_ready=true " +
-                        "backend=" + (if (BuildConfig.WALKSAFE_SERVER_STT_ENABLED) "WHISPER_CAPTURE" else handoff.backend) +
+                        "backend=" + (if (BuildConfig.WALKSAFE_SERVER_STT_ENABLED) "PCM_SERVER_COMMAND_CAPTURE" else handoff.backend) +
                         " inline=$inline capture_delay_ms=$captureDelayMs acoustic_wake_latency=NOT_MEASURED " +
                         "human_audibility=NOT_TESTED human_accuracy=NOT_TESTED\n",
                 )
@@ -242,6 +244,10 @@ assertTrue("HOME re-entry needs a new actual ready: $returned", returned.homeRea
                                 events.acknowledgementTerminals++
                                 events.acknowledgementTerminalAt = position
                                 events.acknowledgementResult = line.substringAfter("result=", "").substringBefore(' ')
+                            }
+                            "LISTENING_CUE_TERMINAL" -> {
+                                events.listeningCueTerminalAt = position
+                                events.listeningCueResult = line.substringAfter("result=", "").substringBefore(' ')
                             }
                             "OUTPUT_DONE" -> if (events.handoffAt > 0) events.doneAt = position
                             "ONE_SHOT_REQUESTED" -> { events.requests++; events.requestAt = position }
@@ -348,6 +354,8 @@ assertTrue("HOME re-entry needs a new actual ready: $returned", returned.homeRea
         var acknowledgementTerminals: Int = 0,
         var acknowledgementTerminalAt: Int = 0,
         var acknowledgementResult: String? = null,
+        var listeningCueTerminalAt: Int = 0,
+        var listeningCueResult: String? = null,
         var doneAt: Int = 0,
         var requests: Int = 0,
         var requestAt: Int = 0,

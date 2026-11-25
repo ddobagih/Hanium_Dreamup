@@ -12,6 +12,7 @@ import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointCapt
 import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointTrackingResult
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualTrackingConfig
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
+import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
 
 /** A capture retains its original camera/service/geometry scope, never a replacement's tracker. */
@@ -56,10 +57,10 @@ internal class CameraUnknownMaterialPointScope(
 /** Request cancellation is separate from gray release: successful consume also closes its lease. */
 internal class CameraUnknownMaterialPointFlight(val lease: UnknownMaterialPointCaptureLease,
                                               private val owner: CameraUnknownMaterialPointScope) {
-    private val cancelled = AtomicBoolean(false)
-    val accepts: Boolean get() = !cancelled.get()
+    val admissionFence = FastSamRuntimeService.AdmissionFence()
+    val accepts: Boolean get() = !admissionFence.isRetired
     fun isOwnedBy(scope: CameraUnknownMaterialPointScope) = owner === scope
-    fun cancel() { cancelled.set(true); lease.close() }
+    fun cancel() { admissionFence.retire(); lease.close() }
 }
 
 internal data class CameraUnknownMaterialPointResult(

@@ -105,7 +105,7 @@ class RouteSpeechEvidenceRegressionTest {
         assertTrue(nav.isInstructionCurrent(first, 1_101, confirmed))
         assertTrue(nav.isInstructionCompletionCurrent(first, 1_101))
         assertEquals(1_000L, first.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, first.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, first.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         nav.acknowledgeInstruction(first, 1_101)
         assertFalse(nav.isInstructionCompletionCurrent(first, 1_101))
         val coarse = requireNotNull(nav.currentGuidance(1_102, facing(1_102).copy(headingAccuracyDegrees = 20.0)))
@@ -119,10 +119,10 @@ class RouteSpeechEvidenceRegressionTest {
         assertFalse(nav.reserveInstruction(first))
         assertTrue(nav.reserveInstruction(coarse))
         assertEquals(1_102L, coarse.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_602L, coarse.speechCueToken?.facingValidUntilElapsedRealtimeMs)
-        assertTrue(nav.isInstructionCurrent(coarse, 1_602, facing(1_102).copy(headingAccuracyDegrees = 20.0)))
-        assertFalse(nav.isInstructionCurrent(coarse, 1_603, facing(1_102).copy(headingAccuracyDegrees = 20.0)))
-        assertFalse(nav.isInstructionCurrent(coarse, 1_603, facing(1_603).copy(headingAccuracyDegrees = 20.0)))
+        assertEquals(2_102L, coarse.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertTrue(nav.isInstructionCurrent(coarse, 2_102, facing(1_102).copy(headingAccuracyDegrees = 20.0)))
+        assertFalse(nav.isInstructionCurrent(coarse, 2_103, facing(1_102).copy(headingAccuracyDegrees = 20.0)))
+        assertFalse(nav.isInstructionCurrent(coarse, 2_103, facing(2_103).copy(headingAccuracyDegrees = 20.0)))
     }
 
     @Test fun failedManualDeliveryRetriesOnceAndLateFailureCannotConsumeItsReplacement() {
@@ -157,7 +157,7 @@ class RouteSpeechEvidenceRegressionTest {
             val raw = fix()
             val filtered = FilteredRoutePosition(RoutePoint(raw.latitude, raw.longitude), 2.0,
                 raw.elapsedRealtimeMs, heading = RouteHeadingEstimate(90.0, 5.0))
-            val update = nav.update(raw, 1_000, false, filtered, facingObservation = observation)
+            val update = nav.update(raw, 1_500, false, filtered, facingObservation = observation)
             assertNotNull(nav.currentAcceptedRouteMatchFor(1_000))
             assertFalse(update.instruction?.contains("꺾으세요") == true)
             assertFalse(update.instruction?.contains("이동하세요") == true)

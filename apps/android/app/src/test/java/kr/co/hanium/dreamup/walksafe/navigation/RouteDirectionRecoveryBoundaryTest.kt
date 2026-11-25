@@ -18,7 +18,7 @@ class RouteDirectionRecoveryBoundaryTest {
         assertEquals(RouteDirectionGraceMode.NORMAL, nav.currentDirectionGraceSnapshot()?.mode)
         assertTrue("Fresh GOOD fully supports this exact GRACE packet", nav.isInstructionCurrent(queued, 2_200L, good(2_200L)))
         assertEquals(1_000L, queued.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, queued.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, queued.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         assertEquals(2_700L, queued.speechCueToken?.directionGraceDeadlineElapsedRealtimeMs)
         assertTrue(nav.isInstructionCompletionCurrent(queued, 2_300L))
         nav.acknowledgeInstruction(queued, 2_300L)
@@ -39,13 +39,13 @@ class RouteDirectionRecoveryBoundaryTest {
         assertTrue(nav.isInstructionCurrent(queued, 2_699L, good(2_699L)))
     }
 
-    @Test fun anOrdinaryNormalQueueStillExpiresAtItsOriginalFiveHundredMilliseconds() {
+    @Test fun anOrdinaryNormalQueueStillExpiresAtItsOriginalOneThousandMilliseconds() {
         val nav = navigator()
         val ordinary = nav.update(fix(1_000L), 1_000L, false, facingObservation = good(1_000L))
         assertTrue(nav.reserveInstruction(ordinary))
         assertFalse(nav.isDirectionRecheckPending())
         assertNull(ordinary.speechCueToken?.directionGraceEpisodeId)
-        assertFalse(nav.isInstructionCurrent(ordinary, 1_600L, good(1_600L)))
+        assertFalse(nav.isInstructionCurrent(ordinary, 2_100L, good(2_100L)))
     }
 
     @Test fun aOneMeterGpsShiftKeepsTheSameGraceAndAllowsANewClosestTargetCue() {
@@ -71,7 +71,7 @@ class RouteDirectionRecoveryBoundaryTest {
         assertTrue(manual.instruction.orEmpty(), manual.instruction.orEmpty().contains("약 12시 방향"))
         assertTrue(manual.instruction.orEmpty().contains("직선거리 약"))
         assertEquals(1_000L, manual.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, manual.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, manual.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         assertTrue(nav.reserveInstruction(manual))
         assertTrue(nav.isInstructionCurrent(manual, 1_800L, bad(1_800L)))
         assertNull(nav.currentAcceptedRouteMatchFor(1_400L))
@@ -110,12 +110,12 @@ class RouteDirectionRecoveryBoundaryTest {
 
     @Test fun cachedGeometryClassificationDoesNotPromoteOldOrBadEvidenceToCurrentFreshEvidence() {
         val observation = good(1_000L).copy(degreesTrueNorth = 135.0)
-        assertFalse(RouteFacingGuidance.isUsableObservation(observation, 2_000L))
-        assertNull(RouteFacingGuidance.evaluate(136.0, observation, 2_000L, 4.0).clockHour)
+        assertFalse(RouteFacingGuidance.isUsableObservation(observation, 2_001L))
+        assertNull(RouteFacingGuidance.evaluate(136.0, observation, 2_001L, 4.0).clockHour)
         assertEquals(12, RouteFacingGuidance.evaluateRetainedReference(136.0, observation, 1_000L, 4.0).clockHour)
         assertFalse(RouteFacingGuidance.evaluateRetainedReference(136.0, observation, 1_000L, 180.0).hasClockReference)
         assertFalse(RouteFacingGuidance.evaluateRetainedReference(136.0, bad(1_000L), 1_000L, 4.0).hasClockReference)
-        assertFalse(RouteFacingGuidance.evaluateRetainedReference(136.0, observation, 1_501L, 4.0).hasClockReference)
+        assertFalse(RouteFacingGuidance.evaluateRetainedReference(136.0, observation, 2_001L, 4.0).hasClockReference)
         assertEquals(1_000L, observation.observedAtElapsedRealtimeMs)
         assertEquals(3.0, observation.reportedHeadingAccuracyDegrees)
     }
@@ -146,14 +146,14 @@ class RouteDirectionRecoveryBoundaryTest {
         assertTrue(nav.reserveInstruction(normal))
         nav.retryGuidance(1_100L, good(1_100L))
         nav.retryGuidance(1_200L, bad(1_200L))
-        assertFalse(requireNotNull(normal.speechCueToken).hasCurrentFacingEvidence(1_600L))
-        assertTrue(nav.isInstructionCurrent(normal, 1_600L, bad(1_600L)))
+        assertFalse(requireNotNull(normal.speechCueToken).hasCurrentFacingEvidence(2_100L))
+        assertTrue(nav.isInstructionCurrent(normal, 2_100L, bad(2_100L)))
         assertEquals(1_000L, normal.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, normal.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, normal.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         assertEquals(2_700L, nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
         assertEquals(normal.speechCueToken?.cueRevision, nav.currentDirectionGraceSnapshot()?.authorizedCueRevision)
         assertEquals(RouteDirectionGraceAuthorization.NORMAL_PENDING, nav.currentDirectionGraceSnapshot()?.authorizationKind)
-        assertFalse(nav.isInstructionCurrent(normal, 1_600L, good(1_600L).copy(degreesTrueNorth = 150.0)))
+        assertFalse(nav.isInstructionCurrent(normal, 2_100L, good(2_100L).copy(degreesTrueNorth = 150.0)))
         assertFalse(nav.isInstructionCurrent(normal, 2_700L, bad(2_700L)))
     }
 

@@ -6,6 +6,7 @@ import android.speech.SpeechRecognizer
 import java.io.File
 import java.nio.file.Files
 import kr.co.hanium.dreamup.walksafe.device.*
+import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceState
 import kr.co.hanium.dreamup.walksafe.network.*
 import kr.co.hanium.dreamup.walksafe.session.*
 import kr.co.hanium.dreamup.walksafe.voice.*
@@ -30,6 +31,11 @@ class VoiceInputSessionControllerBehaviorTest {
         assertTrue(f.core.state.promptPending)
         assertEquals(0, f.platform.recognizer.starts)
         f.output.complete()
+        assertEquals(0, f.platform.recognizer.starts)
+        assertTrue(f.core.isHandsFreeVoiceOutputActive())
+        assertTrue(f.core.startVoiceCommandRecognition())
+        assertEquals(1, f.platform.ack.plays)
+        f.platform.ack.finish(WakeAcknowledgementResult.COMPLETED)
         assertEquals(1, f.platform.recognizer.starts)
         assertTrue(f.core.state.recognitionActive)
         assertEquals(1, f.core.state.recognitionGeneration)
@@ -51,7 +57,45 @@ class VoiceInputSessionControllerBehaviorTest {
         assertTrue(f.core.state.promptPending)
         assertEquals(0, f.platform.recognizer.starts)
         f.output.complete()
+        f.platform.ack.finish(WakeAcknowledgementResult.COMPLETED)
         assertEquals(1, f.platform.recognizer.starts)
+    }
+
+    @Test fun failedListeningCueKeepsCaptureClosedUntilAnExplicitRetryCompletes() {
+        val f = Fixture()
+        f.core.ensureVoicePermissionThenListen()
+        f.output.complete()
+        f.platform.ack.finish(WakeAcknowledgementResult.FAILED)
+        assertFalse(f.core.state.recognitionActive)
+        assertEquals(0, f.platform.recognizer.starts)
+        assertTrue(f.cueRecovery.single().contains("알림음"))
+        assertEquals(1, f.speechRetries)
+
+        f.core.ensureVoicePermissionThenListen()
+        f.output.complete()
+        f.platform.ack.finish(WakeAcknowledgementResult.COMPLETED)
+        assertEquals(2, f.speechRetries)
+        assertEquals(1, f.platform.recognizer.starts)
+    }
+
+    @Test fun staleCueCompletionCannotStartMicrophoneOrShowOldRecovery() {
+        for (invalidate in listOf<(Fixture) -> Unit>(
+            { it.core.cancelVoiceCommandRecognition() },
+            { it.environment.microphone = false },
+            { it.environment.identity = it.environment.identity.copy(processGeneration = 9L) },
+            { it.environment.page = it.environment.page.copy(owner = Page.OTHER) },
+            { it.core.applyCommandPromptEffect(CommandPromptEffect.ORDINARY_RESPONSE) },
+            { it.core.onStopped() },
+        )) {
+            val f = Fixture()
+            assertTrue(f.core.startVoiceCommandRecognition())
+            f.output.complete()
+            val lateCompletion = f.platform.ack.callback!!
+            invalidate(f)
+            lateCompletion(WakeAcknowledgementResult.COMPLETED)
+            assertEquals(0, f.platform.recognizer.starts)
+            assertTrue(f.cueRecovery.isEmpty())
+        }
     }
 
     @Test fun cancellationRetiresRecognizerCallbacksBeforeTheyCanChangeNewRequestState() {
@@ -151,6 +195,7 @@ class VoiceInputSessionControllerBehaviorTest {
         assertTrue(f.core.state.promptPending)
         assertEquals(0, f.platform.recognizer.starts)
         f.output.complete()
+        f.platform.ack.finish(WakeAcknowledgementResult.COMPLETED)
         assertEquals(1, f.platform.recognizer.starts)
     }
 
@@ -294,13 +339,15 @@ class VoiceInputSessionControllerBehaviorTest {
         session.directory.delete()
     }
 
-    @Test fun synchronousInputFailureDuringStartKeepsItsGuidanceAndNeverSchedulesOrUploads() {
+    @Test fun synchronousInputFailuresKeepSpecificGuidanceAndNeverUpload() {
         for (failure in VoiceInputFailure.entries) {
             val f = GatewayFixture(); f.platform.failureOnStart = failure
             assertFalse(f.controller.startGatewayVoiceCapture())
             assertFalse(f.controller.hasInteraction()); assertFalse(f.input.active)
             assertEquals(listOf(failure.guidance), f.output.messages)
-            assertEquals(0, f.input.restarts); assertEquals(1,f.input.failures)
+            val inputUnavailable = failure == VoiceInputFailure.ROUTE_CHANGED || failure == VoiceInputFailure.SILENCED
+            assertEquals(if (inputUnavailable) 0 else 1, f.input.restarts)
+            assertEquals(if (inputUnavailable) 1 else 0, f.input.failures)
             assertTrue(f.platform.work.isEmpty()); assertFalse(f.platform.recorders.single().file.exists())
         }
     }
@@ -325,6 +372,32 @@ class VoiceInputSessionControllerBehaviorTest {
         assertTrue(f.input.active)
         assertEquals(0, f.platform.work.size)
         f.controller.cancelGatewaySpeechInteraction("cleanup")
+    }
+
+    @Test fun gatewayEndpointSubmitsOnlyOnceAndCarriesThePageHeardBeforeCapture() {
+        val f = GatewayFixture()
+        val heard = DestinationSearchVoiceState.VoicePromptAttempt()
+        f.input.heardPage = heard
+        assertTrue(f.controller.startGatewayVoiceCapture())
+        f.input.heardPage = DestinationSearchVoiceState.VoicePromptAttempt()
+        val recorder = f.platform.recorders.single()
+        recorder.speechEnd()
+        recorder.speechEnd()
+        assertEquals(1, f.platform.work.size)
+        f.platform.work.single().invoke()
+        assertFalse(recorder.file.exists())
+        assertSame(heard, f.input.results.single().gatewayCandidatePage)
+    }
+
+    @Test fun revokedMicrophonePermissionBeforeEndpointPreventsUpload() {
+        val f = GatewayFixture()
+        assertTrue(f.controller.startGatewayVoiceCapture())
+        val recorder = f.platform.recorders.single()
+        f.environment.microphone = false
+        recorder.speechEnd()
+        assertFalse(recorder.file.exists())
+        assertFalse(f.controller.hasInteraction())
+        assertTrue(f.platform.work.isEmpty())
     }
 
     @Test fun gatewayTranscriptionDeletesOwnedFileAndDeliversItsCapturedResultOnlyOnce() {
@@ -397,8 +470,15 @@ class VoiceInputSessionControllerBehaviorTest {
         override fun scheduleRestart() { restarts++ }
         override fun inputFailed(failure: VoiceInputFailure) { failures++ }
         override fun recognized(result: RecognizedVoiceInput) { results += result }
+        var heardPage: DestinationSearchVoiceState.VoicePromptAttempt? = null
+        override fun heardDestinationPage() = heardPage
     }
-    private class Recorder(val limit: () -> Unit, val failure: (VoiceInputFailure)->Unit = {}, val failureOnStart: VoiceInputFailure? = null) : GatewayVoiceRecorder {
+    private class Recorder(
+        val limit: () -> Unit,
+        val failure: (VoiceInputFailure) -> Unit = {},
+        val failureOnStart: VoiceInputFailure? = null,
+        val speechEnd: () -> Unit = {},
+    ) : GatewayVoiceRecorder {
         val file = Files.createTempFile("gateway-input-test", ".aac").toFile()
         private var recording = false
         override val isRecording get() = recording
@@ -419,8 +499,9 @@ class VoiceInputSessionControllerBehaviorTest {
         val recorders = mutableListOf<Recorder>(); val players = mutableListOf<Player>()
         val transcriptionCalls = mutableListOf<CancellableNetworkCall<GatewaySpeechTranscript>>()
         val work = mutableListOf<() -> Unit>(); var allowCommand = true; var failureOnStart: VoiceInputFailure? = null
-        override fun createRecorder(onLimitReached: () -> Unit): GatewayVoiceRecorder = Recorder(onLimitReached).also { recorders += it }
-        override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit): GatewayVoiceRecorder = Recorder(onLimitReached,onInputFailure,failureOnStart).also { recorders += it }
+        override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
+                                    onSpeechEnded: () -> Unit): GatewayVoiceRecorder =
+            Recorder(onLimitReached, onInputFailure, failureOnStart, onSpeechEnded).also { recorders += it }
         override fun createPlayer(): GatewayVoicePlayer = Player().also { players += it }
         override fun transcribe(session: GatewayFieldSession, audio: File, requestId: String) = CancellableNetworkCall({
             GatewaySpeechTranscript(requestId, "현재 상태", GatewaySpeechAcoustic(0.91, null, null, allowCommand), "test")
@@ -606,7 +687,8 @@ class VoiceInputSessionControllerBehaviorTest {
             probes += callbacks
             return object : WakeProbeEffect { override fun start() = Unit; override fun cancel() = Unit }
         }
-        override fun createRecorder(onLimitReached: () -> Unit): GatewayVoiceRecorder = error("Not a gateway fixture")
+        override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
+                                    onSpeechEnded: () -> Unit): GatewayVoiceRecorder = error("Not a gateway fixture")
         override fun createPlayer(): GatewayVoicePlayer = error("Not a gateway fixture")
         override fun transcribe(session: GatewayFieldSession, audio: File, requestId: String): CancellableNetworkCall<GatewaySpeechTranscript> = error("Not a gateway fixture")
         override fun synthesize(session: GatewayFieldSession, message: String, requestId: String): CancellableNetworkCall<GatewaySpeechAudio> = error("Not a gateway fixture")
@@ -631,6 +713,8 @@ class VoiceInputSessionControllerBehaviorTest {
     private class Fixture {
         val environment = Environment(); val commands = Commands(); val presentation = Presentation()
         val output = Output(); val scheduler = Scheduler(); val platform = Platform()
+        val cueRecovery = mutableListOf<String>()
+        var speechRetries = 0
         val core = VoiceInputSessionController(environment, commands, presentation, object : VoiceInputApplicationEffects {
             override fun requireStartupCapabilityConfirmation() = true
             override fun permissionStateChanged(reason: String) = Unit
@@ -638,6 +722,8 @@ class VoiceInputSessionControllerBehaviorTest {
             override fun continueDeviceCheck() = Unit
             override fun refreshCapabilityUi() = Unit
             override fun limitPersistentHandsFreeRecognition() = Unit
+            override fun showListeningCueRecovery(message: String) { cueRecovery += message }
+            override fun retryCommandPromptSpeech() { speechRetries++ }
         }, output, scheduler, platform, platform, platform, object : GatewayVoiceEnvironment {
             override fun networkAllowed(reason: String) = false
             override fun networkState() = MobileNetworkPreference.WIFI_ONLY to ActiveNetworkTransport.WIFI

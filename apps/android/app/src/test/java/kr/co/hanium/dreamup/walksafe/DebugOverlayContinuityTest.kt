@@ -17,6 +17,14 @@ class DebugOverlayContinuityTest {
         assertEquals(399L, continuity.render(1_801L).nextRedrawDelayMs)
         assertTrue(continuity.render(2_200L).boxes.isEmpty())
     }
+
+    @Test fun homeFastSamRetainsOnlyItsOriginalCaptureThroughTwoSeconds() {
+        val continuity = DebugOverlayContinuity(maxSourceAgeMs = 2_001L)
+        continuity.update(listOf(box(0f)), 1L, 1_000L, 2_100L, animate = false)
+        assertTrue(continuity.render(2_100L).boxes.single().stale)
+        assertEquals(2_000L, continuity.render(3_000L).boxes.single().sourceAgeMs)
+        assertTrue(continuity.render(3_001L).boxes.isEmpty())
+    }
     @Test
     fun smallMovementInterpolatesOnDisplayTimeAndStopsAtObservedTarget() {
         val continuity = DebugOverlayContinuity()

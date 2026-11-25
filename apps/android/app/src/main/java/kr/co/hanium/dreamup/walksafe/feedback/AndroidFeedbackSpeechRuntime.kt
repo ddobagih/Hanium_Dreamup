@@ -64,7 +64,9 @@ internal class AndroidFeedbackSpeechRuntime(context: Context) : FeedbackSpeechRu
         return textToSpeech.speak(message, queueMode, params, utteranceId)
     }
 
-    override fun stop() { textToSpeech.stop() }
+    override fun stop() {
+        check(textToSpeech.stop() == TextToSpeech.SUCCESS) { "TTS stop was not acknowledged" }
+    }
     override fun shutdown() = textToSpeech.shutdown()
 
     /** Real engine observation for device tests; does not substitute ledger or terminal completion. */

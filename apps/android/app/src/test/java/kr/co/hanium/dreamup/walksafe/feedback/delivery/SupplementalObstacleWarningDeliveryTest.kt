@@ -33,10 +33,10 @@ class SupplementalObstacleWarningDeliveryTest {
     @Test fun checkedMeasurementNeedsFiniteConfidenceAndIndependentSameCaptureDepthButNotAStableTrack() {
         val f = fixture()
         val measured = f.measurement()
-        assertEquals(0.3f, measured.confidence.finalScore, 0f)
+        assertEquals(0.5f, measured.confidence.finalScore, 0f)
         for (rejected in listOf(
             measured.copy(validSampleCount = 0),
-            measured.copy(confidence = measured.confidence.copy(sourceQuality = .299f)),
+            measured.copy(confidence = measured.confidence.copy(sourceQuality = .499f)),
             measured.copy(confidence = measured.confidence.copy(sampleQuality = Float.NaN)),
             measured.copy(depthAvailability = kr.co.hanium.dreamup.walksafe.depth.DepthAvailability.PREDICTED),
             measured.copy(namedDisplayDepthContested = true),
@@ -146,6 +146,18 @@ class SupplementalObstacleWarningDeliveryTest {
         f.runtime.start(next.id)
         f.runtime.done(next.id)
         assertEquals(listOf(startedAt, startedAt + 3_000L), starts)
+    }
+
+    @Test fun structuredWarningCanFinishWithFreshSurfaceDistance() {
+        val f = fixture()
+        val measured = f.structured(MessageLevel.WARNING).copy(measuredSurfaceRangeM = 1.2f)
+        assertNotNull(f.publish(measured))
+        val warning = f.runtime.spoken.single()
+        f.runtime.start(warning.id)
+        f.runtime.done(warning.id)
+        assertEquals(listOf(warning.message, "카메라 기준 약 1점2미터, 감지된 표면까지입니다."),
+            f.runtime.spoken.map { it.message })
+        assertFalse(f.policy.obstacleSpeechAllowed(f.runtime.now))
     }
 
     @Test fun rawClassAndMissingMetricEvidenceCannotReachEitherObstacleSpeechRoute() {
@@ -327,7 +339,7 @@ class SupplementalObstacleWarningDeliveryTest {
     }
 
     private fun RiskFixture.measurement(): TrackedObjectDepth = deliveryRiskOutput().let { measured ->
-        measured.copy(riskDistanceM = 2.5f, confidence = measured.confidence.copy(sourceQuality = .3f),
+        measured.copy(riskDistanceM = 2.5f, confidence = measured.confidence.copy(sourceQuality = .5f),
             userFacing = UserFacingDepth(null, MessageLevel.WARNING, PROXIMITY_WARNING_MESSAGE),
             trackAgeFrames = 1, trackStableMs = 0L, depthReprojected = false,
             sourceObservedAtElapsedRealtimeMs = runtime.now,

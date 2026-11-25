@@ -175,11 +175,11 @@ class RouteCompassRawSensorReplayTest {
         replay.rotation(1_000L, pose(0.0), errorRad = -1f)
         replay.fallback(1_000L, pose(0.0))
         assertAngle(0.0, replay.observation(1_000L).degreesTrueNorth)
-        replay.raw(RouteCompassStream.MAGNETIC_FIELD, floatArrayOf(0f, -80f, -60f), 1_100L * NS_PER_MS)
+        replay.raw(RouteCompassStream.MAGNETIC_FIELD, floatArrayOf(0f, -128f, -96f), 1_100L * NS_PER_MS)
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY, replay.result(1_100L).reason)
         assertNull(replay.result(1_100L).observation)
         assertEquals(1_100L, replay.result(1_100L).checkEvidence!!.observedAtElapsedRealtimeMs)
-        assertEquals(100.0, replay.result(1_100L).checkEvidence!!.magneticFieldMicrotesla!!, 0.0001)
+        assertEquals(160.0, replay.result(1_100L).checkEvidence!!.magneticFieldMicrotesla!!, 0.0001)
         replay.fallback(1_200L, pose(0.0))
         assertEquals(1_200L, replay.observation(1_200L).observedAtElapsedRealtimeMs)
     }
@@ -190,7 +190,7 @@ class RouteCompassRawSensorReplayTest {
         replay.fallback(1_000L, pose(0.0))
         replay.observation(1_000L)
         replay.raw(RouteCompassStream.GRAVITY, floatArrayOf(0f, 9.80665f, 0f), 1_100L * NS_PER_MS)
-        replay.raw(RouteCompassStream.MAGNETIC_FIELD, floatArrayOf(0f, -80f, -60f), 1_100L * NS_PER_MS)
+        replay.raw(RouteCompassStream.MAGNETIC_FIELD, floatArrayOf(0f, -128f, -96f), 1_100L * NS_PER_MS)
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY, replay.result(1_100L).reason)
         assertNull(replay.result(1_100L).observation)
         replay.fallback(1_200L, pose(0.0))
@@ -212,7 +212,8 @@ class RouteCompassRawSensorReplayTest {
         assertEquals(1_300L, replay.state.latestMagneticAt())
         assertEquals(1_300L, replay.state.lastReceiptAt(RouteCompassStream.MAGNETIC_FIELD))
         assertEquals(50.0, replay.result(1_350L).checkEvidence!!.magneticFieldMicrotesla!!, 0.0001)
-        assertNull(replay.result(1_501L).observation)
+        assertEquals(1_000L, replay.observation(2_000L).observedAtElapsedRealtimeMs)
+        assertNull(replay.result(2_001L).observation)
     }
 
     @Test fun qualityCallbackAloneAndAnOldRawSampleCannotRecoverTheRotationCache() {

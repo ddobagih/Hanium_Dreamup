@@ -65,7 +65,7 @@ class RouteFacingBoundedClockRangeTest {
         assertTrue(RouteFacingGuidance.isUsableObservation(observation, 1_500L))
         assertNoNumericReference(RouteFacingGuidance.evaluate(0.0, observation, 1_500L))
         assertEquals(1_000L, observation.observedAtElapsedRealtimeMs)
-        assertEquals(1_500L, RouteFacingGuidance.observationValidUntilElapsedRealtimeMs(observation, 1_000L))
+        assertEquals(2_000L, RouteFacingGuidance.observationValidUntilElapsedRealtimeMs(observation, 1_000L))
     }
 
     @Test fun routeBearingUncertaintyIsIncludedRatherThanHiddenByRangeFormatting() {
@@ -91,7 +91,7 @@ class RouteFacingBoundedClockRangeTest {
 
     @Test fun magneticAnomalyKeepsItsEvidenceButCannotAuthorizeAnHourOrRange() {
         val measured = RouteCompassHeading.crossCheckMagneticField(rv(12f),
-            RouteCompassVectorSample(0.0, 0.0, -100.0, 1_000L, EarthOrientationAccuracy.HIGH),
+            RouteCompassVectorSample(0.0, 0.0, -151.0, 1_000L, EarthOrientationAccuracy.HIGH),
             ChestMountedGeomagneticReference(0.0, 0.0, 50.0), 1_000L)
         assertEquals(RouteCompassHeadingReason.VALID, measured.reason)
         assertTrue(requireNotNull(measured.observation).magneticFieldSuspect)
@@ -100,8 +100,8 @@ class RouteFacingBoundedClockRangeTest {
 
     @Test fun expiredFutureInvalidOrMissingObservationsStayNonNumeric() {
         val observation = requireNotNull(rv(12f).observation)
-        assertNominal(RouteFacingGuidance.evaluate(0.0, observation, 1_500L), 12)
-        assertNoNumericReference(RouteFacingGuidance.evaluate(0.0, observation, 1_501L))
+        assertNominal(RouteFacingGuidance.evaluate(0.0, observation, 2_000L), 12)
+        assertNoNumericReference(RouteFacingGuidance.evaluate(0.0, observation, 2_001L))
         assertNoNumericReference(RouteFacingGuidance.evaluate(0.0, observation, 999L))
         assertNoNumericReference(RouteFacingGuidance.evaluate(0.0, null, 1_000L))
         for (error in listOf(Float.NaN, -1f, 31f)) {

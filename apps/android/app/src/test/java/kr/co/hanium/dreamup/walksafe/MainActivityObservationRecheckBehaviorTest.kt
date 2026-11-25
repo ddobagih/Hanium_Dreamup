@@ -222,7 +222,7 @@ class MainActivityObservationRecheckBehaviorTest {
         val retainedCue = requireNotNull(early.speechCueToken)
         assertTrue(retainedCue.requiresFacingEvidence)
         assertEquals(1_150L, retainedCue.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_650L, retainedCue.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_150L, retainedCue.facingValidUntilElapsedRealtimeMs)
         assertEquals(10_500L, retainedCue.directionGraceDeadlineElapsedRealtimeMs)
         assertEquals(RouteDirectionGraceMode.GRACE_RETAINED, f.nav.currentDirectionGraceSnapshot()?.mode)
         assertEquals(10_500L, f.nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
@@ -280,7 +280,7 @@ class MainActivityObservationRecheckBehaviorTest {
                 f.nav.isInstructionCurrent(playing, 1_200L, f.good(1_150L).heading.observation))
             assertTrue(f.nav.isInstructionCompletionCurrent(playing, 1_200L))
             assertEquals(1_000L, playing.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-            assertEquals(1_500L, playing.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+            assertEquals(2_000L, playing.speechCueToken?.facingValidUntilElapsedRealtimeMs)
             assertFalse("Retention must not reserve a second copy of the playing action", f.nav.reserveInstruction(playing))
         }
     }

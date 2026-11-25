@@ -112,7 +112,7 @@ class RouteDirectionSessionFunctionalGraceTest {
         assertTrue(retained.message, retained.message.contains("약 12시 방향"))
         f.g.now = 2_100L; assertTrue(retained.current())
         assertEquals(1_000L, cue.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, cue.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, cue.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         assertEquals(2_700L, cue.speechCueToken?.directionGraceDeadlineElapsedRealtimeMs)
         f.g.now = 2_699L
         f.g.controller.retryCurrentNavigationSpeechAfterReady(f.g.now)
@@ -139,7 +139,7 @@ class RouteDirectionSessionFunctionalGraceTest {
     }
 
     @Test fun aNormalPacketStartsWithoutStoppingAcrossASoftFaultAndKeepsTheOriginalFixedDeadline() {
-        for (startAt in listOf(1_200L, 1_600L)) {
+        for (startAt in listOf(1_200L, 2_100L)) {
             val f = Fixture(); f.startPlaying()
             val normal = f.g.sent.single()
             // Native START runs before the sensor UI consumer; the event owns the 1100 receipt.
@@ -163,25 +163,25 @@ class RouteDirectionSessionFunctionalGraceTest {
     @Test fun aNormalPacketExpiredBeforeAnyFaultCannotBeRevivedButNewGraceCanRecoverAfterTheBoundedRetry() {
         val f = Fixture(); f.startPlaying()
         val normal = f.g.sent.single()
-        f.sample(1_600L, 31.0) // The original 1500 normal lease had already expired before BAD.
+        f.sample(2_100L, 31.0) // The original 2000 normal lease had already expired before BAD.
         f.g.validatingStarted = true
         assertFalse(normal.current())
         f.g.validatingStarted = false
         normal.failed()
-        assertEquals(3_001L, f.g.nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
+        assertEquals(3_501L, f.g.nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
         assertNull(f.g.nav.currentDirectionGraceSnapshot()?.authorizedCueRevision)
-        f.g.now = 1_850L
+        f.g.now = 2_350L
         val replacement = requireNotNull(f.g.nav.retryGuidance(f.g.now, f.g.heading.observation))
         assertEquals("route_guidance", replacement.reason)
         assertNotNull(replacement.speechCueToken?.directionGraceEpisodeId)
         assertEquals(1_000L, replacement.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, replacement.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, replacement.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         f.g.controller.tryDispatchRouteInstruction(replacement, f.g.epoch, f.g.heading)
         f.finishRecheckStatuses()
         f.g.validatingStarted = true
         assertTrue(f.g.sent.last().current())
         f.g.validatingStarted = false
-        assertEquals(3_001L, f.g.nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
+        assertEquals(3_501L, f.g.nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
     }
 
     @Test fun aRealTransportFailureStillKeepsItsTwoSecondBackoffDuringSensorGrace() {

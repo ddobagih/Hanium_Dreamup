@@ -44,7 +44,7 @@ class ClosestPointSpeechReviewTest {
         try {
             val action=f.startClosestPoint();f.connectCompassEvents();val before=f.native.stops
             val old:RouteSpeechCueToken=read(f.navigator,"pendingSpeechCue")
-            repeat(2){f.clock.advanceBy(300);f.headingTick(90.0,12.0)}
+            repeat(4){f.clock.advanceBy(300);f.headingTick(90.0,12.0)}
             assertTrue(f.clock.now>requireNotNull(old.facingValidUntilElapsedRealtimeMs))
             assertEquals(before,f.native.stops);f.native.start(action.id);assertEquals(before,f.native.stops)
             assertEquals(old,read<RouteSpeechCueToken>(f.navigator,"pendingSpeechCue"))

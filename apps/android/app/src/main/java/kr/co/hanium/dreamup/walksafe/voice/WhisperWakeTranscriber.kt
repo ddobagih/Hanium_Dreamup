@@ -130,6 +130,7 @@ internal class WhisperWakeTranscriber(
     }
     companion object {
         private const val TAG = "WhisperWakeTest"
-        private val nativeOwner = java.util.concurrent.Semaphore(1)
+        // JNI stores process-wide native contexts, shared with the VAD-only command recorder.
+        internal val nativeOwner = java.util.concurrent.Semaphore(1)
     }
 }

@@ -3,10 +3,14 @@ package kr.co.hanium.dreamup.walksafe.voice.input
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.RejectedExecutionException
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.network.*
+import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceState
 import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorDecisionToken
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionState
+import kr.co.hanium.dreamup.walksafe.voice.VoiceInputFailure
+import kr.co.hanium.dreamup.walksafe.voice.VoiceInputDiagnostics
 
 /** Owns one gateway recording/transcription/playback interaction and its temporary resources. */
 internal class GatewayVoiceCaptureController(
@@ -17,6 +21,7 @@ internal class GatewayVoiceCaptureController(
     private val presentation: VoiceInputPresentation,
     private val platform: GatewayVoicePlatform,
     private val scheduler: VoiceInputScheduler,
+    private val diagnostics: VoiceInputDiagnostics? = null,
 ) {
     private val gatewaySpeechNetworkGate = GatewaySpeechNetworkGate(gatewayEnvironment::networkState)
     private var gatewayVoiceRecorder: GatewayVoiceRecorder? = null
@@ -30,6 +35,7 @@ internal class GatewayVoiceCaptureController(
         val expectedWalkEpoch: WalkRuntimeEpoch,
         val expectedNavigationDecisionToken: RouteNavigatorDecisionToken?,
         val expectedPage: Enum<*>,
+        val candidatePage: DestinationSearchVoiceState.VoicePromptAttempt?,
     ) {
         // A retired process callback may only cancel this interaction's worker resources.
         @Volatile var uploadFile: File? = null
@@ -72,17 +78,10 @@ internal class GatewayVoiceCaptureController(
         }
     }
 
-    /** Explicit foreground button capture only; this is not a 길라잡이 wake-word listener. */
-    fun toggleGatewayVoiceCapture() {
-        if (gatewayVoiceRecorder?.isRecording == true) {
-            stopGatewayVoiceCapture()
-        } else {
-            startGatewayVoiceCapture()
-        }
-    }
-
+    /** Explicit foreground command capture only; this is not a 길라잡이 wake-word listener. */
     fun startGatewayVoiceCapture(): Boolean {
         if (activeGatewaySpeechInteraction != null || inputSession.recognitionActive()) return false
+        if (!environment.microphoneGranted()) return false
         if (!gatewayEnvironment.networkAllowed("server_speech")) return false
         val (session, sessionGeneration) = currentGatewaySpeechSessionOrNull() ?: return false
         val networkTicket = gatewaySpeechNetworkGate.capture() ?: return false
@@ -114,19 +113,25 @@ internal class GatewayVoiceCaptureController(
             expectedWalkEpoch = walk.epoch,
             expectedNavigationDecisionToken = environment.pendingNavigationDecisionToken(),
             expectedPage = environment.page().owner,
+            candidatePage = inputSession.heardDestinationPage(),
         )
         val recorder = platform.createRecorder(
             onLimitReached = { scheduler.runOnMain {
+                val current = isGatewaySpeechInteractionCurrent(active)
                 if (activeGatewaySpeechInteraction === active) {
                     cancelGatewaySpeechInteraction("recording_limit_exceeded")
-                    output.speakInteraction("녹음 제한을 넘어 명령을 실행하지 않았습니다. 짧게 다시 말씀해 주세요.")
+                    if (current) output.speakInteraction("녹음 제한을 넘어 명령을 실행하지 않았습니다. 짧게 다시 말씀해 주세요.")
                 }
             } },
             onSpeechEnded = { scheduler.runOnMain { stopGatewayVoiceCapture(interactionGeneration) } },
             onInputFailure = { failure -> scheduler.runOnMain {
                 if (activeGatewaySpeechInteraction !== active) return@runOnMain
-                inputSession.inputFailed(failure)
-                cancelGatewaySpeechInteraction("microphone_${failure.name.lowercase()}")
+                val current = isGatewaySpeechInteractionCurrent(active)
+                val microphoneBlocked = failure == VoiceInputFailure.SILENCED || failure == VoiceInputFailure.ROUTE_CHANGED
+                if (current && microphoneBlocked) inputSession.inputFailed(failure)
+                val reason = if (microphoneBlocked) "microphone_${failure.name.lowercase()}" else failure.name.lowercase()
+                cancelGatewaySpeechInteraction(reason)
+                if (!current) return@runOnMain
                 presentation.voiceStatus(failure.guidance)
                 output.speakInteraction(failure.guidance)
             } },
@@ -152,6 +157,7 @@ internal class GatewayVoiceCaptureController(
         presentation.voiceStatus("듣는 중입니다. 말씀이 끝나면 자동으로 전송합니다.")
         presentation.refreshControls(active = true)
         presentation.navigationStatus("voice=gateway_recording")
+        if (BuildConfig.DEBUG) diagnostics?.wake("event=SERVER_STT_RECORDING")
         return true
     }
 
@@ -162,6 +168,10 @@ internal class GatewayVoiceCaptureController(
             active.fence.interactionGeneration != expectedInteractionGeneration
         ) return
         val recorder = gatewayVoiceRecorder ?: return
+        if (!isGatewaySpeechInteractionCurrent(active)) {
+            cancelGatewaySpeechInteraction("gateway_capture_context_changed")
+            return
+        }
         gatewayVoiceRecorder = null
         inputSession.setRecordingInputActive(false)
         val audioFile = recorder.stop()
@@ -208,7 +218,10 @@ internal class GatewayVoiceCaptureController(
                 scheduler.runOnMain {
                     if (active.uploadFile === audioFile) active.uploadFile = null
                     if (active.speechCall === call) active.speechCall = null
-                    if (!isGatewaySpeechInteractionCurrent(active)) return@runOnMain
+                    if (!isGatewaySpeechInteractionCurrent(active)) {
+                        finishGatewaySpeechInteraction(active)
+                        return@runOnMain
+                    }
                     result.onSuccess { transcript ->
                         handleGatewaySpeechTranscript(active, transcript)
                     }.onFailure {
@@ -241,7 +254,7 @@ internal class GatewayVoiceCaptureController(
         presentation.voiceStatus("음성 명령을 로컬 안전 규칙으로 확인했습니다.")
         inputSession.recognized(RecognizedVoiceInput(listOf(speechTranscript.transcript),
             listOf(speechTranscript.acoustic.confidence.toFloat()), active.expectedNavigationDecisionToken,
-            false, "gateway_stt"))
+            false, "gateway_stt", gatewayCandidatePage = active.candidatePage))
     }
 
     fun speakGatewayInteractionOrLocalFallback(
@@ -338,7 +351,7 @@ internal class GatewayVoiceCaptureController(
         active: ActiveGatewaySpeechInteraction,
     ): Boolean {
         if (activeGatewaySpeechInteraction !== active) return false
-        if (!gatewaySpeechNetworkGate.isCurrent(active.networkTicket)) return false
+        if (!environment.microphoneGranted() || !gatewaySpeechNetworkGate.isCurrent(active.networkTicket)) return false
         val process = gatewayEnvironment.processSnapshot()
         return requireNotNull(environment.walkOrNull()).let { walk ->
             walk.epoch == active.expectedWalkEpoch &&

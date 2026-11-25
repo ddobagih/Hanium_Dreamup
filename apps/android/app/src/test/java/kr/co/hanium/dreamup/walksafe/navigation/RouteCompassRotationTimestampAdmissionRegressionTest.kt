@@ -60,11 +60,11 @@ class RouteCompassRotationTimestampAdmissionRegressionTest {
     }
 
     @Test
-    fun actualReceiptCannotExtendTheExistingFiveHundredMillisecondGuidanceLifetime() {
+    fun actualReceiptCannotExtendTheOneThousandMillisecondGuidanceLifetime() {
         val state = state()
-        state.rv(2_000L, 1_500L, 180.0)
-        assertEquals(1_000L, requireNotNull(state.evaluate(1_500L, reference).observation).observedAtElapsedRealtimeMs)
-        assertNull(state.evaluate(1_501L, reference).observation)
+        state.rv(2_500L, 2_000L, 180.0)
+        assertEquals(1_000L, requireNotNull(state.evaluate(2_000L, reference).observation).observedAtElapsedRealtimeMs)
+        assertNull(state.evaluate(2_001L, reference).observation)
     }
 
     @Test
@@ -79,14 +79,14 @@ class RouteCompassRotationTimestampAdmissionRegressionTest {
 
     @Test
     fun impossibleLowQualityMeasurementCannotRefreshAnExistingRecoveryEpisode() {
-        listOf(-1L, 2_000L).forEach { impossibleAtMs ->
+        listOf(-1L, 3_000L).forEach { impossibleAtMs ->
             val state = state(allStreams)
             state.rv(1_100L, 1_100L, 20.0, EarthOrientationAccuracy.LOW)
-            state.checkedFallback(1_601L)
-            val before = requireNotNull(state.evaluate(1_601L, reference).observation?.fallbackRecoveryEpisode)
-            state.rv(impossibleAtMs, 1_700L, 180.0, EarthOrientationAccuracy.LOW)
-            state.checkedFallback(1_700L)
-            val after = requireNotNull(state.evaluate(1_700L, reference).observation?.fallbackRecoveryEpisode)
+            state.checkedFallback(2_101L)
+            val before = requireNotNull(state.evaluate(2_101L, reference).observation?.fallbackRecoveryEpisode)
+            state.rv(impossibleAtMs, 2_200L, 180.0, EarthOrientationAccuracy.LOW)
+            state.checkedFallback(2_200L)
+            val after = requireNotNull(state.evaluate(2_200L, reference).observation?.fallbackRecoveryEpisode)
             assertEquals(before, after)
             assertEquals(1_100L, after.startedAtElapsedRealtimeMs)
             assertEquals(1_100L, after.lastRejectedAtElapsedRealtimeMs)
@@ -99,8 +99,8 @@ class RouteCompassRotationTimestampAdmissionRegressionTest {
         assertEquals(EarthOrientationAccuracy.LOW, state.rv(1_100L, 1_100L, 20.0, EarthOrientationAccuracy.LOW))
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_MISSING, state.evaluate(1_100L, reference).reason)
         assertNull(state.evaluate(1_100L, reference).observation)
-        state.checkedFallback(1_601L)
-        val episode = requireNotNull(state.evaluate(1_601L, reference).observation?.fallbackRecoveryEpisode)
+        state.checkedFallback(2_101L)
+        val episode = requireNotNull(state.evaluate(2_101L, reference).observation?.fallbackRecoveryEpisode)
         assertEquals(1_100L, episode.startedAtElapsedRealtimeMs)
         assertEquals(1_100L, episode.lastRejectedAtElapsedRealtimeMs)
     }
@@ -125,9 +125,9 @@ class RouteCompassRotationTimestampAdmissionRegressionTest {
         val state = state(allStreams)
         assertNull(state.onRotationVector(1, null, 5f, 1_100L, EarthOrientationAccuracy.LOW, 1_100L))
         assertEquals(RouteCompassHeadingReason.INVALID_ROTATION, state.evaluate(1_100L, reference).reason)
-        state.checkedFallback(1_601L)
+        state.checkedFallback(2_101L)
         assertEquals(1_100L,
-            requireNotNull(state.evaluate(1_601L, reference).observation?.fallbackRecoveryEpisode).lastRejectedAtElapsedRealtimeMs)
+            requireNotNull(state.evaluate(2_101L, reference).observation?.fallbackRecoveryEpisode).lastRejectedAtElapsedRealtimeMs)
     }
 
     @Test
@@ -206,8 +206,8 @@ class RouteCompassRotationTimestampAdmissionRegressionTest {
     private fun assertImpossibleLowCannotStartRecovery(impossibleAtMs: Long) {
         val state = state(allStreams)
         assertNull(state.rv(impossibleAtMs, 1_100L, 180.0, EarthOrientationAccuracy.LOW))
-        state.checkedFallback(1_601L)
-        val fallback = requireNotNull(state.evaluate(1_601L, reference).observation)
+        state.checkedFallback(2_101L)
+        val fallback = requireNotNull(state.evaluate(2_101L, reference).observation)
         assertEquals(RouteFacingSource.GRAVITY_MAGNETIC, fallback.source)
         assertNull(fallback.fallbackRecoveryEpisode)
     }

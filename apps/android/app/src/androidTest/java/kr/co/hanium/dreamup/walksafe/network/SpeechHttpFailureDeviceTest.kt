@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
+import kr.co.hanium.dreamup.walksafe.voice.CommandSpeechClip
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,6 +40,24 @@ class SpeechHttpFailureDeviceTest {
     }
     private fun report(value: String) = InstrumentationRegistry.getInstrumentation().sendStatus(
         0, Bundle().apply { putString("stream", "SPEECH_HTTP $value\n") })
+
+    @Test fun pcmWaveUsesItsOwnContentTypeAndExactFixedLength() {
+        val file = File.createTempFile("command-wave-test-", ".wav", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+        try {
+            val clip = CommandSpeechClip()
+            assertTrue(clip.append(ShortArray(64_000)))
+            clip.writeWave(file)
+            clip.clear()
+            Server(200, body().toString(), maxRequestBytes = 128_044).use { server ->
+                assertTrue(call(server, file).execute().acoustic.executionAllowed)
+                server.finished()
+                assertEquals(128_044, server.requestBytes)
+                assertTrue(server.requestHeader.contains("Content-Type: audio/wav", ignoreCase = true))
+            }
+        } finally {
+            assertTrue(file.delete())
+        }
+    }
 
     @Test fun validAndAcousticallyRejectedRepliesPreserveTheirDistinctOutcomes() = fixture { file ->
         for (allowed in listOf(true, false)) Server(200, body(allowed).toString()).use { server ->
@@ -238,7 +257,9 @@ class SpeechHttpFailureDeviceTest {
         private val gate: CountDownLatch? = null,
         private val rawResponse: ByteArray? = null,
         private val pauseAfterBodyBytes: Int? = null,
-        private val allowEarlyDisconnect: Boolean = false) : AutoCloseable {
+        private val allowEarlyDisconnect: Boolean = false,
+        private val maxRequestBytes: Int = 1024,
+    ) : AutoCloseable {
         private val socket = ServerSocket().apply {
             bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0)); soTimeout = 10_000
         }
@@ -256,8 +277,13 @@ class SpeechHttpFailureDeviceTest {
                 }
                 requestHeader = head.toString("US-ASCII")
                 val size = requestHeader.lineSequence().first { it.startsWith("Content-Length:", true) }
-                    .substringAfter(':').trim().toInt(); check(size in 0..1024)
-                repeat(size) { check(input.read() >= 0); requestBytes++ }
+                    .substringAfter(':').trim().toInt(); check(size in 0..maxRequestBytes)
+                val buffer = ByteArray(8192)
+                while (requestBytes < size) {
+                    val read = input.read(buffer, 0, minOf(buffer.size, size - requestBytes))
+                    check(read > 0)
+                    requestBytes += read
+                }
                 received.countDown(); check(gate?.await(10, TimeUnit.SECONDS) != false)
                 val bytes = body.toByteArray()
                 try {

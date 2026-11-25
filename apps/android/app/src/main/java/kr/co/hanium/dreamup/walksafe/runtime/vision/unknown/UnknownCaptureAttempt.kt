@@ -6,6 +6,7 @@ import kr.co.hanium.dreamup.walksafe.inference.InferenceLoadObservation
 import kr.co.hanium.dreamup.walksafe.inference.InferencePacingTicket
 import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointCaptureLease
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
+import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
 
 /** One submitted capture, independent of its context history and any later tactile publication. */
 internal class UnknownCaptureAttempt(
@@ -13,6 +14,7 @@ internal class UnknownCaptureAttempt(
     val ticket: InferencePacingTicket,
     private val pacing: AdaptiveInferencePacingPolicy,
 ) {
+    val admissionFence = FastSamRuntimeService.AdmissionFence()
     private var terminal = false
     private var consuming = false
     private var leaseRetired = false
@@ -35,6 +37,7 @@ internal class UnknownCaptureAttempt(
 
     /** Invalidation withdraws capture authority immediately, while native consumption may drain. */
     fun retireCaptureLease(): Boolean {
+        admissionFence.retire()
         val owned = synchronized(this) {
             leaseRetired = true
             lease.also { lease = null }

@@ -103,10 +103,10 @@ class RouteNavigatorOrderedAlignmentTest {
 
     @Test fun staleCompassStillSuppressesClockEvenWhenTheOrderedRouteTargetIsKnown() {
         val navigator = navigator(route(point(0.0), point(90.0)), fix(0.0))
-        val waiting = navigator.update(fix(0.0), 1_000, false, facingObservation = facing(90.0, 499))
+        val waiting = navigator.update(fix(0.0), 1_500, false, facingObservation = facing(90.0, 499))
         assertEquals("guidance_facing_recheck_wait", waiting.reason)
         assertNull(waiting.instruction)
-        val update = requireNotNull(navigator.retryGuidance(2_500L, facing(90.0, 499)))
+        val update = requireNotNull(navigator.retryGuidance(3_000L, facing(90.0, 499)))
         assertNoClock(update)
         assertNotNull(update.routeAlignmentDiagnostic?.bearingDegreesTrueNorth)
         assertTrue(update.instruction?.contains("사용자 방향을 확인할 수 없어 다음 방향 안내를 보류합니다") == true)
@@ -201,7 +201,7 @@ class RouteNavigatorOrderedAlignmentTest {
         assertTrue(waiting.instruction?.contains("걸어갈 수 있는 통로는 확인되지 않았습니다") == true)
         assertNull(connector.currentAcceptedRouteMatchFor(1_000L))
         assertTrue(connector.isInstructionCurrent(waiting, 1_000, facing(180.0)))
-        assertFalse(connector.isInstructionCurrent(waiting, 1_501, facing(180.0)))
+        assertFalse(connector.isInstructionCurrent(waiting, 2_001, facing(180.0)))
         val update = requireNotNull(connector.retryGuidance(2_500L, facing(180.0, 2_500L)))
         // The closest projection is directly south of the unchanged fix: heading 180 is 12 o'clock.
         assertClock(12, update)

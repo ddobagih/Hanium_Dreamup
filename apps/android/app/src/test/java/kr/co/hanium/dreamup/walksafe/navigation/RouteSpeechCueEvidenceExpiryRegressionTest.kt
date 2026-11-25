@@ -23,11 +23,11 @@ class RouteSpeechCueEvidenceExpiryRegressionTest {
             assertEquals(navigator.currentRouteId(), token.routeId)
             assertTrue(token.requiresFacingEvidence)
             assertEquals(1_000L, token.facingObservedAtElapsedRealtimeMs)
-            assertEquals(1_500L, token.facingValidUntilElapsedRealtimeMs)
+            assertEquals(2_000L, token.facingValidUntilElapsedRealtimeMs)
             assertTrue(navigator.reserveInstruction(offered))
-            assertFalse("original observation=1000, generated=$generatedAt, playback=1600",
-                navigator.isInstructionCurrent(offered, 1_600L, facing(1_600L)))
-            assertFalse(navigator.isInstructionCurrent(offered, 1_501L, facing(1_501L)))
+            assertFalse("original observation=1000, generated=$generatedAt, playback=2100",
+                navigator.isInstructionCurrent(offered, 2_100L, facing(2_100L)))
+            assertFalse(navigator.isInstructionCurrent(offered, 2_001L, facing(2_001L)))
         }
     }
 
@@ -35,24 +35,24 @@ class RouteSpeechCueEvidenceExpiryRegressionTest {
     fun expiredUnreservedCueIsRegeneratedFromFreshEvidenceWithANewToken() {
         val navigator = navigator()
         val offered = navigator.update(fix(1_000L), 1_000L, false, facingObservation = facing(1_000L))
-        val regenerated = requireNotNull(navigator.retryGuidance(1_600L, facing(1_600L)))
+        val regenerated = requireNotNull(navigator.retryGuidance(2_100L, facing(2_100L)))
         assertNotNull(regenerated.instruction)
         assertNotEquals("a new observation must generate a new cue rather than relabel the old cue",
             offered.speechCueToken, regenerated.speechCueToken)
-        assertFalse(navigator.isInstructionCurrent(offered, 1_600L, facing(1_600L)))
+        assertFalse(navigator.isInstructionCurrent(offered, 2_100L, facing(2_100L)))
         assertTrue(navigator.reserveInstruction(regenerated))
-        assertTrue(navigator.isInstructionCurrent(regenerated, 1_600L, facing(1_600L)))
+        assertTrue(navigator.isInstructionCurrent(regenerated, 2_100L, facing(2_100L)))
     }
 
     @Test
-    fun originalObservationRemainsValidAtTheInclusive500MillisecondBoundary() {
+    fun originalObservationRemainsValidAtTheInclusive1000MillisecondBoundary() {
         for (generatedAt in listOf(1_000L, 1_200L)) {
             val navigator = navigator()
             val offered = navigator.update(fix(generatedAt), generatedAt, false,
                 facingObservation = facing(1_000L))
             assertTrue(navigator.reserveInstruction(offered))
-            assertTrue("original observation=1000, generated=$generatedAt, playback=1500",
-                navigator.isInstructionCurrent(offered, 1_500L, facing(1_500L)))
+            assertTrue("original observation=1000, generated=$generatedAt, playback=2000",
+                navigator.isInstructionCurrent(offered, 2_000L, facing(2_000L)))
         }
     }
 
@@ -100,16 +100,16 @@ class RouteSpeechCueEvidenceExpiryRegressionTest {
         val offered = navigator.update(fix(1_000L), 1_000L, false, facingObservation = facing(800L))
         val token = requireNotNull(offered.speechCueToken)
         assertEquals(800L, token.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_300L, token.facingValidUntilElapsedRealtimeMs)
+        assertEquals(1_800L, token.facingValidUntilElapsedRealtimeMs)
         val stillOffered = requireNotNull(navigator.retryGuidance(1_200L, facing(1_200L)))
         assertEquals(token, stillOffered.speechCueToken)
-        assertTrue(navigator.isInstructionCurrent(stillOffered, 1_300L, facing(1_300L)))
-        assertFalse(navigator.isInstructionCurrent(stillOffered, 1_301L, facing(1_301L)))
-        val regenerated = requireNotNull(navigator.retryGuidance(1_301L, facing(1_301L)))
+        assertTrue(navigator.isInstructionCurrent(stillOffered, 1_800L, facing(1_800L)))
+        assertFalse(navigator.isInstructionCurrent(stillOffered, 1_801L, facing(1_801L)))
+        val regenerated = requireNotNull(navigator.retryGuidance(1_801L, facing(1_801L)))
         assertNotEquals(token, regenerated.speechCueToken)
-        assertEquals(1_301L, regenerated.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_801L, regenerated.speechCueToken?.facingValidUntilElapsedRealtimeMs)
-        assertTrue(navigator.isInstructionCurrent(regenerated, 1_301L, facing(1_301L)))
+        assertEquals(1_801L, regenerated.speechCueToken?.facingObservedAtElapsedRealtimeMs)
+        assertEquals(2_801L, regenerated.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertTrue(navigator.isInstructionCurrent(regenerated, 1_801L, facing(1_801L)))
     }
 
     @Test
@@ -117,11 +117,11 @@ class RouteSpeechCueEvidenceExpiryRegressionTest {
         val missing = RouteSpeechCueToken(1L, 1L, null, -1)
         assertFalse(missing.hasCurrentFacingEvidence(1_000L))
         val valid = missing.copy(facingObservedAtElapsedRealtimeMs = 1_000L,
-            facingValidUntilElapsedRealtimeMs = 1_500L)
+            facingValidUntilElapsedRealtimeMs = 2_000L)
         assertTrue(valid.hasCurrentFacingEvidence(1_000L))
         assertFalse(valid.copy(facingObservedAtElapsedRealtimeMs = 1_001L).hasCurrentFacingEvidence(1_000L))
         assertFalse(valid.copy(facingValidUntilElapsedRealtimeMs = Long.MAX_VALUE).hasCurrentFacingEvidence(1_000L))
-        assertFalse(valid.copy(facingValidUntilElapsedRealtimeMs = 3_000L).hasCurrentFacingEvidence(1_600L))
+        assertFalse(valid.copy(facingValidUntilElapsedRealtimeMs = 3_000L).hasCurrentFacingEvidence(2_100L))
     }
 
     @Test

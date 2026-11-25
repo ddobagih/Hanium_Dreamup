@@ -50,7 +50,7 @@ class RouteNavigatorBoundedClockFlowTest {
         assertFalse(nav.isDirectionRecheckPending())
     }
 
-    @Test fun nominalClockOwnsTheOriginalFiveHundredMillisecondStartDeadline() {
+    @Test fun nominalClockOwnsTheOriginalOneThousandMillisecondStartDeadline() {
         val nav = navigator()
         val original = rv(800L, 12f)
         warmNominal(nav, original)
@@ -58,16 +58,16 @@ class RouteNavigatorBoundedClockFlowTest {
         assertNominal(cue, 12)
         val token = requireNotNull(cue.speechCueToken)
         assertEquals(800L, token.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_300L, token.facingValidUntilElapsedRealtimeMs)
+        assertEquals(1_800L, token.facingValidUntilElapsedRealtimeMs)
         assertTrue(nav.reserveInstruction(cue))
-        assertTrue(nav.isInstructionCurrent(cue, 1_300L, rv(1_300L, 12f)))
-        assertFalse(nav.isInstructionCurrent(cue, 1_301L, rv(1_301L, 12f)))
+        assertTrue(nav.isInstructionCurrent(cue, 1_800L, rv(1_800L, 12f)))
+        assertFalse(nav.isInstructionCurrent(cue, 1_801L, rv(1_801L, 12f)))
         assertFalse("Fresh supporting observations are not invalidated by an old token deadline",
-            nav.hasInvalidatedDirectionClaim(1_301L, rv(1_301L, 12f)))
-        val playing = requireNotNull(nav.retryGuidance(1_301L, rv(1_301L, 12f)))
+            nav.hasInvalidatedDirectionClaim(1_801L, rv(1_801L, 12f)))
+        val playing = requireNotNull(nav.retryGuidance(1_801L, rv(1_801L, 12f)))
         assertEquals("guidance_in_flight", playing.reason)
         assertFalse(playing.cancelStaleNavigationSpeech)
-        assertEquals(1_300L, token.facingValidUntilElapsedRealtimeMs)
+        assertEquals(1_800L, token.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test fun queuedNominalClockAllowsFreshSameClockIncludingReportedPrecision() {
@@ -119,7 +119,7 @@ class RouteNavigatorBoundedClockFlowTest {
         assertFalse(requireNotNull(nav.retryGuidance(1_101L, confirmed)).cancelStaleNavigationSpeech)
         assertFalse(nav.isInstructionCurrent(cue, 1_101L, confirmed))
         assertEquals(1_000L, cue.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, cue.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, cue.speechCueToken?.facingValidUntilElapsedRealtimeMs)
     }
 
     @Test fun sameConfirmedNominalClockPreservesPlayingReportedClockAndSupportsItsQueuedStart() {
@@ -148,7 +148,7 @@ class RouteNavigatorBoundedClockFlowTest {
         assertTrue(nav.isInstructionCurrent(exact, 1_101L, confirmed))
         assertTrue(nav.isInstructionCompletionCurrent(exact, 1_101L))
         assertEquals(1_000L, exact.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(1_500L, exact.speechCueToken?.facingValidUntilElapsedRealtimeMs)
+        assertEquals(2_000L, exact.speechCueToken?.facingValidUntilElapsedRealtimeMs)
         nav.acknowledgeInstruction(exact, 1_101L)
         assertFalse(nav.isInstructionCompletionCurrent(exact, 1_101L))
         assertNominal(requireNotNull(nav.currentGuidance(1_102L, rv(1_102L, 12f))), 12)
@@ -245,8 +245,8 @@ class RouteNavigatorBoundedClockFlowTest {
 
     @Test fun magneticRecoveryQueuedStartIsRejectedWhenConfirmedNominalClockArrives() {
         val nav = navigator()
-        assertEquals("guidance_facing_recheck_wait", update(nav, 1_000L, magneticRange(1_000L, 100.0).observation).reason)
-        val anomalous = magneticRange(2_500L, 100.0)
+        assertEquals("guidance_facing_recheck_wait", update(nav, 1_000L, magneticRange(1_000L, 160.0).observation).reason)
+        val anomalous = magneticRange(2_500L, 160.0)
         val recovery = update(nav, 2_500L, anomalous.observation)
         assertTrue(requireNotNull(recovery.instruction).contains("자기장 영향"))
         assertEquals(RouteFacingExpression.UNKNOWN, recovery.facingDiagnostic?.expression)
@@ -277,8 +277,8 @@ class RouteNavigatorBoundedClockFlowTest {
 
     @Test fun completedMagneticRecoveryDoesNotDelayTheConfirmedNominalClock() {
         val nav = navigator()
-        assertEquals("guidance_facing_recheck_wait", update(nav, 1_000L, magneticRange(1_000L, 100.0).observation).reason)
-        val anomalous = magneticRange(2_500L, 100.0)
+        assertEquals("guidance_facing_recheck_wait", update(nav, 1_000L, magneticRange(1_000L, 160.0).observation).reason)
+        val anomalous = magneticRange(2_500L, 160.0)
         val recovery = update(nav, 2_500L, anomalous.observation)
         assertTrue(requireNotNull(recovery.instruction).contains("자기장 영향"))
         assertTrue(nav.reserveInstruction(recovery))
@@ -337,7 +337,7 @@ class RouteNavigatorBoundedClockFlowTest {
             RouteCompassVectorSample(0.0, 0.0, -fieldMicrotesla, at, EarthOrientationAccuracy.HIGH),
             ChestMountedGeomagneticReference(0.0, 0.0, 50.0), at)
         assertEquals(RouteCompassHeadingReason.VALID, checked.reason)
-        assertEquals(fieldMicrotesla == 100.0, requireNotNull(checked.observation).magneticFieldSuspect)
+        assertEquals(fieldMicrotesla > 150.0, requireNotNull(checked.observation).magneticFieldSuspect)
         return checked
     }
 

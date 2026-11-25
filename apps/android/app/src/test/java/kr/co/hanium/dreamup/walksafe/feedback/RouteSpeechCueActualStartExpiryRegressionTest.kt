@@ -27,7 +27,7 @@ class RouteSpeechCueActualStartExpiryRegressionTest {
         val old = f.offer()
         assertEquals(NavigationSpeechDispatchResult.ACCEPTED, f.submit(old))
         val oldId = f.runtime.spoken.last().id
-        f.runtime.advance(600L)
+        f.runtime.advance(1_100L)
         // The validator obtains a fresh same-direction observation at the actual engine start.
         f.runtime.start(oldId)
         assertEquals("a fresh observation must not extend the original cue", 1, f.cancelled)
@@ -54,12 +54,12 @@ class RouteSpeechCueActualStartExpiryRegressionTest {
     }
 
     @Test
-    fun startAtThe500MillisecondBoundaryMayFinishAfterExpiryWithoutBeingRestarted() {
+    fun startAtThe1000MillisecondBoundaryMayFinishAfterExpiryWithoutBeingRestarted() {
         val f = Fixture()
         val offered = f.offer()
         assertEquals(NavigationSpeechDispatchResult.ACCEPTED, f.submit(offered))
         val id = f.runtime.spoken.last().id
-        f.runtime.advance(500L)
+        f.runtime.advance(1_000L)
         f.runtime.start(id)
         assertEquals(0, f.cancelled)
         f.runtime.advance(100L)

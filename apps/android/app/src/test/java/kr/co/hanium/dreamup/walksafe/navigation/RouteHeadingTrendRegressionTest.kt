@@ -174,7 +174,7 @@ class RouteHeadingTrendRegressionTest {
     @Test fun currentAnomalyStaleFutureAndRollbackCannotSupplyARepresentative() {
         for ((observation, now) in listOf(
             sample(0.0, 1000L).copy(magneticFieldSuspect = true) to 1000L,
-            sample(0.0, 1000L) to 1501L, sample(0.0, 1100L) to 1000L,
+            sample(0.0, 1000L) to 2001L, sample(0.0, 1100L) to 1000L,
             sample(0.0, -1L) to 1000L)) {
             assertNull(RouteHeadingTrend().observe(observation, now))
         }
@@ -221,6 +221,6 @@ class RouteHeadingTrendRegressionTest {
         val result = RouteFacingGuidance.evaluate(0.0, raw.copy(headingTrend = fake), 1000L)
         assertEquals(RouteFacingDirection.FRONT, result.direction)
         assertFalse(fake.isBoundTo(raw))
-        assertNull(RouteFacingGuidance.evaluate(0.0, raw.copy(headingTrend = fake), 1501L).clockHour)
+        assertNull(RouteFacingGuidance.evaluate(0.0, raw.copy(headingTrend = fake), 2001L).clockHour)
     }
 }

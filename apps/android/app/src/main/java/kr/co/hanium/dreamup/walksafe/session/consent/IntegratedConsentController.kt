@@ -1272,6 +1272,9 @@ internal class IntegratedConsentController(
                         return@execute
                     }
                     val confirmation = call.execute()
+                    if (expectedMutation != null &&
+                        (confirmation == null || !expectedMutation.isExactNewerConfirmation(confirmation))
+                    ) throw IntegratedConsentProtocolException()
                     if (
                         !claimIntegratedConsentCallCompletion(generation, call) ||
                         !isCurrentIntegratedConsentSession(expectedSession, processGeneration)
@@ -1329,6 +1332,9 @@ internal class IntegratedConsentController(
                         synchronized(integratedConsentLock) {
                             generation == integratedConsentRequestGeneration &&
                                 confirmation != null &&
+                                (expectedMutation == null ||
+                                    (pendingIntegratedConsentMutation == expectedMutation &&
+                                        isCurrentIntegratedConsentMutation(expectedMutation, expectedSession))) &&
                                 (
                                     expectedClientRevision == null ||
                                         confirmation.clientRevision == expectedClientRevision

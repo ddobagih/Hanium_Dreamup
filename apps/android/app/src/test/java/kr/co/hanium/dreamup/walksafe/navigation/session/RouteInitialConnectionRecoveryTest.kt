@@ -84,6 +84,52 @@ class RouteInitialConnectionRecoveryTest {
         assertTrue(f.run.navigator.hasRoute())
     }
 
+    @Test fun approvedResumeWithOpenGateButNoOriginWaitsForANewerFix() {
+        val f = Fixture()
+        f.startApprovedResume(originAvailable = false)
+        assertTrue(f.statuses.last().contains("resume_request_pending"))
+        assertNull(f.controller.explicitStart)
+        assertFalse(f.run.navigator.hasRoute())
+
+        f.originAvailable = true
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals("A cached fix from before the wait must not start a route", 1, f.transportCalls)
+
+        f.now += 200
+        f.location = f.fix.copy(latitude = f.fix.latitude + 0.00001, elapsedRealtimeMs = f.now)
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals(2, f.transportCalls)
+        assertEquals(f.location?.latitude, f.requestedOrigins.last().latitude)
+        assertTrue(f.statuses.last().contains("reason=walk_resume"))
+        f.runWorker(); f.runUi()
+        assertFalse(f.run.navigator.hasRoute())
+        f.runIo(); f.runUi()
+        assertTrue(f.run.navigator.hasRoute())
+    }
+
+    @Test fun aSecondGpsRefusalAfterResumeRetryRequiresANewUserAction() {
+        val f = Fixture()
+        f.startApprovedResume()
+        f.beforeResponse = { f.outputsAllowed = false }
+        f.runWorker(); f.runUi()
+        assertTrue(f.statuses.last().contains("resume_request_pending"))
+
+        f.outputsAllowed = true
+        f.now += 200
+        f.location = f.fix.copy(elapsedRealtimeMs = f.now)
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals(3, f.transportCalls)
+        f.runWorker(); f.runUi()
+        assertTrue(f.statuses.last().contains("explicit_start_required"))
+
+        f.outputsAllowed = true
+        f.now += 200
+        f.location = f.fix.copy(elapsedRealtimeMs = f.now)
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals(3, f.transportCalls)
+        assertFalse(f.run.navigator.hasRoute())
+    }
+
     @Test fun approvedResumeCannotSpendAMoreRecentGpsFixAfterGatewayGenerationChanges() {
         val f = Fixture()
         f.startApprovedResume()
@@ -297,7 +343,7 @@ class RouteInitialConnectionRecoveryTest {
         assertTrue(f.spoken.isEmpty())
     }
 
-    private fun Fixture.startApprovedResume(gpsAllowed: Boolean = true) {
+    private fun Fixture.startApprovedResume(gpsAllowed: Boolean = true, originAvailable: Boolean = true) {
         prepareArchive()
         controller.requestRoute(destination, "user_destination", true)
         runWorker(); runUi(); runIo(); runUi()
@@ -323,8 +369,9 @@ class RouteInitialConnectionRecoveryTest {
         runIo(); runUi()
         val resumedEpoch = requireNotNull(lifecycle.currentRuntimeEpochOrNull())
         outputsAllowed = gpsAllowed
+        this.originAvailable = originAvailable
         controller.completeAdmittedResume(resumedEpoch, publishCompletion = {})
-        assertEquals(if (gpsAllowed) 2 else 1, transportCalls)
+        assertEquals(if (gpsAllowed && originAvailable) 2 else 1, transportCalls)
     }
 
     private fun disconnected(): Fixture {
@@ -375,6 +422,7 @@ class RouteInitialConnectionRecoveryTest {
             else TrustedLocation(destination.latitude - 100.0 / 111_194.92664455874,
                 destination.longitude, 5f, (initialNow - 100L).coerceAtLeast(0L))
         var location: TrustedLocation? = fix
+        var originAvailable = true
         val selected = initialDestination ?: DestinationSearchResult("destination", "목적지", destination, null, null, null, null)
         val session = initialSession ?: GatewayFieldSession.longLivedSession("https://gateway.example.test", "actor_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "route-controller-device", "route-controller-family", 1L, "walksafe_field_session=v2.route-controller", "route-controller-refresh", Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE)
@@ -444,7 +492,7 @@ class RouteInitialConnectionRecoveryTest {
                 override val locationPermissionReady get() = permissionReady
                 override val selectedDestination get() = if (selectionOverridden) selectedCurrent else selected
                 override val guidancePage get() = page
-                override val currentLocation get() = location
+                override val currentLocation get() = location.takeIf { originAvailable }
                 override val latestTrustedLocation get() = location
                 override val latestRawLocation get() = location
                 override val positionPaused = false

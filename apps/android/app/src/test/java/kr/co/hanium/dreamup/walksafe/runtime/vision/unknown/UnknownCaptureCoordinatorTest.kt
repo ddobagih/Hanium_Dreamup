@@ -3,6 +3,7 @@ package kr.co.hanium.dreamup.walksafe.runtime.vision.unknown
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.CountDownLatch
 import java.nio.ByteBuffer
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownObjectDepthPipeline
@@ -318,6 +319,54 @@ class UnknownCaptureCoordinatorTest {
         } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
     }
 
+    @Test fun recoveryYieldsToHeatBeforeDispatchAndCanRetryAfterItsBoundedInterval() {
+        val f = Fixture(nativeEnabled = true, queueFrames = true, allowSubmission = true)
+        val service = f.startService()
+        try {
+            f.execution = UnknownCaptureExecutionObservation(false, AuxiliaryInferenceAdmission.LOAD_RECOVERY)
+            f.queueCapture(service, 0L)
+            assertTrue(f.coordinator.blocksPrimaryAdmission)
+            f.execution = UnknownCaptureExecutionObservation(true, AuxiliaryInferenceAdmission.THERMAL_HOLD)
+            f.tasks.removeAt(0).run()
+            assertFalse(f.coordinator.blocksPrimaryAdmission)
+            assertEquals(0L, service.stats().admitted)
+            f.execution = UnknownCaptureExecutionObservation(false, AuxiliaryInferenceAdmission.LOAD_RECOVERY)
+            f.queueCapture(service, 2_999L)
+            f.tasks.removeAt(0).run()
+            assertEquals(1, f.evidenceCopies)
+            f.queueCapture(service, 3_000L)
+            assertTrue(f.coordinator.blocksPrimaryAdmission)
+            assertEquals(2, f.evidenceCopies)
+        } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
+    }
+
+    @Test fun aRetiredRecoveryStillBlocksPrimaryUntilItsDispatchedConsumerDrains() {
+        val f = Fixture(nativeEnabled = true, queueFrames = true, allowSubmission = true)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        f.beforeNativeReturn = { entered.countDown(); assertTrue(release.await(3, TimeUnit.SECONDS)) }
+        val service = f.startService()
+        try {
+            f.execution = UnknownCaptureExecutionObservation(false, AuxiliaryInferenceAdmission.LOAD_RECOVERY)
+            f.queueCapture(service, 0L)
+            f.tasks.removeAt(0).run()
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            f.coordinator.invalidateUnknownObjectObservations()
+            assertFalse(f.coordinator.frameCopyInFlight)
+            assertTrue(f.coordinator.blocksPrimaryAdmission)
+            val drained = service.consumerIdleFuture()
+            assertFalse(drained.isDone)
+            release.countDown()
+            drained.get(3, TimeUnit.SECONDS)
+            assertFalse(f.coordinator.blocksPrimaryAdmission)
+            assertEquals(0L, service.stats().cpuPostCompleted)
+        } finally {
+            release.countDown()
+            f.services.closeActiveForDetector()
+            service.releasedFuture().get(3, TimeUnit.SECONDS)
+        }
+    }
+
     private class Fixture(private val nativeEnabled: Boolean = false, queueFrames: Boolean = false,
         private val allowSubmission: Boolean = false, private val measuredMask: Boolean = false,
         private val regionalSurface: Boolean = false,
@@ -336,13 +385,17 @@ class UnknownCaptureCoordinatorTest {
         var geometryVersion = 2L
         var feedbackGeneration = 3
         val postedRisk = mutableListOf<Pair<UnknownObjectFeedbackBatch, () -> Boolean>>()
+        var execution = UnknownCaptureExecutionObservation(false)
+        var beforeNativeReturn: (() -> Unit)? = null
         val mainCallbacks = mutableListOf<() -> Unit>()
         val tasks = mutableListOf<Runnable>()
         private val results = ConcurrentLinkedDeque<FastSamResult<UnknownRuntimeAttachment>>()
         val loadCompletions = mutableListOf<RuntimeLoadCompletion>()
         private val frameExecutor = Executor { if (queueFrames) tasks += it else it.run() }
         private val native = UnknownRuntimeServiceTestFactory().also { factory ->
-            if (measuredMask) factory.nativeOutputs = java.util.function.Consumer { planes ->
+            factory.nativeOutputs = java.util.function.Consumer { planes ->
+                beforeNativeReturn?.invoke()
+                if (!measuredMask) return@Consumer
                 // One central decoder proposal with a solid measured surface in a 40×32 camera.
                 val anchors = FastSamModelContract.DETECTION_FLOATS / 37
                 val box = if (regionalSurface) listOf(.425f, .5f, .45f, .6f) else listOf(.5f, .5f, .5f, .4f)
@@ -400,7 +453,7 @@ class UnknownCaptureCoordinatorTest {
                     }) } finally { underDepthLock = false; depthOrder += "unlock" }
                 }
                 override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch) = true
-                override fun execution() = UnknownCaptureExecutionObservation(false)
+                override fun execution() = this@Fixture.execution
                 override fun metricOutputAllowsWork(expectedArGeneration: Long) = true
                 override fun cameraProfile(): ApprovedCameraFrameQualityProfile? = if (allowSubmission)
                     ApprovedCameraFrameQualityProfile("test-only", .1, .2, 180.0, -90.0, 90.0, 800L) else null

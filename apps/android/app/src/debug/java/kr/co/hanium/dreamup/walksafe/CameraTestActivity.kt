@@ -40,6 +40,8 @@ import kr.co.hanium.dreamup.walksafe.depth.ObjectDepthRuntimePipeline
 import kr.co.hanium.dreamup.walksafe.depth.ObjectTracker
 import kr.co.hanium.dreamup.walksafe.depth.Point2
 import kr.co.hanium.dreamup.walksafe.inference.AdaptiveInferencePacingPolicy
+import kr.co.hanium.dreamup.walksafe.inference.AuxiliaryInferenceAdmission
+import kr.co.hanium.dreamup.walksafe.inference.auxiliaryInferenceAdmission
 import kr.co.hanium.dreamup.walksafe.inference.AndroidRuntimeLoadObservationSource
 import kr.co.hanium.dreamup.walksafe.inference.RuntimeCandidate
 import kr.co.hanium.dreamup.walksafe.inference.composite.AndroidJointRuntimeChoiceStore
@@ -62,9 +64,9 @@ import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.inference.TfliteAndroidFrameDetector
 import kr.co.hanium.dreamup.walksafe.inference.TwoModelRuntimeConfig
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
-import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeOptions
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamResult
+import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.depth.unknown.FrozenUnknownDepthCapture
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownObjectDepthPipeline
 import java.util.Locale
@@ -226,7 +228,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         val scene: CameraScenePresentation.UnknownSnapshot,
         val trackingScope: CameraUnknownMaterialPointScope,
         val rawCount: Int,
-        val candidateCount: Int,
         val detail: String,
     ) {
         val capture get() = scene.capture
@@ -254,6 +255,15 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         requiresTransferredPair = true,
     )
     private val auxiliaryStartup = CameraAuxiliaryStartupCoordinator()
+    private val lastFastSamFrameLogMs = AtomicLong(-5_000L)
+    private val lastFastSamResultLogMs = AtomicLong(-5_000L)
+    private val recognitionLog by lazy {
+        if (Log.isLoggable("WalkSafeObstacle", Log.DEBUG)) {
+            { message: String -> Log.d("WalkSafeObstacle", message); Unit }
+        } else null
+    }
+    private val yoloRecognitionLog by lazy { recognitionLog?.let { ObstacleRecognitionLog(it, "HOME") } }
+    private val samRecognitionLog by lazy { recognitionLog?.let { ObstacleRecognitionLog(it, "HOME") } }
     private var auxiliaryRetryRequested = false
     private var unknownPipeline = UnknownObjectDepthPipeline(SystemClock::elapsedRealtime)
     private var primaryDepth = PrimaryDepthState(0)
@@ -363,7 +373,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             setRenderer(this@CameraTestActivity)
         }
         boxes = DebugBboxOverlayView(this)
-        unknownBoxes = DebugBboxOverlayView(this)
+        unknownBoxes = DebugBboxOverlayView(this, samDisplayMaxAgeMs = FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS)
         unknownStatus = TextView(this).apply {
             text = "이름 없는 영역 · FastSAM 준비 중"
             textSize = 15f
@@ -425,6 +435,9 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             if (!cameraPairCurrent()) {
                 invalidateJointRuntime(prepared.choice, "camera_pair_ownership_lost")
                 return
+            }
+            if (preparedCameraGeneration != generation) {
+                auxiliaryPacing.begin(prepared.auxiliary.sessionEpoch, prepared.choice.candidate.auxiliaryIntervalMs)
             }
             preparedCameraGeneration = generation
             return
@@ -519,6 +532,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 if (accepted) {
                     status.text = "검증한 두 인식 모델 준비 완료 · $primarySetting"
                     unknownRuntime.resume()
+                    startCamera()
                 } else {
                     unknownRuntime.cancelTransferredEpoch(auxiliaryEpoch)
                     unknownRuntime.rollbackTransferred(auxiliaryEpoch, ready.auxiliary)
@@ -572,6 +586,11 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         invalidateJointRuntime(choice, "auxiliary_runtime_mismatch")
                         return
                     }
+                    logFastSamCamera(lastFastSamResultLogMs) {
+                        "fastsam_result epoch=$epoch backend=${result.runtime.actualBackend} masks=${result.masks.size} " +
+                            "gpuAttached=${result.runtime.gpuDelegateAttached} fp16Allowed=${result.runtime.gpuPrecisionLossAllowed} " +
+                            "inferenceMs=${result.inferenceMs} captureToDecodeMs=${result.captureToDecodeCompleteMs}"
+                    }
                     try { showUnknownResult(result) }
                     finally {
                         val token = result.token
@@ -592,6 +611,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                     invalidateJointRuntime(choice, "auxiliary_execution_failed")
                 }
                 override fun onDiscard(token: FastSamFrameToken, reason: String) {
+                    logFastSamCamera(lastFastSamResultLogMs) { "fastsam_discard epoch=$epoch reason=$reason" }
                     if (reason.startsWith("stale") && foreground && unknownRuntime.accepts(token.sessionEpoch)) {
                         val now = SystemClock.elapsedRealtime()
                         auxiliaryPacing.complete(token.sessionEpoch, token.frameId, now,
@@ -698,6 +718,12 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         }
     }
 
+    private inline fun logFastSamCamera(last: AtomicLong, message: () -> String) {
+        val now = SystemClock.elapsedRealtime()
+        val previous = last.get()
+        if (now - previous >= 5_000L && last.compareAndSet(previous, now)) Log.i("WalkSafeCameraTest", message())
+    }
+
     private fun startCamera() {
         if (!foreground || isDestroyed || isFinishing) return
         if (runtimeHandoff == null) {
@@ -717,6 +743,8 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
             return
         }
+        val pair = cameraPair ?: return // Start capture only after the verified handoff has been published.
+        if (!cameraPairCurrent()) return
         try {
             if (ArCoreApk.getInstance().requestInstall(this, !installRequested) ==
                 ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
@@ -742,7 +770,8 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 runOnUiThread {
                     startingCamera = false
                     val value = prepared.getOrNull()
-                    val current = foreground && !isDestroyed && !isFinishing && generation == startGeneration
+                    val current = foreground && !isDestroyed && !isFinishing && generation == startGeneration &&
+                        cameraPair === pair && cameraPairCurrent()
                     if (value == null || !current) {
                         releasePreparedCamera(owned, ownedSource, sessionEpoch, retry = value != null && !current)
                         if (value == null && current)
@@ -1133,6 +1162,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 ?: run { recordCameraLoad(frame.timestamp); return }
             val choice = jointChoice ?: return
             if (!cameraPairCurrent()) return
+            if (auxiliaryPacing.holdsPrimaryForRecovery()) {
+                recordCameraLoad(frame.timestamp)
+                return
+            }
             if (!busy.compareAndSet(false, true)) { recordCameraLoad(frame.timestamp); return }
             val capturedMs = SystemClock.elapsedRealtime()
             val pacingTicket = primaryInferencePacing.tryStart(capturedMs) ?: run {
@@ -1197,7 +1230,14 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                             invalidateJointRuntime(choice, "primary_runtime_mismatch")
                             return@execute
                         }
-                        val qualifiedUnknownFrame = !primaryInferencePacing.snapshot().auxiliaryHoldActive &&
+                        val primaryLoad = primaryInferencePacing.snapshot()
+                        val fullPrimaryResult = result.inferenceCompleted && !result.partial
+                        fun hasFreshPrimaryResult(nowMs: Long) = fullPrimaryResult &&
+                            nowMs - capturedMs in 0L..UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS
+                        val initialSamAdmission = auxiliaryInferenceAdmission(primaryLoad, thermalThrottled(),
+                            freshPrimaryResult = hasFreshPrimaryResult(SystemClock.elapsedRealtime()))
+                        var samStage = if (initialSamAdmission.canSubmit) "no_qualified_capture" else initialSamAdmission.name
+                        val qualifiedUnknownFrame = initialSamAdmission.canSubmit &&
                             unknownMaterialPoints.qualifyFrame(capturedSnapshot.cameraImageTimestampNs) {
                             foreground && epoch == generation && trackingGeometryGeneration == unknownGeometryGeneration.get() &&
                                 jointChoice === choice && detector === model
@@ -1219,7 +1259,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                             }.onFailure { Log.w("WalkSafeCameraTest", "Unknown tracking frame admission failed", it) }
                             val state = auxiliary.stats()
                             if (trackingScope != null && unknownTrackingLive(trackingScope) &&
-                                !state.inflight && !state.pending && !state.stopping) {
+                                !state.copying && !state.inflight && !state.pending && !state.stopping) {
                                 val h = frozenTransform?.imagePixelsToDepthUvMatrix(ownedImage.width, ownedImage.height)
                                 val capture = FrozenUnknownDepthCapture.freeze(token,
                                     capturedSnapshot, h, frameId,
@@ -1227,29 +1267,52 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 if (capture != null) {
                                     val flight = unknownMaterialPoints.reserveCapture(trackingScope, token, turns,
                                         SystemClock.elapsedRealtime()) { unknownTrackingLive(trackingScope) }
-                                    if (flight != null) runCatching {
-                                        if (!unknownTrackingLive(trackingScope) || !flight.accepts ||
-                                            jointChoice !== choice || detector !== model ||
-                                            primaryInferencePacing.snapshot().auxiliaryHoldActive ||
-                                            !auxiliaryPacing.tryStart(auxiliary.sessionEpoch, frameId, capturedMs)) {
-                                            unknownMaterialPoints.cancelFlight(trackingScope, flight) { unknownTrackingLive(trackingScope) }
-                                        } else {
-                                            val admission = auxiliary.submit(ownedImage, token, UnknownCapture(epoch, view, capture,
-                                                trackingScope, turns, flight, auxiliaryFeedbackPolicy, choice, model))
-                                            if (admission != FastSamRuntimeService.Admission.ACCEPTED &&
-                                                admission != FastSamRuntimeService.Admission.REPLACED_PENDING) {
+                                    if (flight != null) {
+                                        var admitted = false
+                                        try {
+                                            val now = SystemClock.elapsedRealtime()
+                                            val mode = auxiliaryInferenceAdmission(primaryInferencePacing.snapshot(), thermalThrottled(),
+                                                freshPrimaryResult = hasFreshPrimaryResult(now))
+                                            if (!unknownTrackingLive(trackingScope) || !flight.accepts ||
+                                                jointChoice !== choice || detector !== model ||
+                                                !mode.permits(initialSamAdmission == AuxiliaryInferenceAdmission.LOAD_RECOVERY) ||
+                                                !hasFreshPrimaryResult(now) ||
+                                                !auxiliaryPacing.tryStart(auxiliary.sessionEpoch, frameId, capturedMs, mode)
+                                            ) {
+                                                samStage = "held_$mode"
+                                            } else {
+                                                val admission = auxiliary.submitForHomeDisplay(ownedImage, token,
+                                                    UnknownCapture(epoch, view, capture, trackingScope, turns, flight,
+                                                        auxiliaryFeedbackPolicy, choice, model), flight.admissionFence)
+                                                admitted = admission == FastSamRuntimeService.Admission.ACCEPTED ||
+                                                    admission == FastSamRuntimeService.Admission.REPLACED_PENDING
+                                                samStage = if (admitted) "submitted_$mode" else admission.name
+                                                if (admitted && mode == AuxiliaryInferenceAdmission.LOAD_RECOVERY) {
+                                                    auxiliary.consumerIdleFuture().whenComplete { _, error ->
+                                                        if (error == null) auxiliaryPacing.releaseRecovery(auxiliary.sessionEpoch, frameId)
+                                                    }
+                                                }
+                                            }
+                                        } catch (error: RuntimeException) {
+                                            samStage = "submit_error"
+                                            Log.w("WalkSafeCameraTest", "FastSAM frame submission failed", error)
+                                        } finally {
+                                            if (!admitted) {
                                                 auxiliaryPacing.cancel(auxiliary.sessionEpoch, frameId)
+                                                auxiliaryPacing.releaseRecovery(auxiliary.sessionEpoch, frameId)
                                                 unknownMaterialPoints.cancelFlight(trackingScope, flight) { unknownTrackingLive(trackingScope) }
                                             }
                                         }
-                                    }.onFailure {
-                                        auxiliaryPacing.cancel(auxiliary.sessionEpoch, frameId)
-                                        unknownMaterialPoints.cancelFlight(trackingScope, flight) { unknownTrackingLive(trackingScope) }
-                                        Log.w("WalkSafeCameraTest", "FastSAM frame submission failed", it)
                                     }
                                 }
                             }
                         }
+                        logFastSamCamera(lastFastSamFrameLogMs) {
+                            val stats = auxiliary?.stats()
+                            "fastsam_frame stage=$samStage initial_gate=$initialSamAdmission load=${primaryLoad.observedLoadPressure} " +
+                                "admitted=${stats?.admitted ?: 0} decoded=${stats?.completed ?: 0} delivered=${stats?.cpuPostCompleted ?: 0}"
+                        }
+                        yoloRecognitionLog?.yolo(geometryId, frameId, capturedMs, result.detections)
                         val outputs = if (mapper != null && tracking == "TRACKING") {
                             val primaryPipeline = primary.forGeometry(geometryId)
                             primary.sourceGate.qualify(capturedSnapshot)?.let { qualified -> primaryPipeline.process(
@@ -1288,20 +1351,20 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                             outputs.firstOrNull { it.className == item.className && it.bboxNorm == item.bboxNorm }
                                 ?.prediction?.let { DepthPredictionPresentation.validUntilMs(it, capturedMs) ?: capturedMs - 1L }
                         }
+                        val depthStatus = when {
+                            capture.depthError != null -> "거리 측정 오류"
+                            tracking != "TRACKING" -> "깊이 추적 대기"
+                            !snapshot.hasMetricRawDepth && !snapshot.hasFullDepth -> "거리 미확인"
+                            else -> "Depth 수신"
+                        }
                         val message = "테스트 카메라 · ARCore $tracking\n" +
-                            "$primarySetting · 실행 ${result.timing.modelRuntime?.activeDelegate}\n" +
-                            "객체 ${result.detections.size}개 · 추론 ${result.timing.modelInferenceMs}ms\n" +
-                            "센서 영상 → 화면 방향 보정 ${turns * 90}° (휴대폰을 돌리라는 뜻이 아닙니다)\n" +
-                            "Raw Depth ${snapshot.hasMetricRawDepth} · Full Depth ${snapshot.hasFullDepth}\n" +
-                            (capture.fullDepthTiming?.let { cameraFullDepthTimingDiagnostic(it) + "\n" } ?: "") +
-                            (if (tracking != "TRACKING") "깊이 추적 대기: $trackingFailure\n" else "") +
-                            (capture.depthError?.let { "깊이 오류: ${it.javaClass.simpleName} · 객체 추론은 계속합니다.\n" } ?: "") +
-                            (if (meanLuma < 25) "입력 영상이 매우 어둡습니다. 렌즈 가림과 조명을 확인하세요.\n"
-                                else if (result.detections.isEmpty()) "모델 실행 정상 · 학습한 21개 클래스 중 검출 없음\n" else "")
+                            "YOLO ${mapped.size}개 · 추론 ${result.timing.modelInferenceMs}ms · ${runtime.activeDelegate} · " +
+                            if (meanLuma < 25) "영상이 어두움 · $depthStatus" else depthStatus
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastNoticeMs > 2000) {
                             lastNoticeMs = now
                             Log.i("WalkSafeCameraTest", "inferenceMs=${result.timing.modelInferenceMs} objects=${mapped.size} meanLuma=$meanLuma tracking=$tracking/$trackingFailure depthError=${capture.depthError?.javaClass?.simpleName} " +
+                                "delegate=${runtime.activeDelegate} orientation=${turns * 90} raw=${snapshot.hasMetricRawDepth} full=${snapshot.hasFullDepth} " +
                                 "primaryIntervalMs=${primaryInferencePacing.snapshot().targetIntervalMs} auxiliaryIntervalMs=${auxiliaryPacing.snapshot().targetIntervalMs} thermal=${thermalThrottled()} " +
                                 (capture.fullDepthTiming?.let { cameraFullDepthTimingDiagnostic(it) } ?: "Full 요청 없음"))
                         }
@@ -1588,6 +1651,22 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             unknownMaterialPoints.cancelFlight(capture.trackingScope, capture.trackingFlight) { unknownTrackingLive(capture.trackingScope) }
             return
         }
+        val token = result.token
+        samRecognitionLog?.fastSam(capture.trackingScope, token, result.masks)
+        val startedMs = SystemClock.elapsedRealtime()
+        val ageMs = startedMs - token.capturedElapsedNs / 1_000_000L
+        if (ageMs !in 0L..UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS) {
+            unknownMaterialPoints.cancelFlight(capture.trackingScope, capture.trackingFlight) { unknownTrackingLive(capture.trackingScope) }
+            if (ageMs in 0L..FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS) {
+                val presentation = CameraObjectPresentation.Capture(capture.epoch, token.frameId,
+                    token.capturedElapsedNs / 1_000_000L, token.geometryId)
+                val scene = CameraScenePresentation.prepareHistoricalUnknown(presentation, token, result.masks, capture.view)
+                val overlay = UnknownOverlay(scene, capture.trackingScope, result.masks.size,
+                    "이전 촬영 · 거리·경고 판단 제외")
+                runOnUiThread { if (unknownCaptureLive(capture)) publishUnknownOverlay(overlay) }
+            }
+            return
+        }
         val consumed = unknownMaterialPoints.process(capture.trackingScope, capture.depth, result.token,
             capture.imageQuarterTurns, result.masks, SystemClock.elapsedRealtime(), callbackStartedNs,
             capture.trackingFlight) {
@@ -1615,21 +1694,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             admitted?.outputs ?: emptyList(), capture.view)
         runOnUiThread {
             if (unknownCaptureLive(capture) && capture.trackingFlight.accepts) {
-                if (primaryOverlayCapture?.let {
-                        it.geometryId != presentationCapture.geometryId && it.frameId >= presentationCapture.frameId
-                    } == true || unknownOverlay?.capture?.frameId?.let { it >= result.token.frameId } == true
-                ) return@runOnUiThread
-                val measured = processed.observations.count { CameraUnknownObservation.distanceM(it) != null }
-                val waiting = processed.observations.firstOrNull { CameraUnknownObservation.distanceM(it) == null }?.depth?.reason
-                val publishedOverlay = UnknownOverlay(scene, capture.trackingScope, result.masks.size, candidates.size,
-                    "거리 확인 ${measured}개 · 추론 ${result.inferenceMs.toLong()}ms\n" +
-                    "3m 이내 보행 위험 조건 충족 시 음성·진동\n" +
-                    (processed.rejectionReason?.let { "깊이 대기: $it" }
-                        ?: if (measured == 0) "거리 대기: ${waiting ?: "인식 영역 없음"}" else ""))
-                if (!unknownUiPresentation.begin(presentationCapture)) return@runOnUiThread
-                unknownOverlay = publishedOverlay
-                val displayNow = SystemClock.elapsedRealtime()
-                renderUnknownObjects(displayNow)
+                val publishedOverlay = UnknownOverlay(scene, capture.trackingScope, result.masks.size,
+                    "거리 확인 ${processed.observations.count { CameraUnknownObservation.distanceM(it) != null }}개 · " +
+                        "${result.runtime.actualBackend} ${result.inferenceMs.toLong()}ms")
+                if (!publishUnknownOverlay(publishedOverlay)) return@runOnUiThread
                 if (!offerCameraUnknownFeedbackAfterRender(capture.trackingScope, capture.trackingFlight,
                         { unknownOverlay === publishedOverlay }, { unknownCaptureLive(capture) }) {
                     feedback.offer(CameraTestFeedbackCoordinator.Sample(
@@ -1644,12 +1712,24 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         }
     }
 
+    private fun publishUnknownOverlay(overlay: UnknownOverlay): Boolean {
+        val capture = overlay.capture
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - capture.capturedAtMs !in 0L..FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS ||
+            primaryOverlayCapture?.let { it.geometryId != capture.geometryId && it.frameId >= capture.frameId } == true ||
+            unknownOverlay?.capture?.frameId?.let { it >= capture.frameId } == true ||
+            !unknownUiPresentation.begin(capture)) return false
+        unknownOverlay = overlay
+        renderUnknownObjects(nowMs)
+        return true
+    }
+
     /** Recompute presentation when either model finishes; the risk queue retains both sources. */
     private fun renderUnknownObjects(nowMs: Long) {
         discardRetiredUnknownOverlay()
         val observation = unknownOverlay ?: return
         if (observation.capture.epoch != generation ||
-            nowMs - observation.capture.capturedAtMs !in 0L..UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS ||
+            nowMs - observation.capture.capturedAtMs !in 0L..FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS ||
             primaryOverlayCapture?.let { it.geometryId != observation.capture.geometryId } == true
         ) {
             unknownOverlay = null
@@ -1657,15 +1737,16 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             unknownBoxes.clear()
             return
         }
-        val rendered = CameraScenePresentation.renderUnknown(objectPresentation, observation.scene, nowMs, unknownBoxes) {
+        val rendered = CameraScenePresentation.renderUnknown(objectPresentation, observation.scene, nowMs, unknownBoxes,
+            maxSourceAgeMs = FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS) {
                 merged, visible -> unknownUiPresentation.shouldRender(observation.capture, merged to visible)
         }
         if (rendered.updated) {
-            unknownStatus.setTextIfChanged("FastSAM ${observation.rawCount}개 → 3m 내 후보 ${observation.candidateCount}개 · " +
-                "학습 객체와 통합 ${rendered.merged.size}개 · 추가 표시 ${rendered.visibleIndices.size}개\n" + observation.detail)
+            unknownStatus.setTextIfChanged("FastSAM ${observation.rawCount}개 · 추가 표시 ${rendered.visibleIndices.size}개\n" +
+                observation.detail)
         }
         unknownUiPresentation.scheduleExpiry(observation.capture,
-            observation.predictionDeadlinesMs + (observation.capture.capturedAtMs + UnknownObjectFeedbackPolicy.MAX_SOURCE_AGE_MS),
+            observation.predictionDeadlinesMs + (observation.capture.capturedAtMs + FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS),
             nowMs, { unknownOverlay === observation && unknownTrackingLive(observation.trackingScope) }) {
             renderUnknownObjects(SystemClock.elapsedRealtime())
         }

@@ -19,7 +19,7 @@ class RouteCompassDelayedMagneticObservationRegressionTest {
         val state = anomalousState()
         val before = state.evaluate(1_050L, reference)
         assertTrue(requireNotNull(before.observation).magneticFieldSuspect)
-        assertEquals(150.0, requireNotNull(before.checkEvidence).magneticFieldMicrotesla!!, 0.00001)
+        assertEquals(160.0, requireNotNull(before.checkEvidence).magneticFieldMicrotesla!!, 0.00001)
         assertEquals(RouteCompassRejectedCheck.MAGNETIC_FIELD_STRENGTH, before.checkEvidence?.rejectedCheck)
         assertNull(RouteFacingGuidance.evaluate(0.0, requireNotNull(before.observation), 1_050L).clockHour)
 
@@ -29,7 +29,7 @@ class RouteCompassDelayedMagneticObservationRegressionTest {
         assertNull("late 900 ms normal input must not restore clock 12 over the 1000 ms anomaly",
             RouteFacingGuidance.evaluate(0.0, observation, 1_100L).clockHour)
         assertTrue(observation.magneticFieldSuspect)
-        assertEquals(150.0, requireNotNull(after.checkEvidence).magneticFieldMicrotesla!!, 0.00001)
+        assertEquals(160.0, requireNotNull(after.checkEvidence).magneticFieldMicrotesla!!, 0.00001)
         assertEquals(RouteCompassRejectedCheck.MAGNETIC_FIELD_STRENGTH, after.checkEvidence?.rejectedCheck)
         assertEquals(RouteCompassHeadingReason.VALID, after.reason)
         assertEquals(RouteFacingSource.ROTATION_VECTOR, observation.source)
@@ -124,18 +124,18 @@ class RouteCompassDelayedMagneticObservationRegressionTest {
     fun aStaleMagneticAnomalyDoesNotBlanketBlockANormalRotationVector() {
         val state = state()
         state.magnetic(anomaly(500L), 1_000L)
-        val result = state.evaluate(1_100L, reference)
+        val result = state.evaluate(1_501L, reference)
         assertEquals(RouteCompassHeadingReason.VALID, result.reason)
         assertFalse(requireNotNull(result.observation).magneticFieldSuspect)
-        assertEquals(12, RouteFacingGuidance.evaluate(0.0, requireNotNull(result.observation), 1_100L).clockHour)
+        assertEquals(12, RouteFacingGuidance.evaluate(0.0, requireNotNull(result.observation), 1_501L).clockHour)
     }
 
     @Test
-    fun magneticFreshnessStillExpiresAtTheExistingFiveHundredMillisecondBoundary() {
+    fun magneticFreshnessExpiresAfterTheInclusiveOneSecondBoundary() {
         val state = state()
         state.magnetic(anomaly(600L), 1_000L)
-        assertTrue(requireNotNull(state.evaluate(1_100L, reference).observation).magneticFieldSuspect)
-        assertFalse(requireNotNull(state.evaluate(1_101L, reference).observation).magneticFieldSuspect)
+        assertTrue(requireNotNull(state.evaluate(1_600L, reference).observation).magneticFieldSuspect)
+        assertFalse(requireNotNull(state.evaluate(1_601L, reference).observation).magneticFieldSuspect)
     }
 
     @Test
@@ -160,7 +160,7 @@ class RouteCompassDelayedMagneticObservationRegressionTest {
         val result = state.evaluate(1_100L, reference)
         assertNull("late normal cannot recover the newer accepted anomaly", result.observation)
         assertEquals(RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY, result.reason)
-        assertEquals(150.0, requireNotNull(result.checkEvidence).magneticFieldMicrotesla!!, 0.00001)
+        assertEquals(160.0, requireNotNull(result.checkEvidence).magneticFieldMicrotesla!!, 0.00001)
         assertEquals(1_000L, state.latestMagneticAt())
         // Previously accepted chronological history remains available; recovery needs new measurements.
         state.magnetic(normal(1_100L), 1_100L)
@@ -222,5 +222,5 @@ class RouteCompassDelayedMagneticObservationRegressionTest {
         0.0, -40.0, -30.0, atMs, EarthOrientationAccuracy.HIGH, atMs * 1_000_000L + nanosWithinMs,
     )
 
-    private fun anomaly(atMs: Long, nanosWithinMs: Long = 0L) = normal(atMs, nanosWithinMs).copy(y = -120.0, z = -90.0)
+    private fun anomaly(atMs: Long, nanosWithinMs: Long = 0L) = normal(atMs, nanosWithinMs).copy(y = -128.0, z = -96.0)
 }

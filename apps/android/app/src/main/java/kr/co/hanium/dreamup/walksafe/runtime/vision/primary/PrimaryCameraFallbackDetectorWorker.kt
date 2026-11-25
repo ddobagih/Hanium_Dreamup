@@ -12,6 +12,7 @@ import kr.co.hanium.dreamup.walksafe.inference.DetectorValidOutputExpired
 import kr.co.hanium.dreamup.walksafe.inference.InferencePacingTicket
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackBoxProjection
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackFrameCapture
+import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.note
@@ -54,7 +55,11 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
     private val recording: PrimaryFallbackRecording<R>,
     private val completion: PrimaryWorkCompletion,
     private val elapsedRealtimeMs: () -> Long,
+    warningLog: ((String) -> Unit)? = null,
 ) {
+    private data class RecognitionScope(val epoch: WalkRuntimeEpoch, val camera: Int, val detector: Int, val quarterTurns: Int)
+    private val recognition = warningLog?.let { ObstacleRecognitionLog(it, "CAMERAX") }
+
     fun analyze(frameCapture: CameraFallbackFrameCapture, expectedEpoch: WalkRuntimeEpoch,
         fallbackGeneration: Int) {
         var pacingTicket: InferencePacingTicket? = null
@@ -114,6 +119,8 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
                 return
             }
             if (observed.detectorSucceeded) {
+                recognition?.yolo(RecognitionScope(expectedEpoch, fallbackGeneration, detectorGeneration, quarterTurns),
+                    timestampNs, sourceAt, observed.result.detections)
                 recording.analyzed(expectedEpoch, fallbackGeneration, deliveryOwner)
                 recording.completed(PrimaryCompletedInference(expectedEpoch, observed.result,
                     observed.result.timing.totalMs ?: (elapsedRealtimeMs() - observed.detectorStartedAtElapsedRealtimeMs).coerceAtLeast(0L)))

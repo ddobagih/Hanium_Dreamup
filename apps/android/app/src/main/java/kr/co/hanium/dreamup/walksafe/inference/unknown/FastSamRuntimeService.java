@@ -23,7 +23,15 @@ import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeProtocol
  * One latest pending snapshot plus one whole inference/decode/consumer flight bounds memory/work.
  * The consumer runs on the CPU post thread and must recheck age/epoch after its depth processing. */
 public final class FastSamRuntimeService<T> implements AutoCloseable {
-    public enum Admission { ACCEPTED, REPLACED_PENDING, NOT_READY, CLOSED, STALE, WRONG_EPOCH, OUT_OF_ORDER, COPY_BUSY }
+    public static final long HOME_DISPLAY_MAX_AGE_MS=2_000L;
+    public enum Admission { ACCEPTED, REPLACED_PENDING, NOT_READY, CLOSED, STALE, WRONG_EPOCH, OUT_OF_ORDER, COPY_BUSY, RETIRED }
+
+    /** Exact camera-attempt revocation. No caller lock or callback is taken on a native owner. */
+    public static final class AdmissionFence {
+        private volatile boolean retired;
+        public boolean isRetired(){return retired;}
+        public void retire(){retired=true;}
+    }
     public interface Listener<T> {
         void onResult(FastSamResult<T> result)throws Exception;
         default void onError(Throwable error) {}
@@ -61,6 +69,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private final boolean transferredConsumer;
     private boolean activated;
     private boolean started,stopping,inflight,copying,cpuPostTerminated;
+    private int discarding;
     private FrozenInput<T> pending;
     private PostJob<T> pendingPost;
     private Throwable failure;
@@ -162,7 +171,16 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     public Admission submit(Image image,FastSamFrameToken token,T frozenAttachment) {
         return submit(image,token,frozenAttachment,defaultRequest(token));
     }
+
+    /** Only the Home preview may render a late output. Dispatch still requires fresh live input. */
+    public Admission submitForHomeDisplay(Image image,FastSamFrameToken token,T frozenAttachment,AdmissionFence fence) {
+        return submit(image,token,frozenAttachment,defaultRequest(token,true),Objects.requireNonNull(fence));
+    }
     public Admission submit(Image image,FastSamFrameToken token,T frozenAttachment,FastSamExecutionRequest request) {
+        return submit(image,token,frozenAttachment,request,null);
+    }
+    private Admission submit(Image image,FastSamFrameToken token,T frozenAttachment,FastSamExecutionRequest request,
+            AdmissionFence fence) {
         Objects.requireNonNull(image,"image");Objects.requireNonNull(token,"token");
         validateDimensions(token);
         validateRequest(token,request);
@@ -173,7 +191,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         Rect crop=image.getCropRect();
         if(crop==null || crop.left!=0 || crop.top!=0 || crop.right!=token.width || crop.bottom!=token.height)
             throw new IllegalArgumentException("FastSAM requires the same full CPU-image geometry as its depth token");
-        Admission gate=beginCopy(token,request);if(gate!=null)return gate;
+        Admission gate=beginCopy(token,request,fence);if(gate!=null)return gate;
         long copyStarted=clock.getAsLong();
         try {
             Image.Plane[] p=image.getPlanes();if(p.length!=3)throw new IllegalArgumentException("YUV420 needs three planes");
@@ -181,7 +199,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                 p[0].getBuffer(),p[0].getRowStride(),p[0].getPixelStride(),
                 p[1].getBuffer(),p[1].getRowStride(),p[1].getPixelStride(),
                 p[2].getBuffer(),p[2].getRowStride(),p[2].getPixelStride(),copyScratch);
-            return publish(new FrozenInput<>(token,request,frozenAttachment,argb,(clock.getAsLong()-copyStarted)/1e6));
+            return publish(new FrozenInput<>(token,request,frozenAttachment,argb,(clock.getAsLong()-copyStarted)/1e6,fence));
         } finally { synchronized(lock){copying=false;lock.notifyAll();} signalConsumerIdle(); }
     }
 
@@ -195,22 +213,38 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     }
     public Admission submitArgb(int width,int height,int[] argb,FastSamFrameToken token,T frozenAttachment,
             FastSamExecutionRequest request) {
+        return submitArgb(width,height,argb,token,frozenAttachment,request,null);
+    }
+
+    public Admission submitArgbIfCurrent(int width,int height,int[] argb,FastSamFrameToken token,T frozenAttachment,
+            AdmissionFence fence) {
+        return submitArgb(width,height,argb,token,frozenAttachment,defaultRequest(token),Objects.requireNonNull(fence));
+    }
+
+    private Admission submitArgb(int width,int height,int[] argb,FastSamFrameToken token,T frozenAttachment,
+            FastSamExecutionRequest request,AdmissionFence fence) {
         Objects.requireNonNull(argb,"argb");Objects.requireNonNull(token,"token");
         validateDimensions(token);
         validateRequest(token,request);
         if(width!=token.width || height!=token.height || argb.length!=Math.multiplyExact(width,height))
             throw new IllegalArgumentException("ARGB does not match frozen FastSAM token");
-        Admission gate=beginCopy(token,request);if(gate!=null)return gate;
+        Admission gate=beginCopy(token,request,fence);if(gate!=null)return gate;
         long copyStarted=clock.getAsLong();
-        try{return publish(new FrozenInput<>(token,request,frozenAttachment,argb.clone(),(clock.getAsLong()-copyStarted)/1e6));}
+        try {
+            return publish(new FrozenInput<>(token,request,frozenAttachment,argb.clone(),(clock.getAsLong()-copyStarted)/1e6,fence));
+        }
         finally{synchronized(lock){copying=false;lock.notifyAll();}signalConsumerIdle();}
     }
     private FastSamExecutionRequest defaultRequest(FastSamFrameToken token) {
+        return defaultRequest(token,false);
+    }
+
+    private FastSamExecutionRequest defaultRequest(FastSamFrameToken token,boolean homeDisplay) {
         Objects.requireNonNull(token,"token");
         VisionPurpose purpose=token.source==FastSamFrameToken.Source.LIVE_CAMERA?VisionPurpose.LIVE:VisionPurpose.BENCHMARK;
         long budget=TimeUnit.MILLISECONDS.toNanos(VisionRuntimeProtocol.INSTANCE.operationBudget(purpose));
         long now=clock.getAsLong();
-        return new FastSamExecutionRequest(purpose,now>Long.MAX_VALUE-budget?Long.MAX_VALUE:now+budget,false);
+        return new FastSamExecutionRequest(purpose,now>Long.MAX_VALUE-budget?Long.MAX_VALUE:now+budget,false,homeDisplay);
     }
     private static void validateRequest(FastSamFrameToken token,FastSamExecutionRequest request) {
         Objects.requireNonNull(request,"request");
@@ -221,8 +255,9 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         if(token.width>2048 || token.height>2048)
             throw new IllegalArgumentException("FastSAM parent input exceeds the 2048-pixel wire contract");
     }
-    private Admission beginCopy(FastSamFrameToken token,FastSamExecutionRequest request) {
+    private Admission beginCopy(FastSamFrameToken token,FastSamExecutionRequest request,AdmissionFence fence) {
         synchronized(lock) {
+            if(fence!=null && fence.isRetired()){rejected++;return Admission.RETIRED;}
             Admission gate=gate(token,request);
             if(gate!=null){rejected++;return gate;}
             if(copying){rejected++;return Admission.COPY_BUSY;}
@@ -244,8 +279,15 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         return now>=token.capturedElapsedNs && now<request.absoluteDeadlineElapsedNs &&
             (token.source!=FastSamFrameToken.Source.LIVE_CAMERA || token.isFreshAt(now,options.maximumResultAgeMs));
     }
+
+    private boolean isDeliverable(FrozenInput<T> input) {
+        if(!input.request.homeDisplay)return isFresh(input.token,input.request);
+        long now=clock.getAsLong();
+        return now<input.request.absoluteDeadlineElapsedNs && input.token.isFreshAt(now,HOME_DISPLAY_MAX_AGE_MS);
+    }
     private Admission publish(FrozenInput<T> input) {
         synchronized(lock) {
+            if(input.isRetired()){rejected++;return Admission.RETIRED;}
             Admission gate=gate(input.token,input.request);if(gate!=null){rejected++;return gate;}
             boolean replace=pending!=null;if(replace)replaced++;
             pending=input;lastFrameId=input.token.frameId;
@@ -273,6 +315,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                 }
                 boolean transferred=false;
                 try {
+                    if(input.isRetired()){listener.onDiscard(input.token,"retired_before_inference");continue;}
                     if(!isFresh(input.token,input.request)) {
                         synchronized(lock){stale++;}
                         listener.onDiscard(input.token,"stale_before_inference");continue;
@@ -298,7 +341,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
             synchronized(lock){stopping=true;dropPending();lock.notifyAll();}
             boolean interrupted=false;
             synchronized(lock) {
-                while(inflight || copying)try{lock.wait();}catch(InterruptedException error){interrupted=true;recordFailure(error);}
+                while(inflight || copying || discarding!=0)try{lock.wait();}catch(InterruptedException error){interrupted=true;recordFailure(error);}
             }
             while(cpuPostOwner.isAlive())try{cpuPostOwner.join();}catch(InterruptedException error){interrupted=true;recordFailure(error);}
             signalConsumerIdle();
@@ -337,6 +380,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                     job=pendingPost;pendingPost=null;
                 }
                 try {
+                    if(job.input.isRetired()){listener.onDiscard(job.input.token,"retired_before_decode");continue;}
                     boolean retired;
                     synchronized(lock){retired=stopping;if(retired)discardedAtClose++;}
                     if(retired) {
@@ -355,7 +399,9 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                         options.captureRawOutputs && job.input.request.captureRawOutputs
                             ?new FastSamResult.RawOutputs(job.output.ownedTensors):null);
                     boolean deliver;synchronized(lock){completed++;deliver=!stopping;}
-                    if(deliver && isFresh(job.input.token,job.input.request)) {
+                    if(job.input.isRetired()) {
+                        listener.onDiscard(job.input.token,"retired_before_callback");
+                    } else if(deliver && isDeliverable(job.input)) {
                         listener.onResult(result); // Frozen depth/named-result processing is inside this flight.
                         synchronized(lock){cpuPostCompleted++;}
                     } else {
@@ -440,9 +486,10 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         Objects.requireNonNull(reason,"reason");FrozenInput<T> discarded;
         synchronized(lock) {
             discarded=pending;if(discarded==null)return false;
-            pending=null;discardedPending++;lock.notifyAll();
+            pending=null;discardedPending++;discarding++;lock.notifyAll();
         }
         try{listener.onDiscard(discarded.token,reason);}catch(Throwable error){fail(error);}
+        finally{synchronized(lock){discarding--;lock.notifyAll();}signalConsumerIdle();}
         return true;
     }
     public Stats stats(){synchronized(lock){return new Stats(this);}}
@@ -462,7 +509,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private void signalConsumerIdle(){
         CompletableFuture<Void> completed;
         synchronized(lock){
-            if(copying || inflight || pending!=null || pendingPost!=null || consumerIdle.isDone())return;
+            if(copying || inflight || discarding!=0 || pending!=null || pendingPost!=null || consumerIdle.isDone())return;
             completed=consumerIdle;
             // A new copy must get a new boundary even if a completion callback reenters submit.
             consumerIdle=CompletableFuture.completedFuture(null);
@@ -485,9 +532,12 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     }
     private static final class FrozenInput<T> {
         final FastSamFrameToken token;final FastSamExecutionRequest request;final T attachment;final int[] ownedArgb;final double copyMs;
-        FrozenInput(FastSamFrameToken token,FastSamExecutionRequest request,T attachment,int[] argb,double copyMs){
-            this.token=token;this.request=request;this.attachment=attachment;ownedArgb=argb;this.copyMs=copyMs;
+        final AdmissionFence fence;
+        FrozenInput(FastSamFrameToken token,FastSamExecutionRequest request,T attachment,int[] argb,double copyMs,
+                AdmissionFence fence){
+            this.token=token;this.request=request;this.attachment=attachment;ownedArgb=argb;this.copyMs=copyMs;this.fence=fence;
         }
+        boolean isRetired(){return fence!=null && fence.retired;}
     }
     private static final class PostJob<T> {
         final FrozenInput<T> input;final FastSamEngine.Output output;final FastSamRuntimeInfo runtime;

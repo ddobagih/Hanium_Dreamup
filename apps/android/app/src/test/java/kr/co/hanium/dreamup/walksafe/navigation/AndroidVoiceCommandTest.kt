@@ -7,6 +7,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidVoiceCommandTest {
+    @Test fun spokenPlaceQuestionsOnlySearchAndKeepNearbyQualifiers() {
+        val cases = mapOf(
+            "가까운 편의점 어디야?" to "가까운 편의점",
+            "편의점 알려줘" to "편의점",
+            "CU 편의점 어디예요?" to "CU 편의점",
+            "종로3가 어디에 있어요?" to "종로3가",
+            "시립 도서관 알려 주세요" to "시립 도서관",
+            "가장 가까운 병원이 어디예요?" to "가장 가까운 병원",
+            "주변 카페를 알려 주세요" to "주변 카페",
+            "인근 은행은 어디에요?" to "인근 은행",
+            "가까운약국 알려줘" to "가까운약국",
+        )
+        for ((phrase, query) in cases) {
+            assertEquals(phrase, AndroidVoiceAction.SearchDestination(query),
+                selectAndroidVoiceAction(listOf(phrase), floatArrayOf(0.55f)))
+            assertNull(phrase, selectAndroidVoiceAction(listOf(phrase), floatArrayOf(0.54f)))
+        }
+    }
+
+    @Test fun spokenPlaceQuestionsRefuseCommandsNegationAndNonPlaceSubjects() {
+        for (phrase in listOf(
+            "알려줘", "어디야", "가까운 어디야", "내 위치가 어디예요", "여긴 어디야",
+            "현재 상태 알려줘", "설정 화면이 어디야", "안내 시작 알려줘", "2번 알려줘",
+            "편의점 말고 약국 어디야", "편의점 어디야 어디야", "보행 종료 어디야",
+            "편의점 알려주지 마. 서울역 어디야", "그거 알려줘", "그거 알려주세요",
+            "카페 영업시간 알려줘", "홍대 망고카페 영업 시간 알려줘",
+        )) {
+            assertNull(phrase, selectAndroidVoiceAction(listOf(phrase), floatArrayOf(0.9f), allowBareDestinationIndex = true))
+        }
+        for (phrase in listOf("편의점 어디야 그리고 약국 알려줘", "설정 열고 편의점 어디야")) {
+            assertNull(phrase, parseAndroidVoiceCommand(phrase))
+            assertTrue(phrase, isCompoundVoiceCommand(phrase))
+        }
+    }
+
     @Test
     fun explicitSettingsCommandsOpenSettings() {
         listOf("설정", "설정 열어줘", "설정으로 이동").forEach { phrase ->

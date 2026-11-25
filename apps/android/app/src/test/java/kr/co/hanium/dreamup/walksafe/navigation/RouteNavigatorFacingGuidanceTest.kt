@@ -79,11 +79,11 @@ class RouteNavigatorFacingGuidanceTest {
 
     @Test
     fun expiredMissingAndInaccurateFacingNeverFallBackToGpsTravelCourse() {
-        listOf<RouteFacingObservation?>(null, facing(90.0, 499), facing(90.0, 1_001),
+        listOf<RouteFacingObservation?>(null, facing(90.0, 499), facing(90.0, 1_501),
             facing(90.0, 1_000).copy(headingAccuracyDegrees = 31.0)).forEach { observation ->
             val navigator = navigator()
             val raw = fix()
-            val update = navigator.update(raw, 1_000, false,
+            val update = navigator.update(raw, 1_500, false,
                 FilteredRoutePosition(RoutePoint(raw.latitude, raw.longitude), 2.0, 1_000,
                     heading = RouteHeadingEstimate(90.0, 5.0)), facingObservation = observation)
             assertTrue(update.instruction?.contains("사용자 방향을 확인할 수 없어 다음 방향 안내를 보류합니다") == true)

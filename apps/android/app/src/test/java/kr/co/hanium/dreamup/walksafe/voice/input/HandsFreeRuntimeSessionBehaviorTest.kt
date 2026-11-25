@@ -326,6 +326,8 @@ class HandsFreeRuntimeSessionBehaviorTest {
         override fun continueDeviceCheck() = Unit
         override fun refreshCapabilityUi() = Unit
         override fun limitPersistentHandsFreeRecognition() { limits++ }
+        override fun showListeningCueRecovery(message: String) { error("Hands-free session does not own a one-shot cue") }
+        override fun retryCommandPromptSpeech() { error("Hands-free session does not own a one-shot prompt") }
     }
     private class Output : VoiceInputOutput {
         val spoken = mutableListOf<String>()

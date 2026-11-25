@@ -204,6 +204,23 @@ class IntegratedConsentControllerTest {
         assertFalse(f.authority.isAllowed(IntegratedConsentItem.RAW_SOURCE_COLLECTION))
     }
 
+    @Test fun aSuccessfulHttpResponseForAnotherSaveCannotPublishConsent() {
+        val f = Fixture().confirmed(rawGranted = false)
+        f.controller.updateIntegratedConsentDraft(IntegratedConsentItem.RAW_SOURCE_COLLECTION, true)
+        f.controller.persistIntegratedConsentDraft(announce = false)
+        val pending = requireNotNull(f.controller.screenState().pendingMutation)
+        requireNotNull(f.lastSave).action = {
+            f.initial.copy(requestId = "different_request_0000002", clientRevision = pending.clientRevision,
+                revision = 2L, backendConsentReceiptSha256 = "c".repeat(64), selections = pending.desiredSelections)
+        }
+        f.runSaveWorker()
+        f.runAllMain()
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.RAW_SOURCE_COLLECTION))
+        assertEquals(f.initial.backendConsentReceiptSha256, f.authority.cachedConfirmationOrNull()?.backendConsentReceiptSha256)
+        assertEquals(pending, f.controller.screenState().pendingMutation)
+        assertTrue(f.events.contains("status:integratedConsent=blocked:server_confirmation_failed"))
+    }
+
     @Test fun exactPendingCommitIsTheOnlyOutboxJournalAndRawFenceRemoval() {
         val f = Fixture().confirmed(rawGranted = false)
         f.plain.values[PREF_RAW_SOURCE_FIELD_LOG_BLOCKED] = true

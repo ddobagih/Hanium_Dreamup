@@ -53,7 +53,7 @@ class RouteCompassSensorEvidenceRegressionTest {
 
     @Test fun freshStrongMagneticAnomalyLimitsRotationVectorToCoarseDirection() {
         val rv = RouteCompassHeadingResult(RouteFacingObservation(0.0, 3.0, now), RouteCompassHeadingReason.VALID)
-        val anomalous = magnetic.copy(x = 0.0, y = -120.0, z = -90.0)
+        val anomalous = magnetic.copy(x = 0.0, y = -128.0, z = -96.0)
         val checked = RouteCompassHeading.crossCheckMagneticField(rv, anomalous, reference, now)
         val observation = requireNotNull(checked.observation)
         assertTrue(observation.magneticFieldSuspect)
@@ -78,7 +78,7 @@ class RouteCompassSensorEvidenceRegressionTest {
         assertEquals(12.5, requireNotNull(evidence.magneticFieldAllowanceMicrotesla), 0.0)
         assertNull(evidence.rejectedCheck)
         assertNull(evidence.forwardHorizontal)
-        assertEquals(rv, RouteCompassHeading.crossCheckMagneticField(rv, magnetic.copy(y = -120.0, observedAtMs = now - 501L), reference, now))
+        assertEquals(rv, RouteCompassHeading.crossCheckMagneticField(rv, magnetic.copy(y = -160.0, observedAtMs = 0L), reference, now + 1L))
         assertEquals(rv, RouteCompassHeading.crossCheckMagneticField(rv, magnetic.copy(y = -120.0), null, now))
         assertEquals(12, RouteFacingGuidance.evaluate(0.0, rv.observation, now).clockHour)
     }
@@ -111,7 +111,7 @@ class RouteCompassSensorEvidenceRegressionTest {
     // --- #12: a skipped motion check is not reported as a passed check.
 
     @Test fun missingStaleOrSkewedRawAccelerationIsMarkedAsNotMotionChecked() {
-        listOf(emptyList(), listOf(gravity.copy(observedAtMs = now - 501L)), listOf(gravity.copy(observedAtMs = now - 260L)))
+        listOf(emptyList(), listOf(gravity.copy(observedAtMs = 0L)), listOf(gravity.copy(observedAtMs = now - 260L)))
             .forEach { acceleration ->
                 assertEquals(RouteFacingSensorQuality.CALIBRATED_WITHOUT_MOTION_CHECK,
                     fallback(gravity, acceleration).observation?.sensorQuality)

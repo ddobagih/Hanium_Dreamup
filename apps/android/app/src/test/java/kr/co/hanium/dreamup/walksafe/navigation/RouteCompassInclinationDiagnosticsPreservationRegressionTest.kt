@@ -49,7 +49,7 @@ class RouteCompassInclinationDiagnosticsPreservationRegressionTest {
         val missing = RouteCompassHeading.evaluate(null, 0.0, NOW)
         val strengthRejected = RouteCompassHeading.evaluateFallback(
             gravity = vector(0.0, 9.80665, 0.0), accelerometer = null,
-            magnetic = vector(0.0, -80.0, -60.0), reference = reference(), nowMs = NOW,
+            magnetic = vector(0.0, -128.0, -96.0), reference = reference(), nowMs = NOW,
         )
         assertEquals(RouteCompassHeadingReason.ORIENTATION_MISSING, missing.reason)
         assertEquals(RouteCompassRejectedCheck.MAGNETIC_FIELD_STRENGTH,

@@ -12,7 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RouteCompassHeadingTest {
-    private val now = 1_000L
+    private val now = 2_000L
 
     @Test fun rearCameraCardinalDirectionsMapToMagneticNorthEastSouthAndWest() {
         listOf(0.0, 90.0, 180.0, 270.0).forEach { heading ->
@@ -77,12 +77,12 @@ class RouteCompassHeadingTest {
         }
     }
 
-    @Test fun sampleAgeZeroAndFiveHundredMillisecondsAreAcceptedButOlderIsStale() {
+    @Test fun sampleAgeZeroAndOneThousandMillisecondsAreAcceptedButOlderIsStale() {
         assertHeading(0.0, evaluate(observedAt = now))
-        val boundary = evaluate(observedAt = now - 500L)
+        val boundary = evaluate(observedAt = now - 1_000L)
         assertHeading(0.0, boundary)
-        assertEquals(now - 500L, boundary.observation!!.observedAtElapsedRealtimeMs)
-        assertInvalid(RouteCompassHeadingReason.STALE, evaluate(observedAt = now - 501L))
+        assertEquals(now - 1_000L, boundary.observation!!.observedAtElapsedRealtimeMs)
+        assertInvalid(RouteCompassHeadingReason.STALE, evaluate(observedAt = now - 1_001L))
     }
 
     @Test fun futureNegativeAndOverflowingTimestampsAreRejected() {

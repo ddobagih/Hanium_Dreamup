@@ -242,6 +242,22 @@ class PostLoginDeviceCheckPolicyTest {
     }
 
     @Test
+    fun failedWakePhraseIsNotAPassWhileAnActiveCameraCheckFinishes() {
+        val (running, binding) = runningAttempt()
+        val failedWake = readyObservation().copy(wakePhraseRecognition = PostLoginDeviceCheckSignal.UNAVAILABLE)
+        val pending = PostLoginDeviceCheckPolicy.evaluate(running, binding, true,
+            failedWake.copy(cameraPipeline = PostLoginDeviceCheckSignal.PENDING),
+            requireWakePhrase = true, deferWakeFailureForActiveComposite = true)
+        assertEquals(PostLoginDeviceCheckState.RUNNING, pending.state)
+        assertFalse(pending.passesFeatureGate)
+
+        val failed = PostLoginDeviceCheckPolicy.evaluate(pending, binding, true, failedWake,
+            requireWakePhrase = true, deferWakeFailureForActiveComposite = false)
+        assertEquals(PostLoginDeviceCheckFailure.WAKE_PHRASE_UNAVAILABLE, failed.failure)
+        assertFalse(failed.passesFeatureGate)
+    }
+
+    @Test
     fun emulatorWakeWaiverRestrictsHandsFreeAndStillRequiresTheActualModelPair() {
         val (running, binding) = runningAttempt()
         val observation = readyObservation().copy(wakePhraseRecognition = PostLoginDeviceCheckSignal.PENDING)

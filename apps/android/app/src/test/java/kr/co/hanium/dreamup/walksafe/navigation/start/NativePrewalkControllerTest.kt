@@ -124,6 +124,28 @@ class NativePrewalkControllerTest {
         assertEquals(listOf("requestDevelopmentGuidanceStart", "clearStartupRetryRequirement", "showStatus", "confirmEnvironment", "renderMain"), f.events)
     }
 
+    @Test fun preparingPairDefersMeasurementAndCannotContinueIntoAnotherGatewaySession() {
+        val f = ready()
+        f.checkedPairPreparing = true
+        f.prewalk.beginFromHome()
+        f.prewalk.continueFeaturePreparation()
+        assertNull(f.workflow.nativePhoneMountingCheckRequest)
+        assertFalse(f.events.contains("confirmEnvironment"))
+        assertTrue(f.startupPosts.isEmpty())
+
+        f.checkedPairPreparing = false
+        f.prewalk.continueFeaturePreparation()
+        f.gatewayGeneration++
+        f.startupPosts.removeAt(0).invoke()
+        assertNull(f.workflow.nativePhoneMountingCheckRequest)
+
+        f.prewalk.continueFeaturePreparation()
+        f.startupPosts.removeAt(0).invoke()
+        assertEquals(f.gatewayGeneration, f.workflow.nativePhoneMountingCheckRequest?.gatewayGeneration)
+        assertTrue(f.events.contains("confirmEnvironment"))
+        assertFalse(f.events.contains("completeStartupConfirmation"))
+    }
+
     @Test fun changedActorCancelsStalePreparationAndDoesNotCompleteAStart() {
         val f = ready()
         f.prewalk.beginFromHome()

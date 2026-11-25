@@ -43,6 +43,10 @@ val configuredGatewayOrigin = providers.gradleProperty("WALKSAFE_GATEWAY_ORIGIN"
 val verifiedReleaseGatewayOrigin = normalizedHttpsOriginOrNull(configuredGatewayOrigin)
 val developmentReportQueue = providers.gradleProperty("developmentReportQueue").orNull == "true"
 val developmentQuickStart = providers.gradleProperty("developmentQuickStart").orNull == "true"
+// Server command STT is separate from the local wake-word and device-check requirements.
+val serverSttEnabled = providers.gradleProperty("walksafe.serverSttEnabled")
+    .map { it.toBooleanStrict() }
+    .orElse(true)
 fun buildConfigString(value: String): String = "\"" + value
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
@@ -493,8 +497,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "WALKSAFE_DEBUG_GATEWAY_ORIGIN_PINNED", "false")
-        buildConfigField("boolean", "WALKSAFE_SERVER_STT_ENABLED",
-            "true")
+        buildConfigField("boolean", "WALKSAFE_SERVER_STT_ENABLED", serverSttEnabled.get().toString())
         buildConfigField("String", "WALKSAFE_PRODUCT_ROLE", "\"USER\"")
         buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "$reportQueueEnabled")
         buildConfigField(

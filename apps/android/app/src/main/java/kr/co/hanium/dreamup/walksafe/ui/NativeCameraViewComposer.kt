@@ -76,6 +76,6 @@ internal class NativeCameraViewComposer(private val context: Context, private va
             contentDescription = "인식 현황 닫기. 길안내 버튼 화면으로 돌아갑니다."
         })
         addView(ScrollView(context).apply { addView(status) }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, (180 * context.resources.displayMetrics.density).roundToInt()))
+            ViewGroup.LayoutParams.MATCH_PARENT, (72 * context.resources.displayMetrics.density).roundToInt()))
     }
 }

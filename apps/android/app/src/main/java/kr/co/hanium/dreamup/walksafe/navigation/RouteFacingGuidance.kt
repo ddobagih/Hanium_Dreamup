@@ -127,7 +127,7 @@ data class RouteFacingGuidanceResult(
 
 /** Classifies only the supplied fresh observation; never substitutes travel course or past facing. */
 object RouteFacingGuidance {
-    private const val MAXIMUM_OBSERVATION_AGE_MS = 500L
+    private const val MAXIMUM_OBSERVATION_AGE_MS = RouteCompassHeading.MAXIMUM_AGE_MS
     private const val MAXIMUM_HEADING_ACCURACY_DEGREES = 30.0
     private const val BOUNDARY_MARGIN_DEGREES = 5.0
     // A coarse-direction decision guard for the calibrated magnetic fallback. This is a policy

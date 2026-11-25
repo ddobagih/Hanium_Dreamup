@@ -1073,7 +1073,8 @@ class WalkSafeFeedbackPolicy(
                 FeedbackOutputRejection.NON_METRIC_SOURCE
             distance.outsideDemoWarningRange() -> FeedbackOutputRejection.OBSTACLE_DISTANCE_OUT_OF_RANGE
             !candidate.hasIndependentMeasuredDepth -> FeedbackOutputRejection.INDEPENDENT_MEASURED_DEPTH_UNAVAILABLE
-            !candidate.confidence.isFinite() || candidate.confidence < MEASURED_OBSTACLE_MIN_CONFIDENCE ||
+            !candidate.confidence.isFinite() ||
+                candidate.confidence < minimumMeasuredObstacleConfidence(candidate.level < MessageLevel.STOP) ||
                 (!isMeasuredProximity(candidate) && candidate.confidence < config.minConfidence) ->
                 FeedbackOutputRejection.CONFIDENCE_BELOW_OUTPUT
             else -> null

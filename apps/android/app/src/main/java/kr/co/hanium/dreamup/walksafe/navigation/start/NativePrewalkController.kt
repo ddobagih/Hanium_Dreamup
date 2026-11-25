@@ -58,11 +58,17 @@ internal class NativePrewalkController(
             return
         }
         if (scope.runtimeActive() || !checks.firstRunComplete() || actions.preparationDialogShowing() || continuationPosted) return
+        if (checks.checkedPairPreparing()) return
         val actor = scope.reporterId()
+        val gateway = scope.gatewayGeneration()
+        val epoch = scope.walk().epoch
+        val destination = workflow.pendingUiDestination
         continuationPosted = true
         actions.postStartup {
             continuationPosted = false
-            if (workflow.pendingNativeUiPage == page && scope.reporterId() == actor && scope.foreground() && scope.homeAvailable()) {
+            if (workflow.pendingNativeUiPage == page && workflow.pendingUiDestination === destination &&
+                scope.reporterId() == actor && scope.gatewayGeneration() == gateway &&
+                scope.walk().epoch == epoch && scope.foreground() && scope.homeAvailable()) {
                 beginFromHome()
                 actions.renderMain()
             }
@@ -84,6 +90,10 @@ internal class NativePrewalkController(
             return false
         }
         if (!permissionRecovery) actions.requestDevelopmentGuidanceStart()
+        if (!permissionRecovery && !scope.runtimeActive() && checks.checkedPairPreparing()) {
+            actions.showStatus("인식 모델 준비 중", "기기 점검에서 검증한 두 모델이 연결되면 안내 준비를 계속합니다.")
+            return false
+        }
         if (!checks.firstRunComplete()) {
             actions.showStatus("기기 재점검 필요", "현재 기기의 권한과 실제 호출어·진동 점검을 다시 완료하세요.")
             if (checks.postLoginState() in setOf(PostLoginDeviceCheckState.NOT_RUN, PostLoginDeviceCheckState.FAIL)) actions.startPostLoginCheck()
@@ -344,6 +354,7 @@ internal class NativePrewalkController(
     interface Checks {
         fun firstRunComplete(): Boolean
         fun postLoginState(): PostLoginDeviceCheckState
+        fun checkedPairPreparing(): Boolean = false
         fun environmentProfilesPresent(): Boolean
         fun officialProfilePresent(): Boolean
         fun cameraEnabled(): Boolean

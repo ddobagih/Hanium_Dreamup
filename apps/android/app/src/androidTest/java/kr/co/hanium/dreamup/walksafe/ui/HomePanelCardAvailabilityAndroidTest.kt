@@ -116,6 +116,13 @@ class HomePanelCardAvailabilityAndroidTest {
                     addView(home.homeCardGrid)
                 }
                 host.setContentView(ScrollView(host).apply { addView(content) })
+                val waiting = "기기 점검에서 검증한 인식 모델을 연결하고 있습니다."
+                content.addView(destination.nativeGuidanceControls)
+                presenter.applyVoiceFirstPresentation(true, NativeUiPage.GUIDANCE.name, null, waiting)
+                assertTrue(destination.nativeGuidanceStatusText.isShown)
+                assertEquals(waiting, destination.nativeGuidanceStatusText.contentDescription)
+                presenter.applyVoiceFirstPresentation(true, NativeUiPage.GUIDANCE.name, null)
+                assertFalse("Readiness removes the waiting notice", destination.nativeGuidanceStatusText.isShown)
                 render = { active, livePass ->
                     val facts = NativePreviewPresentationPolicy.project(NativePreviewPresentationPolicy.Input(
                         homeAvailable = true, homeVisible = !active, settingsVisible = false, forceSettings = false,

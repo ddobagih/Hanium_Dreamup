@@ -401,6 +401,8 @@ class VoiceInputOutputJourneyBehaviorTest {
                 override fun continueDeviceCheck() = Unit
                 override fun refreshCapabilityUi() = Unit
                 override fun limitPersistentHandsFreeRecognition() = Unit
+                override fun showListeningCueRecovery(message: String) { error("Unexpected cue failure: $message") }
+                override fun retryCommandPromptSpeech() = Unit
             }, VoiceInputSpeechPeerAdapter({ output }, { risk }, { clock.now }, { screenReader }),
                 clock, platform, platform, platform, object : GatewayVoiceEnvironment {
                     override fun networkAllowed(reason: String) = false
@@ -509,12 +511,12 @@ class VoiceInputOutputJourneyBehaviorTest {
         override fun destroy() = Unit
     }
     private class Ack : WakeAcknowledgementEffect {
-        var callback: ((WakeAcknowledgementResult) -> Unit)? = null; var plays = 0
         override fun isPlaying() = false
-        override fun play(onFinished: (WakeAcknowledgementResult) -> Unit) { plays++; callback = onFinished }
+        override fun play(onFinished: (WakeAcknowledgementResult) -> Unit) {
+            onFinished(WakeAcknowledgementResult.COMPLETED)
+        }
         override fun cancel() = Unit
         override fun close() = Unit
-        fun finish(result: WakeAcknowledgementResult) { callback!!.invoke(result) }
     }
     private class Platform : VoiceInputPlatform, ForegroundWakePlatform, GatewayVoicePlatform {
         var effects = 0; var modelAvailable = false; var modelWork: (() -> Unit)? = null; var handsFreeCreates = 0
@@ -548,7 +550,8 @@ class VoiceInputOutputJourneyBehaviorTest {
             probes += callbacks
             return object : WakeProbeEffect { override fun start() = Unit; override fun cancel() = Unit }
         }
-        override fun createRecorder(onLimitReached: () -> Unit): GatewayVoiceRecorder = error("Not a gateway fixture")
+        override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
+                                    onSpeechEnded: () -> Unit): GatewayVoiceRecorder = error("Not a gateway fixture")
         override fun createPlayer(): GatewayVoicePlayer = error("Not a gateway fixture")
         override fun transcribe(session: GatewayFieldSession, audio: File, requestId: String): CancellableNetworkCall<GatewaySpeechTranscript> = error("Not a gateway fixture")
         override fun synthesize(session: GatewayFieldSession, message: String, requestId: String): CancellableNetworkCall<GatewaySpeechAudio> = error("Not a gateway fixture")

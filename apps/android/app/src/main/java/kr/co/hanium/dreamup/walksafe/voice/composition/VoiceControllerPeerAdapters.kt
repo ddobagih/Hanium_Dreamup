@@ -102,7 +102,7 @@ internal class RiskVoicePeerAdapter(
     override fun ensureActor() = speech().ensureFeedbackActuator()
     override fun reconcileTalkBackRiskTracks(trackIds: Set<String>) = speech().reconcileTalkBackRiskTracks(trackIds)
     override fun guidanceVoiceInputActive() = guidanceVoiceInputActive(input)
-    override fun recognitionActive() = input().state.recognitionActive
+    override fun recognitionActive() = input().state.recognitionActive || input().listeningCuePending()
     override fun cancelGatewaySpeechInteraction(reason: String) = input().gateway.cancelGatewaySpeechInteraction(reason)
     override fun cancelVoiceCommandRecognition() = input().cancelVoiceCommandRecognition()
 }
@@ -125,6 +125,7 @@ internal class VoiceInputCommandPeerAdapter(
     override fun recognized(result: RecognizedVoiceInput) {
         if (!interceptRecognized(result)) interaction().commands.handleRecognized(result)
     }
+    override fun heardDestinationPage() = interaction().destinations.heardDestinationPage()
     override fun resumeRecognized(phrases: List<String>, confidenceScores: FloatArray?) = resume().handleWalkSessionResumeRecognition(phrases, confidenceScores)
     override fun takeoverRecognized(phrases: List<String>) = gatewayWalk().handleGatewayWalkTakeoverRecognition(phrases)
     override fun resumeRecognizerNotStarted() = resume().handleWalkSessionResumeRecognizerNotStarted()

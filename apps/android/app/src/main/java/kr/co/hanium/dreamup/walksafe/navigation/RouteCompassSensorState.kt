@@ -16,7 +16,7 @@ enum class RouteCompassStream {
 
 /**
  * Receipt watchdog. Registration success is not delivery: a registered stream must deliver a first
- * event and keep delivering. Recovery is limited re-registration, never one per 500 ms freshness miss.
+ * event and keep delivering. Recovery is limited re-registration, not one per freshness miss.
  */
 data class RouteCompassWatchdogConfig(
     val firstEventDeadlineMs: Long = 1_000L,
@@ -431,7 +431,7 @@ internal class RouteCompassSensorState(
     private fun ArrayDeque<RouteCompassVectorSample>.append(sample: RouteCompassVectorSample) {
         addLast(sample)
         while (size > MAXIMUM_BUFFERED_SAMPLES ||
-            (isNotEmpty() && sample.observedAtMs - first().observedAtMs > BUFFER_RETENTION_MS)
+            (isNotEmpty() && sample.observedAtMs - first().observedAtMs > FRESHNESS_MS)
         ) removeFirst()
     }
 
@@ -470,11 +470,10 @@ internal class RouteCompassSensorState(
         if (reported < this) reported else this
 
     companion object {
-        private const val FRESHNESS_MS = 500L
+        private const val FRESHNESS_MS = RouteCompassHeading.MAXIMUM_AGE_MS
         private const val MAXIMUM_RATE_INTERVAL_MS = 200L
         private const val MINIMUM_MAGNETIC_RATE_BASELINE_MS = 100L
         private const val MAXIMUM_MAGNETIC_RATE_BASELINE_MS = 300L
-        private const val BUFFER_RETENTION_MS = 500L
         private const val MAXIMUM_BUFFERED_SAMPLES = 64
 
         private fun horizontalFacingChangeDegrees(a: RotationMatrix3, b: RotationMatrix3,

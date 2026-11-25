@@ -1306,6 +1306,10 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
     private val cameraFallbackHasCamera get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.hasCamera else false
     private val cameraFallbackAfterReleasePending get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.afterReleasePending else false
     private val recognitionDiagnostics by lazy { primaryDetectorOwner.recognitionDiagnostics }
+    private val obstacleWarningLog: ((String) -> Unit)? =
+        if (BuildConfig.DEBUG && android.util.Log.isLoggable("WalkSafeObstacle", android.util.Log.DEBUG)) {
+            { message -> android.util.Log.d("WalkSafeObstacle", message); Unit }
+        } else null
 
     @Volatile private var lastSupplementalObstacleAdmission = -1
 
@@ -1648,6 +1652,7 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
                         generation, epoch, arGeneration, gray?.key)
             }, frameSynthesisOwner, frameGeometry, frameRouteEvidence, tactile, risk, recording, { framePresentation }, publication, { it.statusTextForNoDetection() }, clock,
             recognitionStages = recognitionDiagnostics,
+            warningLog = obstacleWarningLog,
             exactCaptureProximity = true)
     }
     private val framePresentation: FramePresentationController<ArSessionLease> by lazy {
@@ -1814,7 +1819,7 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
     private fun createVisionPrimaryComposition() = VisionPrimaryComposition(
         { frameStateLock }, SystemClock::elapsedRealtime, System::currentTimeMillis,
         AndroidVisionScheduler { detectorWatchdogHandler }, ::rejectBlockedNativeDetectorWork,
-        { unknownCaptureCoordinatorLazy.isInitialized() && unknownCaptureCoordinator.frameCopyInFlight },
+        { unknownCaptureCoordinatorLazy.isInitialized() && unknownCaptureCoordinator.blocksPrimaryAdmission },
         { rawCollectionTransferController.recordDueInferenceDrop() }, ::handleNativeDetectorStall,
         { runOnUiThread(it) }, { cameraReleaseHandler.removeCallbacks(it) }, MAX_DEPTH_DETECTION_SOURCE_AGE_MS,
     )
@@ -2002,6 +2007,17 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
                 override fun requireStartupCapabilityConfirmation() = this@MainActivity.requireStartupCapabilityConfirmation()
                 override fun permissionStateChanged(reason: String) = this@MainActivity.permissionFlowController.applyObservedPermissionStateChange(reason)
                 override fun showMicrophoneDenial() = showPermissionDenialPanel(setOf(ObservedPermission.MICROPHONE), "voice_command_microphone_missing")
+                override fun retryCommandPromptSpeech() { ensureFeedbackActuator().retryFailedSpeechInitialization() }
+                override fun showListeningCueRecovery(message: String) {
+                    when {
+                        voiceHelpScreen != null -> showVoiceHelpRecovery(message)
+                        nativeGuidanceConfirmationScreen != null -> announceNativeGuidanceConfirmationError(message)
+                        else -> {
+                            voiceInputPresentation.status("음성 입력 다시 시도", message)
+                            voiceInputPresentation.recognitionSignal(message)
+                        }
+                    }
+                }
                 override fun continueDeviceCheck() = maybeContinuePostLoginDeviceCheck()
                 override fun refreshCapabilityUi() = refreshStartupCapabilityUi()
                 override fun limitPersistentHandsFreeRecognition() {
@@ -3993,8 +4009,18 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                     })
                 }
                 override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch) = isCurrentFrameGeneration(generation, epoch)
-                override fun execution() = UnknownCaptureExecutionObservation(latestInferenceThermalThrottled,
-                    auxiliaryAdmissionAllowed = !primaryDetectorOwner.pacingSnapshot().auxiliaryHoldActive)
+                override fun execution(): UnknownCaptureExecutionObservation {
+                    val thermal = latestInferenceThermalThrottled
+                    val pacing = primaryDetectorOwner.pacingSnapshot()
+                    val freshPrimary = pacing.auxiliaryHoldActive && frameSynthesisOwner.detectionSnapshot.let { snapshot ->
+                        val captured = snapshot.capturedAtElapsedRealtimeMs
+                        !snapshot.partial && snapshot.completedAtMs != null && captured != null &&
+                            SystemClock.elapsedRealtime() - captured in 0L..MAX_DEPTH_DETECTION_SOURCE_AGE_MS
+                    }
+                    return UnknownCaptureExecutionObservation(thermal,
+                        kr.co.hanium.dreamup.walksafe.inference.auxiliaryInferenceAdmission(pacing, thermal,
+                            freshPrimaryResult = freshPrimary))
+                }
                 override fun metricOutputAllowsWork(expectedArGeneration: Long) = currentRuntimeMetricOutputAllowsWork(expectedArGeneration)
                 override fun cameraProfile() = activeCameraFrameQualityProfile
                 override fun powerSaveMode() = getSystemService(android.os.PowerManager::class.java).isPowerSaveMode
@@ -4068,6 +4094,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             }
         },
         diagnostics = { recognitionDiagnostics },
+        warningLog = obstacleWarningLog,
         exactCaptureProximity = true,
     )
     private val unknownServiceOwnerLazy: Lazy<UnknownRuntimeServiceOwner> = visionUnknownComposition.services
@@ -4188,7 +4215,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         PrimaryDetectionPublisher(frameStateLock, primaryDetectorOwner, frameSynthesisOwner,
             PrimaryPublicationAuthority { epoch ->
                 walkSessionLifecycle.isRuntimeEpochCurrent(epoch) && cameraEnvironmentOutputsAllowed()
-            })
+            }, warningLog = obstacleWarningLog)
     }
     private val primaryArDetectorWorker by lazy { createPrimaryArDetectorWorker() }
     private val primaryCameraFallbackDetectorWorker by lazy { createPrimaryCameraFallbackDetectorWorker() }
@@ -4299,6 +4326,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 }
             }
         }, primaryWorkerCompletion, SystemClock::elapsedRealtime,
+        warningLog = obstacleWarningLog,
     )
 
     private var surfaceWidth = 0
@@ -9288,13 +9316,22 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
 
     private fun applyNativeVoiceFirstPresentation(homeAvailable: Boolean) {
         if (!homeAvailable) return
-        nativeScreenPresenter.applyVoiceFirstPresentation(homeAvailable, nativeUiPage.name, nativeGuidanceSpeechFailure)
+        val waitingForPair = nativeUiPage == NativeUiPage.GUIDANCE &&
+            pendingNativeUiPage == NativeUiPage.DESTINATION_CONFIRM &&
+            !isWalkSessionRuntimeActive() && checkedModelPairPreparing()
+        nativeScreenPresenter.applyVoiceFirstPresentation(homeAvailable, nativeUiPage.name,
+            nativeGuidanceSpeechFailure, if (waitingForPair) "기기 점검에서 검증한 인식 모델을 연결하고 있습니다." else null)
         settingsPrivacyPresenter.homeActionTarget().text = if (isInWalkInteractionArea()) "안내로 돌아가기" else "메인으로 돌아가기"
         if (nativeUiPage == NativeUiPage.GUIDANCE && nativeGuidanceCheckFailed()) {
             nativeScreenPresenter.renderFailedGuidanceCheck(isActivityForeground)
             nativePhoneMountingCheckRequest?.let(nativePrewalkController::announceFailure)
         }
     }
+
+    private fun checkedModelPairPreparing(): Boolean = !emulatorDeviceCheckDebugOverride && hasCameraPermission() &&
+        (cameraRuntimeHandoffPendingForHome() ||
+            mainPairPreparation?.binding?.let(::deviceAuthorityBindingCurrent) == true ||
+            runtimeLeasePreparation?.source?.binding?.let(::deviceAuthorityBindingCurrent) == true)
 
     private fun updateNativeAccessibilityPaneTitle(homeAvailable: Boolean, settingsVisible: Boolean) {
         val root = nativeRootOverlay ?: return
@@ -9624,6 +9661,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             }, object : NativePrewalkController.Checks {
                 override fun firstRunComplete() = firstRunOnboardingComplete()
                 override fun postLoginState() = postLoginDeviceCheckSnapshot.state
+                override fun checkedPairPreparing() = checkedModelPairPreparing()
                 override fun environmentProfilesPresent() = activeEnvironmentProfiles != null
                 override fun officialProfilePresent() = activeOfficialEnvironmentProfile != null
                 override fun cameraEnabled() = cameraAnalysisFeaturesEnabled()

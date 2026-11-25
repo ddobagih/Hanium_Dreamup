@@ -45,7 +45,7 @@ class WalkingHeadingContinuityFixReviewTest {
   assertEquals(0.0,next.angularRateDegreesPerSecond!!,0.0001)
   assertFalse(nav.hasInvalidatedDirectionClaim(1040L,next));assertTrue(nav.isInstructionCurrent(cue,1040L,next))
   val u=nav.retryGuidance(1040L,next)!!;assertEquals("guidance_in_flight",u.reason);assertFalse(u.cancelStaleNavigationSpeech)
-  assertEquals(1520L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
+  assertEquals(2020L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
  }
  @Test fun halfDegreeYawWithTwelveDegreeErrorKeepsPlaybackAndSameNominalStart(){
   val nav=navigator();val cue=claimed(nav,1000L,rv(1000L,357.5));val f=rv(1020L,358.0)
@@ -61,7 +61,7 @@ class WalkingHeadingContinuityFixReviewTest {
   val confirmed=rv(1030L)
   assertFalse(nav.retryGuidance(1030L,confirmed)!!.cancelStaleNavigationSpeech)
   assertFalse(nav.hasInvalidatedDirectionClaim(1030L,confirmed));assertTrue(nav.isInstructionCurrent(cue,1030L,confirmed))
-   assertEquals(1000L,cue.speechCueToken!!.facingObservedAtElapsedRealtimeMs);assertEquals(1500L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
+   assertEquals(1000L,cue.speechCueToken!!.facingObservedAtElapsedRealtimeMs);assertEquals(2000L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
   assertTrue(nav.isInstructionCompletionCurrent(cue,1030L))
  }
  @Test fun disjointNominalClockStillCannotAuthorizeTheOldQueuedClaim(){
@@ -72,15 +72,15 @@ class WalkingHeadingContinuityFixReviewTest {
    val confirmed=rv(1030L,270.0)
    assertFalse(nav.retryGuidance(1030L,confirmed)!!.cancelStaleNavigationSpeech)
    assertFalse(nav.isInstructionCurrent(cue,1030L,confirmed))
-   assertEquals(1000L,cue.speechCueToken!!.facingObservedAtElapsedRealtimeMs);assertEquals(1500L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
+   assertEquals(1000L,cue.speechCueToken!!.facingObservedAtElapsedRealtimeMs);assertEquals(2000L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
  }
  @Test fun nullStaleFutureMagneticAndSourceLossCannotBypassThePlaybackGuard(){
   val primary=RouteCompassHeading.evaluate(DeviceEarthOrientation(matrix(),1020L,12f,EarthOrientationAccuracy.HIGH),0.0,1020L)
-  val mag=RouteCompassHeading.crossCheckMagneticField(primary,RouteCompassVectorSample(0.0,0.0,-100.0,1020L,EarthOrientationAccuracy.HIGH),ref,1020L).observation!!
+  val mag=RouteCompassHeading.crossCheckMagneticField(primary,RouteCompassVectorSample(0.0,0.0,-160.0,1020L,EarthOrientationAccuracy.HIGH),ref,1020L).observation!!
   val gravity=RouteCompassVectorSample(0.0,9.80665,0.0,1020L,EarthOrientationAccuracy.HIGH)
   val fallback=RouteCompassHeading.evaluateFallback(gravity,gravity,RouteCompassVectorSample(0.0,0.0,-50.0,1020L,EarthOrientationAccuracy.HIGH),ref,1020L).observation!!
   assertTrue(mag.magneticFieldSuspect);assertEquals(RouteFacingSource.GRAVITY_MAGNETIC,fallback.source)
-  for(f in listOf(null,rv(519L),rv(1021L),mag,fallback)) {
+  for(f in listOf(null,rv(19L),rv(1021L),mag,fallback)) {
    val nav=navigator();val cue=claimed(nav,1000L,rv(1000L))
    assertTrue("loss=$f",nav.hasInvalidatedDirectionClaim(1020L,f));assertFalse(nav.isInstructionCurrent(cue,1020L,f))
    val retained=nav.retryGuidance(1020L,f)!!
@@ -88,7 +88,7 @@ class WalkingHeadingContinuityFixReviewTest {
    assertEquals("guidance_in_flight",retained.reason)
    assertEquals(2520L,nav.currentDirectionGraceSnapshot()!!.deadlineElapsedRealtimeMs)
    assertEquals(1000L,cue.speechCueToken!!.facingObservedAtElapsedRealtimeMs)
-   assertEquals(1500L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
+   assertEquals(2000L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs)
    // Future/stale input is never a new GOOD or a normal-fresh grant. The held real GOOD alone owns grace.
    assertFalse(nav.prepareFreshDirectionStart(cue,1020L,f))
    assertFalse(nav.retryGuidance(2519L,f)!!.cancelStaleNavigationSpeech)
@@ -101,9 +101,9 @@ class WalkingHeadingContinuityFixReviewTest {
   assertTrue(nav.hasInvalidatedDirectionClaim(1020L,f));assertFalse(nav.isInstructionCurrent(cue,1020L,f));assertTrue(nav.retryGuidance(1020L,f)!!.cancelStaleNavigationSpeech)
  }
  @Test fun originalStartDeadlineIsNotRenewedBySupportingFreshObservations(){
-  val nav=navigator();val cue=claimed(nav,1000L,rv(1000L));assertTrue(nav.isInstructionCurrent(cue,1500L,rv(1500L)))
-  assertFalse(nav.isInstructionCurrent(cue,1501L,rv(1501L)));assertFalse(nav.hasInvalidatedDirectionClaim(1501L,rv(1501L)))
-  assertEquals(1500L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs);assertFalse(nav.retryGuidance(1501L,rv(1501L))!!.cancelStaleNavigationSpeech)
+  val nav=navigator();val cue=claimed(nav,1000L,rv(1000L));assertTrue(nav.isInstructionCurrent(cue,2000L,rv(2000L)))
+  assertFalse(nav.isInstructionCurrent(cue,2001L,rv(2001L)));assertFalse(nav.hasInvalidatedDirectionClaim(2001L,rv(2001L)))
+  assertEquals(2000L,cue.speechCueToken!!.facingValidUntilElapsedRealtimeMs);assertFalse(nav.retryGuidance(2001L,rv(2001L))!!.cancelStaleNavigationSpeech)
  }
  @Test fun overlapNeedsAnActualProducedClockReferenceNotJustAUsableObservation(){
   val range=RouteFacingGuidance.evaluate(0.0,rv(1000L),1000L);val exact=RouteFacingGuidance.evaluate(0.0,rv(1000L,error=8f),1000L)
