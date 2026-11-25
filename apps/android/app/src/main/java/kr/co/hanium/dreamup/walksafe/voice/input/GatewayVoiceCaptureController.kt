@@ -10,7 +10,6 @@ import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorDecisionToken
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionState
 import kr.co.hanium.dreamup.walksafe.voice.VoiceInputFailure
-import kr.co.hanium.dreamup.walksafe.voice.VoiceInputDiagnostics
 
 /** Owns one gateway recording/transcription/playback interaction and its temporary resources. */
 internal class GatewayVoiceCaptureController(

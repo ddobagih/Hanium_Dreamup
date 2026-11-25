@@ -2,7 +2,7 @@ package kr.co.hanium.dreamup.walksafe.depth.unknown
 
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
-import kr.co.hanium.dreamup.walksafe.feedback.MEASURED_OBSTACLE_MIN_CONFIDENCE
+import kr.co.hanium.dreamup.walksafe.feedback.minimumMeasuredObstacleConfidence
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPoint
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
@@ -586,7 +586,7 @@ class UnknownObjectDepthPipeline(
         if (sampledDepthTimestampNs != capture.token.cpuImageTimestampNs ||
             sampledDepthTimestampNs != depthTime.imageTimestampNs ||
             depthObservedAtMs != capture.frameTimestampMs || sourceObservedAtElapsedRealtimeMs != capturedMs ||
-            !confidence.finalScore.let { it.isFinite() && it >= MEASURED_OBSTACLE_MIN_CONFIDENCE } ||
+            !confidence.finalScore.let { it.isFinite() && it >= minimumMeasuredObstacleConfidence(generalWarning = true) } ||
             !UnknownObjectFeedbackPolicy.hasMeasuredDistance(this, requireConfidence = false)
         ) return null
         return if (depthReprojected == false) this else copy(depthReprojected = false)
