@@ -130,6 +130,9 @@ debug와 release APK는 같은 applicationId(`kr.co.hanium.dreamup.walksafe`; �
 
 현재 앱 루프는 ARCore camera texture preview를 렌더링하고, 같은 `Frame`에서 camera image / Raw Depth / Full Depth snapshot을 수신합니다. 현재 primary는 21개 출력 ID를 가진 WalkMate YOLO26n `unified_walksafe`입니다. float32 입력 `[1,768,768,3]`, 출력 `[1,300,6]`은 입력 영상 픽셀 단위 xyxy, 점수, 클래스 ID입니다. 9·10번 ID는 모두 `e_scooter`이며 “킥보드”로 안내합니다. 방치·이동 상태는 분류 이름으로 판단하지 않습니다. `fallback_model=null`이므로 주 모델 실패 시 legacy 모델로 자동 전환하도록 설정되어 있지 않습니다. GPU 실패 시 CPU delegate 대체는 모델 fallback과 별개입니다. 현재 모델의 실기기 실행 성공은 과거 smoke 기록으로 대체하지 않습니다.
 
+- 기기점검판은 현재 점검 또는 저장된 선택 복원 과정에서 카메라 없이 내장 이미지로 FastSAM을 실제 실행해 준비합니다. 길안내는 검증된 같은 모델 인스턴스를 사용하고, GPU로 검증된 조합만 GPU를 사용합니다. 새 카메라를 열거나 기존 카메라를 재개하기 전에 준비된 모델 쌍을 다시 확인합니다. 권한 대기·카메라 해제 중 쌍이 무효화되면 안전 정지하며, 별도 GPU 모델이나 미검증 CPU 대체를 열지 않습니다.
+- `adb logcat -v threadtime -s WalkSafeFastSam:D WalkSafePrewalkGate:D`에서 `CHECKED_PAIR_PREPARING` → `CHECKED_PAIR_READY`의 `backend`/`elapsed_ms`를 확인합니다. `DEVICE_CHECK`는 새 점검, `SAVED_CHOICE`는 저장된 선택의 새 준비, `TRANSFER_REUSE`는 동일 모델 복귀입니다. `WAIT_CHECKED_PAIR_PREWARM`은 안내 시작을 보류한 시점이며, `CHECKED_CAMERA_ADMITTED`는 신규 카메라 진입을 허용한 시점입니다. 카메라 프레임 지연·Full Depth 확보 시각은 별도 실측입니다.
+
 - 길안내 중 Raw 페어에 유효한 거리 샘플이 없으면, 탐지기가 Full Depth를 따로 요청하지 않았더라도 같은 프레임의 Full Depth를 시도합니다. Raw 페어 검사와 Full Depth의 카메라 시각 일치·거리 범위 기준은 그대로 적용됩니다.
 - 디버그의 `WalkSafeDepthCheck` / `RAW_PAIR_MISMATCH`는 짝을 버리기 직전에 ARCore·CPU 카메라·Raw Depth·confidence 시각(ns), 두 영상 크기, 일치 여부를 provider당 초당 최대 한 번 기록합니다. 영상 내용과 위치는 기록하지 않습니다.
 - 다음 실기기 대조는 같은 밝은 장면의 질감 있는 물체(약 1–3m)를 두고, 홈 카메라를 켠 뒤 고정 10초 → 폰을 좌우로 천천히 옮기기(제자리 회전만 하지 않음) → 다시 고정 순서로 한다. 길안내에서도 실제 위치로 정상 진입해 같은 순서로 별도 측정한다. 기기점검의 API 지원 표시만으로 거리 측정 성공을 판정하지 않는다.

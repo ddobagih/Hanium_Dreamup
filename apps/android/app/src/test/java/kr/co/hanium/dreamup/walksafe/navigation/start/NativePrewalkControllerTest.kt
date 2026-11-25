@@ -146,6 +146,20 @@ class NativePrewalkControllerTest {
         assertFalse(f.events.contains("completeStartupConfirmation"))
     }
 
+    @Test fun cancellingWhileTheCheckedPairWarmsDoesNotStartCameraWhenItBecomesReady() {
+        val f = ready()
+        f.checkedPairPreparing = true
+        f.prewalk.beginFromHome()
+        assertEquals("WAIT_CHECKED_PAIR_PREWARM", f.lastPhase)
+        f.prewalk.cancel(cancelFeatureEntry = true)
+
+        f.checkedPairPreparing = false
+        f.prewalk.continueFeaturePreparation()
+        assertNull(f.workflow.nativePhoneMountingCheckRequest)
+        assertTrue(f.startupPosts.isEmpty())
+        assertFalse(f.events.contains("confirmEnvironment"))
+    }
+
     @Test fun changedActorCancelsStalePreparationAndDoesNotCompleteAStart() {
         val f = ready()
         f.prewalk.beginFromHome()

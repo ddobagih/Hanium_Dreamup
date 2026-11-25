@@ -13503,6 +13503,8 @@ private fun createWalkRuntimeCameraAdmissionController(): WalkRuntimeCameraAdmis
         override fun runtimeActive() = isWalkSessionRuntimeActive()
         override fun isRuntimeEpochCurrent(epoch: WalkRuntimeEpoch) = walkSessionLifecycle.isRuntimeEpochCurrent(epoch)
         override fun fallbackCleanupPending() = cameraFallbackCleanupPending
+        override fun checkedPairReady() =
+            developmentGuidanceStartBypassEnabled || postLoginDeviceCheckPassesFeatureGate()
         override fun cameraEnabled() = cameraAnalysisFeaturesEnabled()
         override fun cameraReleaseBlocked() = cameraXReleaseBlocked
         override fun fallbackRequested() = cameraFallbackRequested
@@ -13736,9 +13738,13 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
     private fun startConfirmedRuntimeAfterCameraPermission() {
         if (!isWalkSessionRuntimeActive()) return
         if (!requireStartupCapabilityConfirmation()) return
+        if (!walkRuntimeCameraAdmissionController.requirePreparedPair()) return
         if (!cameraAnalysisFeaturesEnabled()) {
             startWalkSessionRuntimeWithoutCamera()
             return
+        }
+        if (BuildConfig.DEBUG) mainPreparedRuntime?.pair?.auxiliary?.runtimeIfReady()?.let { runtime ->
+            android.util.Log.d("WalkSafeFastSam", "stage=CHECKED_CAMERA_ADMITTED backend=${runtime.actualBackend}")
         }
         val pendingFallback = pendingCameraFallbackStart
         if (pendingFallback != null) {
@@ -15274,6 +15280,15 @@ generation != cameraFallbackGeneration
         val preparation = MainPairPreparation(binding, config, source, primarySlot, auxiliarySlot, current)
         preparation.selectionClaim = measured
         mainPairPreparation = preparation
+        val prewarmStartedMs = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L
+        val prewarmSource = if (BuildConfig.DEBUG) when {
+            transfer != null -> "TRANSFER_REUSE"
+            measured != null -> "DEVICE_CHECK"
+            else -> "SAVED_CHOICE"
+        } else ""
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("WalkSafeFastSam", "stage=CHECKED_PAIR_PREPARING source=$prewarmSource")
+        }
         fun live() = mainPairPreparation === preparation && !preparation.cleanupStarted.get() && current() &&
             deviceAuthorityBindingCurrent(binding) && mainRuntimeSource === source &&
             SystemClock.elapsedRealtime() < deadlineMs
@@ -15296,9 +15311,17 @@ generation != cameraFallbackGeneration
             publish = { pair -> publishMainRuntimePair(preparation, pair) },
             onReady = {
                 if (mainPairPreparation === preparation) mainPairPreparation = null
+                if (BuildConfig.DEBUG) preparation.pair?.auxiliary?.runtimeIfReady()?.let { runtime ->
+                    android.util.Log.d("WalkSafeFastSam", "stage=CHECKED_PAIR_READY source=$prewarmSource " +
+                        "backend=${runtime.actualBackend} elapsed_ms=${SystemClock.elapsedRealtime() - prewarmStartedMs}")
+                }
                 onReady()
             },
             onFailure = { reason ->
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.d("WalkSafeFastSam", "stage=CHECKED_PAIR_FAILED source=$prewarmSource reason=$reason " +
+                        "elapsed_ms=${SystemClock.elapsedRealtime() - prewarmStartedMs}")
+                }
                 retireMainPairPreparation(preparation)
                 onFailed(reason)
             },

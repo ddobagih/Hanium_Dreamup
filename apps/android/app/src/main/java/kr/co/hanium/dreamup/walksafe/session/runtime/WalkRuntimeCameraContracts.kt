@@ -6,6 +6,7 @@ internal interface WalkRuntimeCameraAdmission {
     fun runtimeActive(): Boolean
     fun isRuntimeEpochCurrent(epoch: WalkRuntimeEpoch): Boolean
     fun fallbackCleanupPending(): Boolean
+    fun checkedPairReady(): Boolean
     fun cameraEnabled(): Boolean
     fun cameraReleaseBlocked(): Boolean
     fun fallbackRequested(): Boolean

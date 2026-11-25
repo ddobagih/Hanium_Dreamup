@@ -21,6 +21,7 @@ internal class WalkRuntimeCameraAdmissionController(
             effects.releaseFallback { startWalkSessionRuntimeAfterCameraRelease(expectedEpoch) }
             return
         }
+        if (!requirePreparedPair(expectedEpoch)) return
         if (!admission.cameraEnabled()) {
             startWalkSessionRuntimeWithoutCamera()
             effects.completeResumeActivation(expectedEpoch)
@@ -45,6 +46,14 @@ internal class WalkRuntimeCameraAdmissionController(
         effects.startHandsFreeVoice()
         effects.refreshReadinessUi()
         effects.completeResumeActivation(expectedEpoch)
+    }
+
+    /** Also used after an asynchronous camera-permission grant, which does not renew model readiness. */
+    fun requirePreparedPair(expectedEpoch: WalkRuntimeEpoch? = null): Boolean {
+        if (admission.checkedPairReady()) return true
+        effects.cancelHandoff(expectedEpoch)
+        effects.safetyStop("checked_model_pair_not_ready")
+        return false
     }
 
     fun startWalkSessionRuntimeWithoutCamera() {

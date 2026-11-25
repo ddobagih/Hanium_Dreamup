@@ -91,6 +91,7 @@ internal class NativePrewalkController(
         }
         if (!permissionRecovery) actions.requestDevelopmentGuidanceStart()
         if (!permissionRecovery && !scope.runtimeActive() && checks.checkedPairPreparing()) {
+            recordGate("WAIT_CHECKED_PAIR_PREWARM", scope.walk().epoch)
             actions.showStatus("인식 모델 준비 중", "기기 점검에서 검증한 두 모델이 연결되면 안내 준비를 계속합니다.")
             return false
         }

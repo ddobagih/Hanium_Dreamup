@@ -34,7 +34,7 @@ class WalkRuntimeCameraAdmissionBehaviorTest {
     @Test fun cameraDisabledKeepsCompassAndSpeechBeforeResumeCompletionWithoutCameraQueries() {
         val f = CameraAdmissionFixture(); f.camera = false
         f.controller.startWalkSessionRuntimeAfterCameraRelease(f.epoch)
-        assertEquals(listOf("runtimeActive", "isRuntimeEpochCurrent", "fallbackCleanupPending", "cameraEnabled",
+        assertEquals(listOf("runtimeActive", "isRuntimeEpochCurrent", "fallbackCleanupPending", "checkedPairReady", "cameraEnabled",
             "cancelHandoff", "pauseSurfaceIfInitialized", "retainLocationCompassOrStop", "startNavigation",
             "startHandsFreeVoice", "syncScreenPolicy", "refreshReadinessUi", "completeResumeActivation"), f.trace)
         assertNull(f.cancelled.single()); assertSame(f.epoch, f.completed.single())
@@ -49,9 +49,10 @@ class WalkRuntimeCameraAdmissionBehaviorTest {
     @Test fun newFallbackBindingKeepsNativeEffectsBeforeNavigationAndCompletesLast() {
         val f = CameraAdmissionFixture(); f.fallback = true
         f.controller.startWalkSessionRuntimeAfterCameraRelease(f.epoch)
-        assertEquals(listOf("resumeCameraLifecycleIfInitialized", "resumeOrPauseSurfaceForCurrentArSession",
+        assertEquals(listOf("checkedPairReady", "cameraEnabled", "cameraReleaseBlocked",
+            "resumeCameraLifecycleIfInitialized", "resumeOrPauseSurfaceForCurrentArSession",
             "startOrientationIfInitialized", "syncScreenPolicy", "fallbackRequested", "fallbackRunning",
-            "bindFallback", "startNavigation", "startHandsFreeVoice", "refreshReadinessUi", "completeResumeActivation"), f.trace.drop(5))
+            "bindFallback", "startNavigation", "startHandsFreeVoice", "refreshReadinessUi", "completeResumeActivation"), f.trace.drop(3))
         assertFalse(f.trace.contains("arSessionMissing")); assertSame(f.epoch, f.completed.single())
     }
     @Test fun alreadyRunningFallbackAvoidsBindAndArSessionQueries() {
@@ -72,11 +73,36 @@ class WalkRuntimeCameraAdmissionBehaviorTest {
         assertThrows(IllegalStateException::class.java) { f.controller.startWalkSessionRuntimeAfterCameraRelease(f.epoch) }
         assertFalse(f.trace.contains("startOrientationIfInitialized")); assertTrue(f.completed.isEmpty())
     }
+
+    @Test fun modelLossDuringCameraReleaseStopsInsteadOfResumingTheCameraOrNavigation() {
+        val f = CameraAdmissionFixture().apply { cleanup = true; fallback = true }
+        f.controller.startWalkSessionRuntimeAfterCameraRelease(f.epoch)
+        f.cleanup = false
+        f.pairReady = false
+        requireNotNull(f.released).invoke()
+
+        assertEquals("checked_model_pair_not_ready", f.safetyStopReason)
+        assertSame(f.epoch, f.cancelled.single())
+        assertFalse(f.trace.contains("resumeCameraLifecycleIfInitialized"))
+        assertFalse(f.trace.contains("bindFallback"))
+        assertFalse(f.trace.contains("startNavigation"))
+        assertTrue(f.completed.isEmpty())
+    }
+
+    @Test fun cameraPermissionDoesNotAuthorizeAModelPairThatWasRetiredWhileWaiting() {
+        val f = CameraAdmissionFixture()
+        assertTrue(f.controller.requirePreparedPair())
+        f.pairReady = false
+
+        assertFalse(f.controller.requirePreparedPair())
+        assertEquals("checked_model_pair_not_ready", f.safetyStopReason)
+    }
 }
 
 private class CameraAdmissionFixture {
     var epoch = WalkRuntimeEpoch("walk", 0)
     var active = true; var cleanup = false; var camera = true; var blocked = false
+    var pairReady = true
     var fallback = false; var running = false; var arMissing = false; var throwOn: String? = null
     val trace = mutableListOf<String>(); val cancelled = mutableListOf<WalkRuntimeEpoch?>(); val completed = mutableListOf<WalkRuntimeEpoch>()
     var released: (() -> Unit)? = null; var safetyStopReason: String? = null
@@ -90,6 +116,7 @@ private class CameraAdmissionFixture {
             "runtimeActive" -> active
             "isRuntimeEpochCurrent" -> args[0] == epoch
             "fallbackCleanupPending" -> cleanup
+            "checkedPairReady" -> pairReady
             "cameraEnabled" -> camera
             "cameraReleaseBlocked" -> blocked
             "fallbackRequested" -> fallback
