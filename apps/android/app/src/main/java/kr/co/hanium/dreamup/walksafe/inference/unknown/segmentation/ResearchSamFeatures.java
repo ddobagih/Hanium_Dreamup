@@ -22,18 +22,19 @@ final class ResearchSamFeatures {
 
     static Rows compute(List<InstanceMask> pool, int rgbCount, Mat bgr, float[] detections,
                         float[] prototypes, float[] protoMean, float[] protoStd,
-                        float[] rgbPlane, float[] contextPlane) {
+                        float[] rgbPlane, float[] contextPlane, ResearchSamPrototypeGpu gpu) {
         long start = System.nanoTime();
         int count = pool.size();
         float[][] whole = new float[rgbCount][SCENE];
         float[][] semantic = new float[count][SEMANTIC];
         if (count == 0) return new Rows(whole, semantic, 0, 0, 0);
         long baseNanos, prototypeNanos, distributionNanos = 0;
-        try (Frame frame = new Frame(pool, bgr.cols(), bgr.rows())) {
+        try (Frame frame = new Frame(pool, bgr.cols(), bgr.rows(), gpu == null)) {
             frame.prepareAppearance(bgr);
             long stage = System.nanoTime();
             baseNanos = stage - start;
             frame.preparePrototype(prototypes, protoMean, protoStd);
+            if (gpu != null) gpu.begin(frame.z, frame.protoPixels, SCENE);
             start = System.nanoTime();
             prototypeNanos = start - stage;
             for (int i = 0; i < count; i++) {
@@ -48,7 +49,7 @@ final class ResearchSamFeatures {
                 }
                 stage = System.nanoTime();
                 baseNanos += stage - start;
-                frame.prototype(mask, detections, row);
+                frame.prototype(mask, detections, row, gpu);
                 start = System.nanoTime();
                 prototypeNanos += start - stage;
                 frame.plane(mask, rgbPlane, row, SHARED);
@@ -58,6 +59,10 @@ final class ResearchSamFeatures {
                 frame.clear(mask);
                 start = System.nanoTime();
                 baseNanos += start - stage;
+            }
+            if (gpu != null) {
+                gpu.flush();
+                prototypeNanos += System.nanoTime() - start;
             }
         }
         return new Rows(whole, semantic, baseNanos, prototypeNanos, distributionNanos);
@@ -77,7 +82,7 @@ final class ResearchSamFeatures {
         final Mat fullMask, smallMask = new Mat(), morph = new Mat();
         final Mat kernel = Mat.ones(3, 3, CvType.CV_8U);
 
-        Frame(List<InstanceMask> pool, int w, int h) {
+        Frame(List<InstanceMask> pool, int w, int h, boolean cpuPrototype) {
             this.w = w;
             this.h = h;
             margin = Math.max(1, roundEven(Math.max(w, h) / 192.0));
@@ -121,7 +126,7 @@ final class ResearchSamFeatures {
             smallBgr = new byte[smallPixels * 3];
             smallHsv = new byte[smallPixels * 3];
             z = new float[protoPixels * CHANNELS];
-            z2 = new float[z.length];
+            z2 = cpuPrototype ? new float[z.length] : null;
             fullMask = new Mat(h, w, CvType.CV_32F);
         }
 
@@ -161,7 +166,7 @@ final class ResearchSamFeatures {
                     for (int c = 0; c < CHANNELS; c++, source++, target++) {
                         float value = (prototypes[source] - mean[c]) / std[c];
                         z[target] = value;
-                        z2[target] = value * value;
+                        if (z2 != null) z2[target] = value * value;
                     }
                 }
             }
@@ -325,10 +330,16 @@ final class ResearchSamFeatures {
             }
         }
 
-        void prototype(Mask a, float[] detections, float[] out) {
+        void prototype(Mask a, float[] detections, float[] out, ResearchSamPrototypeGpu gpu) {
             Imgproc.resize(fullMask, smallMask, protoSize, 0, 0, Imgproc.INTER_AREA);
             smallMask.get(0, 0, resized);
             float den = Math.max(1e-8f, sum(resized, 0, protoPixels, false, 0));
+            if (gpu != null) gpu.append(resized, protoPixels, den, out);
+            else prototypeOnCpu(den, out);
+            coefficients(a, detections, out);
+        }
+
+        private void prototypeOnCpu(float den, float[] out) {
             Arrays.fill(protoSums, 0.);
             Arrays.fill(protoSquares, 0.);
             for (int p = 0, base = 0; p < protoPixels; p++, base += CHANNELS) {
@@ -339,13 +350,18 @@ final class ResearchSamFeatures {
                     protoSquares[c] += weight * z2[base + c];
                 }
             }
-            double norm2 = 0.;
-            int k = 5 * FastSamDecoder.ANCHORS + a.anchor;
-            for (int c = 0; c < CHANNELS; c++, k += FastSamDecoder.ANCHORS) {
+            for (int c = 0; c < CHANNELS; c++) {
                 float mean = (float) protoSums[c] / den;
                 float second = (float) protoSquares[c] / den;
                 out[SCENE + c] = mean;
                 out[SCENE + CHANNELS + c] = (float) Math.sqrt(Math.max(0f, second - mean * mean));
+            }
+        }
+
+        private static void coefficients(Mask a, float[] detections, float[] out) {
+            double norm2 = 0.;
+            int k = 5 * FastSamDecoder.ANCHORS + a.anchor;
+            for (int c = 0; c < CHANNELS; c++, k += FastSamDecoder.ANCHORS) {
                 float coefficient = detections[k];
                 norm2 += (double) coefficient * coefficient;
                 out[SCENE + 2 * CHANNELS + c] = coefficient;

@@ -19,6 +19,7 @@ public final class ResearchSamProfiler implements AutoCloseable {
     private static final long LUMA_INTERVAL_NS = 200_000_000L, TRACK_WINDOW_NS = 650_000_000L;
     private static final int LUMA_CAPACITY = 5;
     private final AssetManager assets;
+    private final boolean gpuPrototypeRequested;
     private final ArrayDeque<Luma> history = new ArrayDeque<>(LUMA_CAPACITY);
     private Thread worker;
     private long revision, latestLumaNs, dropped;
@@ -30,7 +31,10 @@ public final class ResearchSamProfiler implements AutoCloseable {
     private record Observation(FastSamFrameToken token, long revision, int[] argb, float[][] tensors,
                                boolean home, boolean delivered, double samMs, double originalDecodeMs, long enqueueNs) {}
 
-    public ResearchSamProfiler(Context context) { assets = context.getApplicationContext().getAssets(); }
+    public ResearchSamProfiler(Context context, boolean gpuPrototypeRequested) {
+        assets = context.getApplicationContext().getAssets();
+        this.gpuPrototypeRequested = gpuPrototypeRequested;
+    }
 
     // Synchronously copies only the Y plane, never retains Image. The 5 Hz target is a ceiling,
     // not a promise that the underlying camera/eligibility path supplies 5 Hz.
@@ -123,8 +127,9 @@ public final class ResearchSamProfiler implements AutoCloseable {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             long assetsStart = System.nanoTime();
-            try (var processor = ResearchSamProcessor.load(assets)) {
-                Log.i(TAG, "HEADS_READY backend=OPENCV_CPU load_ms=" + ms(System.nanoTime() - assetsStart));
+            try (var processor = ResearchSamProcessor.load(assets, gpuPrototypeRequested)) {
+                Log.i(TAG, "HEADS_READY backend=OPENCV_CPU prototype_requested=" + gpuPrototypeRequested +
+                    " prototype_renderer=" + processor.prototypeRenderer() + " load_ms=" + ms(System.nanoTime() - assetsStart));
                 while (true) {
                     Observation job;
                     synchronized (this) {
@@ -164,7 +169,7 @@ public final class ResearchSamProfiler implements AutoCloseable {
                     }
                     Log.i(TAG, String.format(Locale.US,
                             "SHADOW_FRAME camera=%s epoch=%d frame=%d stream=%d original_delivered=%s res=%dx%d raw=%d rgb=%d semantic=%d observed=%d " +
-                            "boxes_at_capture=%d flow_frames=%d flow_boxes_between=%d busy_skips=%d capture_gap_ms=%.2f " +
+                            "boxes_at_capture=%d flow_frames=%d flow_boxes_between=%d busy_skips=%d capture_gap_ms=%.2f prototype_backend=%s " +
                             "sam_ms=%.2f old_decode_ms=%.2f input_ms=%.2f decode_ms=%.2f plane_ms=%.2f context_ms=%.2f " +
                             "base_ms=%.2f prototype_ms=%.2f distribution_ms=%.2f rf_ms=%.2f selection_ms=%.2f " +
                             "rgb_policy_ms=%.2f extension_ms=%.2f parts_ms=%.2f flow_at_capture_ms=%.2f " +
@@ -173,7 +178,8 @@ public final class ResearchSamProfiler implements AutoCloseable {
                             frame.width(), frame.height(),
                             frame.rawCount(), frame.rgbCount(), frame.semanticCount(), frame.observations().size(),
                             frame.boxes().size(), between.size(), flowOnly, skipped,
-                            previous == 0 ? -1d : ms(token.capturedElapsedNs - previous), job.samMs, job.originalDecodeMs,
+                            previous == 0 ? -1d : ms(token.capturedElapsedNs - previous), frame.gpuPrototype() ? "GLES31" : "CPU",
+                            job.samMs, job.originalDecodeMs,
                             ms(frame.inputNs()), ms(frame.decodeNs()), ms(frame.planeNs()), ms(frame.contextNs()),
                             ms(frame.baseNs()), ms(frame.prototypeNs()), ms(frame.distributionsNs()), ms(frame.rankNs()),
                             ms(frame.selectionNs()), ms(frame.rgbPolicyNs()), ms(frame.extensionNs()), ms(frame.partsNs()),

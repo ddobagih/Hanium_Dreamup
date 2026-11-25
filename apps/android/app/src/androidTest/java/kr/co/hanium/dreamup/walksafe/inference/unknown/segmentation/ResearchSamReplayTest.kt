@@ -27,15 +27,22 @@ class ResearchSamReplayTest {
         check(BuildConfig.WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val rows = JSONArray()
+        val backend = arguments.getString("fastSamTemporalReplayBackend") ?: "cpu"
+        check(backend == "cpu" || backend == "gpu")
+        val gpu = backend == "gpu"
+        if (gpu) verifyPrototypeMoments()
         val directory = context.filesDir
         var observedFrames = 0
         var lastClip = -1
         var lastTimestamp = 0L
-        ResearchSamProcessor.load(context.assets).use { processor ->
+        var renderer = "CPU"
+        ResearchSamProcessor.load(context.assets, gpu).use { processor ->
+            renderer = processor.prototypeRenderer()
+            check(!gpu || processor.usesGpuPrototype()) { "GPU requested but OpenGL ES compute is unavailable; see WalkSafeSamTemporal" }
             val image = Mat()
             try {
                 DataInputStream(BufferedInputStream(GZIPInputStream(File(directory, "fastsam-temporal-replay.bin.gz").inputStream()), 131_072)).use { data ->
-                    check(data.readInt() == 0x53524D31)
+                    check(data.readInt() == 0x53524d31)
                     val frameCount = data.readInt()
                     check(frameCount in 1..404)
                     for (index in 0 until frameCount) {
@@ -65,12 +72,16 @@ class ResearchSamReplayTest {
                             val result = processor.observe(timestamp, image, detections, prototypes, started)
                             val total = System.nanoTime() - started
                             val pool = FastSamDecoder().decodeResearch(detections, prototypes, w, h)
+                            check(!gpu || result.gpuPrototype() || result.semanticCount() == 0) { "GPU fallback during replay" }
                             observedFrames++
                             row.put("counts", JSONArray(listOf(result.rawCount(), result.rgbCount(), result.semanticCount())))
                                 .put("pool", JSONArray(pool.masks().map { mask ->
                                     JSONArray(listOf(mask.anchorIndex(), mask.maskLeft(), mask.maskTop(), mask.maskRightExclusive(),
                                         mask.maskBottomExclusive(), mask.area(), hex(mask.copyPackedBits())))
-                                })).put("observed_union_areas", JSONArray(result.observations().map { it.area() }))
+                                })).put("observed_unions", JSONArray(result.observations().map { mask ->
+                                    JSONArray(listOf(mask.anchorIndex(), mask.maskLeft(), mask.maskTop(),
+                                        mask.maskRightExclusive(), mask.maskBottomExclusive(), mask.area(), hex(mask.copyPackedBits())))
+                                })).put("prototype_backend", if (result.gpuPrototype()) "GLES31" else "CPU")
                                 .put("timing_ns", JSONObject(mapOf("total" to total, "decode" to result.decodeNs(),
                                     "rgb_head" to result.planeNs(), "context_head" to result.contextNs(), "features" to result.baseNs(),
                                     "prototype" to result.prototypeNs(), "distribution" to result.distributionsNs(), "rf" to result.rankNs(),
@@ -89,8 +100,50 @@ class ResearchSamReplayTest {
             } finally { image.release() }
         }
         check(observedFrames > 0 && (0 until rows.length()).any { rows.getJSONObject(it).getJSONArray("boxes").length() > 0 })
-        File(directory, "fastsam-temporal-replay-result.json").writeText(JSONObject()
-            .put("device", Build.MODEL).put("abi", Build.SUPPORTED_ABIS.first()).put("rows", rows).toString())
+        val file = if (gpu) "fastsam-temporal-replay-result-gpu.json" else "fastsam-temporal-replay-result.json"
+        File(directory, file).writeText(JSONObject()
+            .put("device", Build.MODEL).put("abi", Build.SUPPORTED_ABIS.first())
+            .put("prototype_renderer", renderer).put("rows", rows).toString())
+    }
+
+    // Two tiles and two batches, distinct mask offsets, fractional area weights, a single
+    // occupied cell and an empty span. Verify 64 moments, not a shader-launch echo.
+    private fun verifyPrototypeMoments() {
+        val cells = 680
+        val prototype = FloatArray(cells * 32) { ((it * 31 % 271) - 135) / 125f }
+        val occupancy = FloatArray(cells)
+        val actual = Array(19) { FloatArray(64) }
+        val expected = Array(19) { FloatArray(64) }
+        ResearchSamPrototypeGpu.open().use { gpu ->
+            gpu.begin(prototype, cells, 0)
+            for (i in actual.indices) {
+                for (p in occupancy.indices) occupancy[p] = when (i) {
+                    0 -> if (p == 521) .75f else 0f
+                    1 -> 0f
+                    else -> if ((p+i)%7 == 0) 0f else ((p*3+i)%8+1)/8f
+                }
+                val den = occupancy.sum().coerceAtLeast(1e-8f)
+                for (c in 0 until 32) {
+                    var first = 0.0
+                    var second = 0.0
+                    for (p in occupancy.indices) {
+                        val z = prototype[p * 32 + c]
+                        first += occupancy[p].toDouble() * z
+                        second += occupancy[p].toDouble() * (z*z)
+                    }
+                    val mean = first.toFloat() / den
+                    expected[i][c] = mean
+                    expected[i][c + 32] = kotlin.math.sqrt((second.toFloat() / den - mean*mean).coerceAtLeast(0f))
+                }
+                gpu.append(occupancy, cells, den, actual[i])
+            }
+            gpu.flush()
+        }
+        var maxError = 0f
+        for (i in actual.indices) for (c in actual[i].indices) {
+            maxError = maxOf(maxError, kotlin.math.abs(actual[i][c] - expected[i][c]))
+        }
+        check(maxError <= .0003f) { "prototype compute reference max absolute error: $maxError" }
     }
 
     private fun hex(data: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }

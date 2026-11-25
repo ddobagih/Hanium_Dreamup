@@ -86,7 +86,8 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     }
     private static ResearchSamProfiler checkedTemporalDiagnostics(Context context) {
         return BuildConfig.WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS &&
-            context.getPackageName().endsWith(".devicecheckreview") ? new ResearchSamProfiler(context) : null;
+            context.getPackageName().endsWith(".devicecheckreview")
+            ? new ResearchSamProfiler(context,BuildConfig.WALKSAFE_FASTSAM_TEMPORAL_GPU) : null;
     }
     private static FastSamEngine.Factory engineFactory(Context context,FastSamRuntimeOptions options) {
         String owner=VisionRuntimeContext.ownerId(Objects.requireNonNull(context,"context"));

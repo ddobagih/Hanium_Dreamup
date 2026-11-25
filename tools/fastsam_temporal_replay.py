@@ -2,6 +2,7 @@
 
 `prepare` takes the visualization root and writes probe data and references to SCRATCH.
 `compare` consumes the PC reference and Android instrumentation result in SCRATCH.
+`compare-backends` compares two Android runs, using CPU and the GLES prototype reducer.
 All clips start at zero so Java parts and LK receive the same initialization history.
 Only this selected footage is read. Original source, observations and results are untouched.
 """
@@ -183,6 +184,21 @@ def matching(expected, actual, cutoff):
     return len(owners)
 
 
+def timings(rows):
+    # Drop each clip's first sample; keep cold samples in the raw reports.
+    groups = {}
+    seen = set()
+    for r in rows:
+        if not r['observed_input']:
+            continue
+        if r['clip'] not in seen:
+            seen.add(r['clip']); continue
+        for k, v in r['timing_ns'].items():
+            groups.setdefault(k, []).append(v / 1e6)
+    return {k: {'n': len(v), 'p50': round(median(v), 3), 'p95': round(quantiles(v, n=20, method='inclusive')[-1], 3)}
+            for k, v in groups.items() if len(v) >= 2}
+
+
 def compare(scratch):
     reference = load(scratch / 'fastsam-temporal-reference.json')
     android = load(scratch / 'fastsam-temporal-replay-result.json')
@@ -207,20 +223,6 @@ def compare(scratch):
             if paired != len(expected) or paired != len(actual):
                 different.append([CLIPS[ref['clip']][0], ref['index'], key, len(expected), len(actual), paired])
 
-    def timings(rows):
-        # Drop each clip's first sample; keep cold samples in the raw reports.
-        groups = {}
-        seen = set()
-        for r in rows:
-            if not r['observed_input']:
-                continue
-            if r['clip'] not in seen:
-                seen.add(r['clip']); continue
-            for k, v in r['timing_ns'].items():
-                groups.setdefault(k, []).append(v / 1e6)
-        return {k: {'n': len(v), 'p50': round(median(v), 3), 'p95': round(quantiles(v, n=20, method='inclusive')[-1], 3)}
-                for k, v in groups.items() if len(v) >= 2}
-
     result = dict(android={k: android[k] for k in ('device', 'abi')}, reference_host=reference['host'],
         frames=len(reference['rows']), frames_with_sam=frames_with_sam, same_stage_counts=same_stage_counts,
         same_anchors=same_anchors, masks_sha256_exact=pool_exact, masks_reference=pool_total,
@@ -230,6 +232,39 @@ def compare(scratch):
     print(json.dumps(result, indent=2))
 
 
+def compare_backends(scratch):
+    cpu = load(scratch / 'fastsam-temporal-replay-result.json')
+    gpu = load(scratch / 'fastsam-temporal-replay-result-gpu.json')
+    assert (cpu['device'], cpu['abi']) == (gpu['device'], gpu['abi'])
+    assert cpu['prototype_renderer'] == 'CPU' and gpu['prototype_renderer'] != 'CPU'
+    observations = gpu_observations = unions = 0
+    diff = []
+    for c, g in zip(cpu['rows'], gpu['rows'], strict=True):
+        keys = ('clip', 'index', 'observed_input')
+        assert [c[k] for k in keys] == [g[k] for k in keys]
+        if c['observed_input']:
+            observations += 1
+            if g['counts'][2] != 0:
+                assert g['prototype_backend'] == 'GLES31'
+                gpu_observations += 1
+            assert c['prototype_backend'] == 'CPU'
+            assert c['counts'] == g['counts'] and c['pool'] == g['pool']
+            unions += len(c['observed_unions'])
+            if c['observed_unions'] != g['observed_unions']:
+                diff.append([c['clip'], c['index'], 'observed_unions'])
+        if c['boxes'] != g['boxes']:
+            diff.append([c['clip'], c['index'], 'boxes'])
+    assert gpu_observations > 0
+    result = dict(device=gpu['device'], abi=gpu['abi'], renderer=gpu['prototype_renderer'],
+        frames=len(gpu['rows']), observations=observations, gpu_observations=gpu_observations,
+        cpu_observed_unions=unions, differences=diff,
+        stage_ms_cpu=timings(cpu['rows']), stage_ms_gles=timings(gpu['rows']))
+    save(scratch / 'fastsam-temporal-backend-comparison.json', result)
+    print(json.dumps(result, indent=2))
+    if diff:
+        raise SystemExit('CPU/GLES replay outputs differ')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
@@ -237,8 +272,11 @@ if __name__ == '__main__':
     create.add_argument('research', type=Path)
     create.add_argument('scratch', type=Path)
     sub.add_parser('compare').add_argument('scratch', type=Path)
+    sub.add_parser('compare-backends').add_argument('scratch', type=Path)
     args = parser.parse_args()
     if args.action == 'prepare':
         prepare(args.research.resolve(), args.scratch.resolve())
-    else:
+    elif args.action == 'compare':
         compare(args.scratch.resolve())
+    else:
+        compare_backends(args.scratch.resolve())
