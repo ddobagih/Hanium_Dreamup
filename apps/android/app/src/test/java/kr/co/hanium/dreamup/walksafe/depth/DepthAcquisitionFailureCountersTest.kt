@@ -7,6 +7,7 @@ import com.google.ar.core.exceptions.ResourceExhaustedException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,17 +75,23 @@ class DepthAcquisitionFailureCountersTest {
     }
 
     @Test
-    fun rawPairMismatchIsReportedOnceAndMissingConfidenceIsNot() {
+    fun rawPairMismatchExposesBothLiveImagesOnceAndMissingConfidenceIsNotReported() {
         var mismatches = 0
         val raw = Closable()
         val confidence = Closable()
-        assertNull(acquireMatchingRawDepthPair({ raw }, { confidence }, onPairMismatch = { mismatches += 1 }) { _, _ -> false })
+        assertNull(acquireMatchingRawDepthPair({ raw }, { confidence }, onPairMismatch = { rejectedRaw, rejectedConfidence ->
+            assertSame(raw, rejectedRaw)
+            assertSame(confidence, rejectedConfidence)
+            assertEquals(0, rejectedRaw.closed)
+            assertEquals(0, rejectedConfidence.closed)
+            mismatches += 1
+        }) { _, _ -> false })
         assertEquals(1, mismatches)
         assertEquals(1, raw.closed)
         assertEquals(1, confidence.closed)
 
         val lonelyRaw = Closable()
-        assertNull(acquireMatchingRawDepthPair({ lonelyRaw }, { null }, onPairMismatch = { mismatches += 1 }) { _, _ -> true })
+        assertNull(acquireMatchingRawDepthPair({ lonelyRaw }, { null }, onPairMismatch = { _, _ -> mismatches += 1 }) { _, _ -> true })
         assertEquals(1, mismatches)
         assertEquals(1, lonelyRaw.closed)
     }

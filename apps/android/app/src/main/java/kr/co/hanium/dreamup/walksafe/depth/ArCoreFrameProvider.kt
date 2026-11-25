@@ -1,6 +1,8 @@
 package kr.co.hanium.dreamup.walksafe.depth
 
 import android.media.Image
+import android.os.SystemClock
+import android.util.Log
 import com.google.ar.core.Anchor
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
@@ -11,6 +13,7 @@ import com.google.ar.core.exceptions.NotTrackingException
 import com.google.ar.core.exceptions.NotYetAvailableException
 import com.google.ar.core.exceptions.ResourceExhaustedException
 import com.google.ar.core.Session
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownTravelDirection
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
@@ -37,6 +40,7 @@ class ArCoreFrameProvider(
     private var preflightMaxValidSamples = 0
     private val preflightAcquisitionFailures = linkedMapOf<String, Int>()
     private val runtimeAcquisitionFailures = DepthAcquisitionFailureCounters()
+    private var lastRawPairMismatchLogMs = -1_000L
 
     fun configureDepthMode(): Boolean {
         val config = session.config
@@ -206,8 +210,9 @@ class ArCoreFrameProvider(
                 tryAcquire(DepthAcquisitionStage.RAW_CONFIDENCE) { frame.acquireRawDepthConfidenceImage() }
             },
             isMatchingPair = ::matchingRawConfidenceImages,
-            onPairMismatch = {
+            onPairMismatch = { raw, confidence ->
                 runtimeAcquisitionFailures.record(DepthAcquisitionStage.RAW_PAIR, DepthAcquisitionFailureReason.PAIR_MISMATCH)
+                if (BuildConfig.DEBUG) logRawPairMismatch(frame, cameraImageTimestampNs, raw, confidence)
             },
         )
         val rawDepth = rawPair?.first
@@ -242,6 +247,24 @@ class ArCoreFrameProvider(
             }
             throw error
         }
+    }
+
+    private fun logRawPairMismatch(frame: Frame, cameraImageTimestampNs: Long?, raw: Image, confidence: Image) {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastRawPairMismatchLogMs < 1_000L) return
+        lastRawPairMismatchLogMs = nowMs
+        val rawNs = raw.timestamp
+        val confidenceNs = confidence.timestamp
+        val rawWidth = raw.width
+        val rawHeight = raw.height
+        val confidenceWidth = confidence.width
+        val confidenceHeight = confidence.height
+        Log.d("WalkSafeDepthCheck",
+            "event=RAW_PAIR_MISMATCH ar_frame_ns=${frame.timestamp} cpu_camera_ns=$cameraImageTimestampNs " +
+                "raw_ns=$rawNs confidence_ns=$confidenceNs " +
+                "raw_size=${rawWidth}x$rawHeight confidence_size=${confidenceWidth}x$confidenceHeight " +
+                "timestamp_match=${rawNs > 0 && rawNs == confidenceNs} " +
+                "size_match=${rawWidth > 0 && rawHeight > 0 && rawWidth == confidenceWidth && rawHeight == confidenceHeight}")
     }
 
     private fun acquireFullDepth(
@@ -580,7 +603,7 @@ internal fun <T : AutoCloseable> acquireMatchingRawDepthPair(
 ): Pair<T, T>? = acquireMatchingRawDepthPair(
     acquireRawDepth = acquireRawDepth,
     acquireRawConfidence = acquireRawConfidence,
-    onPairMismatch = {},
+    onPairMismatch = { _, _ -> },
     isMatchingPair = isMatchingPair,
 )
 
@@ -588,7 +611,7 @@ internal fun <T : AutoCloseable> acquireMatchingRawDepthPair(
 internal fun <T : AutoCloseable> acquireMatchingRawDepthPair(
     acquireRawDepth: () -> T?,
     acquireRawConfidence: () -> T?,
-    onPairMismatch: () -> Unit,
+    onPairMismatch: (raw: T, confidence: T) -> Unit,
     isMatchingPair: (T, T) -> Boolean,
 ): Pair<T, T>? {
     val raw = acquireRawDepth() ?: return null
@@ -596,7 +619,7 @@ internal fun <T : AutoCloseable> acquireMatchingRawDepthPair(
     try {
         confidence = acquireRawConfidence()
         if (confidence != null && isMatchingPair(raw, confidence)) return raw to confidence
-        if (confidence != null) onPairMismatch()
+        if (confidence != null) onPairMismatch(raw, confidence)
     } catch (error: Throwable) {
         closeDepthImages(raw, confidence, failure = error)
         throw error
