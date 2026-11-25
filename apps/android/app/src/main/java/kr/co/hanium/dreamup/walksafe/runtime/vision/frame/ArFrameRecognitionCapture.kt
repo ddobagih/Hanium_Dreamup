@@ -141,7 +141,10 @@ internal class ArFrameRecognitionCapture(
                 luma = plane.buffer,
                 rowStride = plane.rowStride,
                 pixelStride = plane.pixelStride,
-            )?.let { UnknownLumaInput(service, it) } } catch (_: RuntimeException) { null }
+            )?.let {
+                service.offerTemporalDiagnosticImage(image, token)
+                UnknownLumaInput(service, it)
+            } } catch (_: RuntimeException) { null }
         } else null
         synchronized(frameStateLock) {
             if (!authority.ownsFrame(frameGeneration, walkEpoch)) return null

@@ -1,0 +1,18 @@
+{
+  "base_fast_sam_sha256": "7e65b23c52bc4a78f45c7a26ac49a8b0a3f9fc8b8ba8c98ef40f2bf45f738609",
+  "research_source_sha256": {
+    "plane_v34/best.pt": "f886f2eb018d63153c453687a195b5075897d36c6ce322633d1a03f3cc202c36",
+    "proto_context_v50/best.pt": "247463a054317f64fb5e21aaaa4c303a43998b38634b60679bd54adb5835f3d2",
+    "expanded_v14/whole_ranker.json": "81c86361aa83fb008a08e3691a6132ea97ec86ab6f8771d4e5263836935f06af",
+    "expanded_v14/surface_ranker.json": "675d6aa78f6db72c0d7f283029ed3a01cf019f1349074a3fb63c5ec89f18b8fb",
+    "semantic_whole_v142/ranker.json": "bc6cf186363df08b6bae5b85182435f75aa7d42d09888620a8175780ea3dac63"
+  },
+  "assets_sha256": {
+    "proto_context.onnx": "7afc1da3e6dbc7d21b3a55bae50cb10ca07085cb2a0e6ade06a78141cbce955d",
+    "prototype_normalization.bin": "4c02cdfc21c332345b03af80c89de1c8e140027b28964c64faa258f449e06ee6",
+    "rgb_plane.onnx": "c5f9feeb18707b31872b002dec603961e9ac405e77a0ca6c85aa168e8bd3813c",
+    "semantic.forest": "00660dc80236cd2e974015e8d89b66d70708f5ae9227f082f9c69ec378ecdebe",
+    "surface.forest": "543d94277136beb1f5d9f360eb16b87791378f40088c2edcd2770fbd988238a0",
+    "whole.forest": "2d11f4066a017d760f9b18827180a605ca143735bf3cbf204cf4fcdd1ed34ae0"
+  }
+}

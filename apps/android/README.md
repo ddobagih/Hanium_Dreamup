@@ -28,6 +28,27 @@
 - 서버 명령은 시작 신호음 종료 뒤 Silero로 발화 말끝을 판단한다. 무음·타임아웃·취소·VAD 실패는 업로드하지 않는다. `-Pwalksafe.serverSttEnabled=false`로 로컬 명령용 빌드를 선택할 수 있으며, 기기점검의 로컬 호출어는 별도다. 번호나 장소 질문은 후보 검색·확인만 열고 별도 사용자 승인 없이는 경로를 시작하지 않는다.
 - 객체별 추론/탈락 진단을 켜려면 DEBUG 기기에서 `adb shell setprop log.tag.WalkSafeObstacle DEBUG`를 사용하고 앱을 다시 연다. 진단 목록은 스크롤할 수 있다. 앱 화면에 전사 원문은 표시하지 않는다.
 
+### FastSAM temporal 연구 후처리 계측 (기기점검판 DEBUG 전용)
+
+`-Pwalksafe.fastsamTemporalDiagnostics=true`를 **기기점검 필수·길안내 우회 없음**인
+`.devicecheckreview` 빌드에만 사용한다. 기본 빌드에는 추가 모델을 넣지 않는다.
+`WalkSafeSamTemporal`의 `HEADS_READY`, `SHADOW_FRAME`, `SHADOW_DISABLED`를 확인한다.
+기존 FastSAM det/proto 배열을 공유하고, 별도 worker에서 좌표·후보 수와 단계별 시간을 센다.
+추가 FastSAM forward나 실측 Depth 입력은 없다. 보조 ONNX 헤드는 OpenCV CPU에서 실행한다.
+worker가 차 있으면 새 관측을 버리고 `busy_skips`에 기록한다. 추적 시각은 원래 촬영 시각이며
+0.65초 유효기간을 추적이나 작업 완료로 연장하지 않는다. 카메라의 원래 센서 픽셀 방향을 사용한다.
+
+이 경로는 기존 화면·장애물 경고·기기점검 결과에 출력하지 않는다. 계측 시간은
+`capture_to_shadow_ms`이며 화면 새로고침 시간 또는 실시간 보행 속도가 아니다.
+기존 경고에 채택하기 전에 동일 영상 비교, 실제 촬영 방향, 실기기 처리량·발열을 검증해야 한다.
+
+`tools/export_fastsam_temporal.py`는 원본 SHA 확인과 OpenCV/PyTorch 수치 대조를 포함한다.
+`tools/fastsam_temporal_replay.py prepare <visualization-root> <scratch>`로 고정 PC 입력·결과를
+준비하고, 격리 Android 대상의 앱 `files/fastsam-temporal-replay.bin.gz`에 입력을 두고
+`ResearchSamReplayTest`를 `-e fastSamTemporalReplay true`로 실행한다. 결과
+`fastsam-temporal-replay-result.json`을 같은 scratch에 복사한 뒤 `compare <scratch>`를 실행한다.
+이 시험은 카메라·로그인·FastSAM 본체 추론·음성을 실행하지 않는다.
+
 ## 2026-10-10 책임과 테스트 경계
 
 `MainActivity`는 Android 화면·수명주기·실제 입력을 연결한다. 작업의 상태와 종료 권한은 다음 구성 요소가 갖는다. 새 동작을 추가할 때 Activity에 병렬 상태나 별도 재시도 타이머를 더 만들지 않고 해당 소유자의 진입점을 사용한다.

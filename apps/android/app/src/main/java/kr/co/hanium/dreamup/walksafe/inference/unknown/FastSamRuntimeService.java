@@ -11,8 +11,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.LongSupplier;
+import kr.co.hanium.dreamup.walksafe.BuildConfig;
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.DecodeResult;
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.FastSamDecoder;
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.ResearchSamProfiler;
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionCohortLease;
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionModelHandle;
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionRuntimeContext;
@@ -54,6 +56,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private final long sessionEpoch;
     private final FastSamRuntimeOptions options;
     private final Listener<T> listener;
+    private ResearchSamProfiler temporalDiagnostics;
     private final FastSamEngine.Factory factory;
     private final LongSupplier clock;
     private final CompletableFuture<FastSamRuntimeInfo> ready=new CompletableFuture<>();
@@ -79,6 +82,11 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     public FastSamRuntimeService(Context context,long sessionEpoch,FastSamRuntimeOptions options,Listener<T> listener) {
         this(sessionEpoch,options,listener,engineFactory(context,options),
             SystemClock::elapsedRealtimeNanos);
+        temporalDiagnostics=checkedTemporalDiagnostics(context);
+    }
+    private static ResearchSamProfiler checkedTemporalDiagnostics(Context context) {
+        return BuildConfig.WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS &&
+            context.getPackageName().endsWith(".devicecheckreview") ? new ResearchSamProfiler(context) : null;
     }
     private static FastSamEngine.Factory engineFactory(Context context,FastSamRuntimeOptions options) {
         String owner=VisionRuntimeContext.ownerId(Objects.requireNonNull(context,"context"));
@@ -127,8 +135,10 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     public static <T> FastSamRuntimeService<T> attachTransferred(Context context,long epoch,
             FastSamRuntimeOptions options,Listener<T> listener,FastSamTransferredModel token,
             VisionCohortLease lease,VisionModelHandle handle) {
-        return attachTransferred(epoch,options,listener,token,lease,handle,
+        var service=attachTransferred(epoch,options,listener,token,lease,handle,
             RemoteFastSamEngine.attachedFactory(context,options,lease,handle),SystemClock::elapsedRealtimeNanos);
+        service.temporalDiagnostics=checkedTemporalDiagnostics(context);
+        return service;
     }
     static <T> FastSamRuntimeService<T> attachTransferred(long epoch,FastSamRuntimeOptions options,
             Listener<T> listener,FastSamTransferredModel token,VisionCohortLease lease,VisionModelHandle handle,
@@ -175,6 +185,17 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     /** Only the Home preview may render a late output. Dispatch still requires fresh live input. */
     public Admission submitForHomeDisplay(Image image,FastSamFrameToken token,T frozenAttachment,AdmissionFence fence) {
         return submit(image,token,frozenAttachment,defaultRequest(token,true),Objects.requireNonNull(fence));
+    }
+
+    /** Private diagnostic pixels; this does not reserve a model flight or a warning attempt. */
+    public void offerTemporalDiagnosticImage(Image image,FastSamFrameToken token) {
+        if(temporalDiagnostics==null || token.sessionEpoch!=sessionEpoch) return;
+        try { temporalDiagnostics.offerImage(image,token); }
+        catch(RuntimeException problem) { disableTemporalDiagnostics(problem); }
+    }
+
+    public void resetTemporalDiagnostics() {
+        if(temporalDiagnostics!=null)temporalDiagnostics.reset();
     }
     public Admission submit(Image image,FastSamFrameToken token,T frozenAttachment,FastSamExecutionRequest request) {
         return submit(image,token,frozenAttachment,request,null);
@@ -289,6 +310,8 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         synchronized(lock) {
             if(input.isRetired()){rejected++;return Admission.RETIRED;}
             Admission gate=gate(input.token,input.request);if(gate!=null){rejected++;return gate;}
+            if(temporalDiagnostics!=null && input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)
+                input.temporalRevision=temporalDiagnostics.revisionFor(input.token);
             boolean replace=pending!=null;if(replace)replaced++;
             pending=input;lastFrameId=input.token.frameId;
             if(input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)lastCpuTimestampNs=input.token.cpuImageTimestampNs;
@@ -404,9 +427,11 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
                     } else if(deliver && isDeliverable(job.input)) {
                         listener.onResult(result); // Frozen depth/named-result processing is inside this flight.
                         synchronized(lock){cpuPostCompleted++;}
+                        offerTemporalObservation(job,result,true);
                     } else {
                         synchronized(lock){if(deliver)stale++;else discardedAtClose++;}
                         listener.onDiscard(job.input.token,deliver?"stale_after_decode":"closed_before_callback");
+                        if(deliver)offerTemporalObservation(job,result,false);
                     }
                 } catch(Throwable error) {
                     // Publish failure/stop before releasing the lease: the model owner must not
@@ -416,6 +441,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
             }
         } catch(Throwable error){fail(error);}
         finally {
+            if(temporalDiagnostics!=null)temporalDiagnostics.close();
             synchronized(lock) {
                 cpuPostTerminated=true;
                 if(pendingPost!=null){pendingPost=null;inflight=false;}
@@ -423,6 +449,22 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
             }
             signalConsumerIdle();
         }
+    }
+
+    private void offerTemporalObservation(PostJob<T> job,FastSamResult<T> result,boolean delivered) {
+        long revision=job.input.temporalRevision;
+        if(revision<0) return;
+        try {
+            temporalDiagnostics.offerObservation(job.input.token,revision,job.input.ownedArgb,job.output.ownedTensors,
+                job.input.request.homeDisplay,delivered,result.inferenceMs,result.decodeMs);
+        } catch(RuntimeException problem) {
+            disableTemporalDiagnostics(problem);
+        }
+    }
+
+    private void disableTemporalDiagnostics(RuntimeException problem) {
+        temporalDiagnostics.close();
+        android.util.Log.w("WalkSafeSamTemporal","SHADOW_ADMISSION_DISABLED",problem);
     }
 
     private void watchLoad() {
@@ -533,6 +575,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private static final class FrozenInput<T> {
         final FastSamFrameToken token;final FastSamExecutionRequest request;final T attachment;final int[] ownedArgb;final double copyMs;
         final AdmissionFence fence;
+        long temporalRevision=-1;
         FrozenInput(FastSamFrameToken token,FastSamExecutionRequest request,T attachment,int[] argb,double copyMs,
                 AdmissionFence fence){
             this.token=token;this.request=request;this.attachment=attachment;ownedArgb=argb;this.copyMs=copyMs;this.fence=fence;

@@ -942,6 +942,7 @@ internal class UnknownCaptureCoordinator(
         // Cancellation is immediate for the withdrawing owner. Queued old resets never touch a
         // reused service or a newer context's pending submission.
         invalidatedContext?.service?.discardPending("runtime_evidence_invalidated")
+        invalidatedContext?.service?.resetTemporalDiagnostics()
         resetSchedulingFailure?.let { throw it }
     }
 

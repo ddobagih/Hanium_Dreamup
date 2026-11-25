@@ -43,6 +43,7 @@ val configuredGatewayOrigin = providers.gradleProperty("WALKSAFE_GATEWAY_ORIGIN"
 val verifiedReleaseGatewayOrigin = normalizedHttpsOriginOrNull(configuredGatewayOrigin)
 val developmentReportQueue = providers.gradleProperty("developmentReportQueue").orNull == "true"
 val developmentQuickStart = providers.gradleProperty("developmentQuickStart").orNull == "true"
+val fastSamTemporalDiagnostics = providers.gradleProperty("walksafe.fastsamTemporalDiagnostics").orNull == "true"
 // Server command STT is separate from the local wake-word and device-check requirements.
 val serverSttEnabled = providers.gradleProperty("walksafe.serverSttEnabled")
     .map { it.toBooleanStrict() }
@@ -498,6 +499,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "WALKSAFE_DEBUG_GATEWAY_ORIGIN_PINNED", "false")
         buildConfigField("boolean", "WALKSAFE_SERVER_STT_ENABLED", serverSttEnabled.get().toString())
+        buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
         buildConfigField("String", "WALKSAFE_PRODUCT_ROLE", "\"USER\"")
         buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "$reportQueueEnabled")
         buildConfigField(
@@ -579,6 +581,8 @@ android {
             )
             buildConfigField("boolean", "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS", "$debugGuidanceStartBypass")
             buildConfigField("boolean", "DEVELOPMENT_QUICK_START", "$developmentQuickStart")
+            buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS",
+                "${fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass}")
         }
         release {
             // The development report queue is DEBUG-gated at runtime; keep its build-time
@@ -615,6 +619,7 @@ android {
             versionNameSuffix = "-mobilesam-v1.1"
             matchingFallbacks += "debug"
             buildConfigField("String", "WALKSAFE_BUILD_MARKER", "\"walkmate-mobilesam-v1.1\"")
+            buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
         }
     }
 
@@ -623,6 +628,9 @@ android {
     }
     sourceSets.getByName("mobileSam").kotlin.directories.add("src/debug/java")
     sourceSets.getByName("androidTest").assets.srcDir("../../../contracts/test-vectors")
+    if (fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass) {
+        sourceSets.getByName("debug").assets.srcDir("src/fastsamTemporal/assets")
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

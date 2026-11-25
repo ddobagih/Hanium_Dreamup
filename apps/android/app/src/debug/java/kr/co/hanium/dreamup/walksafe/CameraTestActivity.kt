@@ -1249,6 +1249,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                             val token = FastSamFrameToken(FastSamFrameToken.Source.LIVE_CAMERA,
                                 auxiliary.sessionEpoch, frameId, capturedSnapshot.frameTimestampNs, ownedImage.timestamp,
                                 capturedMs * 1_000_000L, geometryId, ownedImage.width, ownedImage.height)
+                            auxiliary.offerTemporalDiagnosticImage(ownedImage, token)
                             val trackingScope = unknownMaterialPoints.acquireScope(epoch, auxiliary.sessionEpoch,
                                 trackingGeometryGeneration, pipeline, geometryId) {
                                 foreground && epoch == generation && trackingGeometryGeneration == unknownGeometryGeneration.get() &&
@@ -1624,6 +1625,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private fun invalidateUnknownGeometry() {
         val geometry = unknownGeometryGeneration.incrementAndGet()
         unknownMaterialPoints.invalidate()
+        unknownRuntime.service?.resetTemporalDiagnostics()
         runOnUiThread {
             if (geometry != unknownGeometryGeneration.get()) return@runOnUiThread
             primaryOverlayCapture = null
