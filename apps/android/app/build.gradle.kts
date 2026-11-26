@@ -43,6 +43,7 @@ val configuredGatewayOrigin = providers.gradleProperty("WALKSAFE_GATEWAY_ORIGIN"
 val verifiedReleaseGatewayOrigin = normalizedHttpsOriginOrNull(configuredGatewayOrigin)
 val developmentReportQueue = providers.gradleProperty("developmentReportQueue").orNull == "true"
 val developmentQuickStart = providers.gradleProperty("developmentQuickStart").orNull == "true"
+val developmentTrainingAudioAdvance = providers.gradleProperty("walksafe.trainingAudioAdvance").orNull == "true"
 val fastSamTemporalDiagnostics = providers.gradleProperty("walksafe.fastsamTemporalDiagnostics").orNull == "true"
 val fastSamTemporalGpu = providers.gradleProperty("walksafe.fastsamTemporalGpu").orNull == "true"
 // Server command STT is separate from the local wake-word and device-check requirements.
@@ -582,6 +583,8 @@ android {
                 "$debugPostLoginDeviceCheckRequired",
             )
             buildConfigField("boolean", "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS", "$debugGuidanceStartBypass")
+            buildConfigField("boolean", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE",
+                "${developmentTrainingAudioAdvance && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass && !developmentQuickStart}")
             buildConfigField("boolean", "DEVELOPMENT_QUICK_START", "$developmentQuickStart")
             buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS",
                 "${fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass}")
@@ -610,6 +613,7 @@ android {
             buildConfigField("boolean", "WALKSAFE_LONG_LIVED_LOGIN_ENABLED", "true")
             buildConfigField("boolean", "WALKSAFE_POST_LOGIN_DEVICE_CHECK_REQUIRED", "true")
             buildConfigField("boolean", "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS", "false")
+            buildConfigField("boolean", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE", "false")
             buildConfigField("boolean", "DEVELOPMENT_QUICK_START", "false")
             isMinifyEnabled = false
             proguardFiles(
@@ -623,6 +627,7 @@ android {
             versionNameSuffix = "-mobilesam-v1.1"
             matchingFallbacks += "debug"
             buildConfigField("String", "WALKSAFE_BUILD_MARKER", "\"walkmate-mobilesam-v1.1\"")
+            buildConfigField("boolean", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE", "false")
             buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
             buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_GPU", "false")
         }
@@ -964,7 +969,8 @@ tasks.register("verifyReleaseBuildConfigIsolation") {
         URLClassLoader(arrayOf(classes.toURI().toURL()), null).use { loader ->
             val generated = loader.loadClass("kr.co.hanium.dreamup.walksafe.BuildConfig")
             val fields = generated.fields.associateBy { it.name }
-            listOf("DEBUG", "DEVELOPMENT_QUICK_START", "WALKSAFE_REPORT_QUEUE_ENABLED", "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS").forEach { name ->
+            listOf("DEBUG", "DEVELOPMENT_QUICK_START", "WALKSAFE_REPORT_QUEUE_ENABLED",
+                "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE").forEach { name ->
                 check(!fields.getValue(name).getBoolean(null)) { "Release unexpectedly enables $name" }
             }
             check("DEVELOPMENT_QUICK_START_EMAIL" !in fields && "DEVELOPMENT_QUICK_START_PASSWORD" !in fields)

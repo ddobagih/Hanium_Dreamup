@@ -1,5 +1,10 @@
 package kr.co.hanium.dreamup.walksafe.session
 
+import kr.co.hanium.dreamup.walksafe.BuildConfig
+
+internal val developmentTrainingAudioAdvanceEnabled: Boolean
+    get() = BuildConfig.DEBUG && BuildConfig.WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE
+
 const val PRIORITY_USER_TRAINING_POLICY_VERSION = "FP-004-1.1.0"
 
 enum class PriorityUserSupportPriority {
@@ -93,6 +98,7 @@ data class PriorityUserOnboardingSnapshot(
     val appUsageReviewed: Boolean = false,
     val appUsageAccepted: Boolean = false,
     val hazardResponseConfirmed: Boolean = false,
+    val developmentAudioAdvanceUsed: Boolean = false,
 ) {
     init {
         require(policyVersion == PRIORITY_USER_TRAINING_POLICY_VERSION) {
@@ -316,9 +322,8 @@ internal class PriorityUserPracticeLifecycle(
 }
 
 /**
- * FP-004 onboarding state. Education and practice are completed only by terminal delivery
- * callbacks. This state can survive a process restart, but it never restores an actual walk or
- * route.
+ * FP-004 onboarding state. Production education and practice require delivery or explicit
+ * screen-reader review where supported. This state never restores an actual walk or route.
  */
 class PriorityUserOnboardingPolicy(
     initial: PriorityUserOnboardingSnapshot = PriorityUserOnboardingSnapshot(),
@@ -328,9 +333,13 @@ class PriorityUserOnboardingPolicy(
         val practice: PriorityUserPractice,
         val requiredDeliverySignals: Set<PriorityUserPracticeDeliverySignal>,
         val deliveredSignals: Set<PriorityUserPracticeDeliverySignal> = emptySet(),
+        val developmentAudioAdvanced: Boolean = false,
     ) {
         val deliveryComplete: Boolean
-            get() = deliveredSignals.containsAll(requiredDeliverySignals)
+            get() = requiredDeliverySignals.all { signal ->
+                signal in deliveredSignals ||
+                    (developmentAudioAdvanced && signal == PriorityUserPracticeDeliverySignal.SPEECH_PLAYBACK_COMPLETED)
+            }
     }
 
     private val lock = Any()
@@ -442,8 +451,23 @@ class PriorityUserOnboardingPolicy(
         step: PriorityUserEducationPlayback,
         screenReaderActive: Boolean,
     ): PriorityUserOnboardingSnapshot = synchronized(lock) {
-        if (!screenReaderActive || accountBlockReason(current) != null) return@synchronized current
-        current = when (step) {
+        if (!screenReaderActive) return@synchronized current
+        reviewEducationLocked(step, developmentAdvance = false)
+    }
+
+    internal fun advanceDevelopmentEducationAudio(
+        step: PriorityUserEducationPlayback,
+    ): PriorityUserOnboardingSnapshot = synchronized(lock) {
+        if (!developmentTrainingAudioAdvanceEnabled) return@synchronized current
+        reviewEducationLocked(step, developmentAdvance = true)
+    }
+
+    private fun reviewEducationLocked(
+        step: PriorityUserEducationPlayback,
+        developmentAdvance: Boolean,
+    ): PriorityUserOnboardingSnapshot {
+        if (accountBlockReason(current) != null) return current
+        val reviewed = when (step) {
             PriorityUserEducationPlayback.SAFETY_LIMITS -> current.copy(educationReviewed = true)
             PriorityUserEducationPlayback.PRACTICE_NECESSITY ->
                 if (current.educationReviewed) current.copy(practiceNecessityReviewed = true) else current
@@ -452,7 +476,12 @@ class PriorityUserOnboardingPolicy(
                     current.copy(appUsageReviewed = true)
                 } else current
         }
-        current
+        if (reviewed != current) {
+            current = reviewed.copy(
+                developmentAudioAdvanceUsed = current.developmentAudioAdvanceUsed || developmentAdvance,
+            )
+        }
+        return current
     }
 
     fun acceptAppUsageEducation(): PriorityUserOnboardingSnapshot = synchronized(lock) {
@@ -510,11 +539,41 @@ class PriorityUserOnboardingPolicy(
         if (pending == null || pending.token != token) return@synchronized current
         if (signal !in pending.requiredDeliverySignals) return@synchronized current
         val signalled = pending.copy(deliveredSignals = pending.deliveredSignals + signal)
-        pendingPractice = signalled
-        if (signalled.practice != PriorityUserPractice.HAZARD_ALERT && canCompletePracticeLocked(signalled)) {
-            completePracticeLocked(signalled)
+        recordPracticeProgressLocked(signalled)
+    }
+
+    internal fun canAdvanceDevelopmentPracticeAudio(token: PriorityUserPracticeAttemptToken): Boolean =
+        synchronized(lock) { pendingDevelopmentPracticeAudioLocked(token) != null }
+
+    internal fun practiceAudioAdvancedForDevelopment(token: PriorityUserPracticeAttemptToken): Boolean =
+        synchronized(lock) {
+            pendingPractice?.let { it.token === token && it.developmentAudioAdvanced } == true
         }
-        current
+
+    private fun pendingDevelopmentPracticeAudioLocked(
+        token: PriorityUserPracticeAttemptToken,
+    ): PendingPracticeAttempt? = pendingPractice?.takeIf { pending ->
+        developmentTrainingAudioAdvanceEnabled && pending.token === token &&
+            current.safePracticePlaceConfirmed && current.nextRequiredPractice == pending.practice &&
+            accountBlockReason(current) == null && !pending.developmentAudioAdvanced &&
+            PriorityUserPracticeDeliverySignal.SPEECH_PLAYBACK_COMPLETED in pending.requiredDeliverySignals &&
+            PriorityUserPracticeDeliverySignal.SPEECH_PLAYBACK_COMPLETED !in pending.deliveredSignals
+    }
+
+    internal fun advanceDevelopmentPracticeAudio(
+        token: PriorityUserPracticeAttemptToken,
+    ): PriorityUserOnboardingSnapshot = synchronized(lock) {
+        val pending = pendingDevelopmentPracticeAudioLocked(token) ?: return@synchronized current
+        current = current.copy(developmentAudioAdvanceUsed = true)
+        recordPracticeProgressLocked(pending.copy(developmentAudioAdvanced = true))
+    }
+
+    private fun recordPracticeProgressLocked(attempt: PendingPracticeAttempt): PriorityUserOnboardingSnapshot {
+        pendingPractice = attempt
+        if (attempt.practice != PriorityUserPractice.HAZARD_ALERT && canCompletePracticeLocked(attempt)) {
+            completePracticeLocked(attempt)
+        }
+        return current
     }
 
     fun isHazardResponseReady(token: PriorityUserPracticeAttemptToken): Boolean = synchronized(lock) {
@@ -556,6 +615,7 @@ class PriorityUserOnboardingPolicy(
             appUsageReviewed = false,
             appUsageAccepted = false,
             hazardResponseConfirmed = false,
+            developmentAudioAdvanceUsed = false,
         )
         cancelPendingPracticeLocked()
         current

@@ -66,6 +66,7 @@ internal class OnboardingReadinessPanel(
         val onTrainingReset: () -> Unit,
         val onPracticeNecessity: () -> Unit,
         val onEducationAgree: () -> Unit,
+        val onDevelopmentAudioAdvance: (() -> Unit)? = null,
     )
 
     data class ReadinessActions(
@@ -106,6 +107,7 @@ internal class OnboardingReadinessPanel(
     val priorityUserSafePlaceButton: Button
     val priorityUserResetButton: Button
     val priorityUserPracticeNecessityButton: Button
+    val developmentAudioAdvanceButton: Button?
     val priorityUserEducationAgreeButton: Button
     val firstRunPhonePostureText: TextView
     val firstRunPhonePostureButton: Button
@@ -469,6 +471,15 @@ internal class OnboardingReadinessPanel(
             label = "2. 연습 필요성 듣기",
             onClick = actions.education.onPracticeNecessity,
         )
+        developmentAudioAdvanceButton = actions.education.onDevelopmentAudioAdvance?.let { advance ->
+            style.accessiblePriorityUserButton(
+                label = "음성 끝까지 듣지 않고 진행 (개발용)",
+                onClick = advance,
+            ).apply {
+                visibility = View.GONE
+                isEnabled = false
+            }
+        }
         priorityUserEducationAgreeButton = style.accessiblePriorityUserButton(
             label = "동의하기",
             emphasis = true,
@@ -614,6 +625,7 @@ internal class OnboardingReadinessPanel(
             addView(firstRunPhonePostureControls)
             addView(priorityUserEducationButton)
             addView(priorityUserPracticeNecessityButton)
+            developmentAudioAdvanceButton?.let { addView(it) }
             addView(priorityUserSafePlaceButton)
             PriorityUserPractice.entries.forEach { addView(practiceButtons.getValue(it)) }
             addView(priorityUserEducationAgreeButton)

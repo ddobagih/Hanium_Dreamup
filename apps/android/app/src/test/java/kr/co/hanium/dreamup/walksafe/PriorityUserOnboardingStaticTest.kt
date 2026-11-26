@@ -127,7 +127,6 @@ class PriorityUserOnboardingStaticTest {
         val age = functionBlock("private fun selectPriorityUserAgeBand(")
         val education = functionBlock("private fun reviewPriorityUserSafetyEducation()")
         val safePlace = functionBlock("private fun confirmPriorityUserSafePracticePlace()")
-        val delivery = functionBlock("private fun recordPriorityUserPracticeDelivery(")
         val reset = functionBlock("private fun resetPriorityUserTraining()")
         val persist = functionBlock("private fun persistPriorityUserOnboarding()")
         val begin = functionBlock(
@@ -149,11 +148,6 @@ class PriorityUserOnboardingStaticTest {
             safePlace,
             "profiles.beginMutation()",
             "profiles.policy().confirmSafePracticePlace()",
-        )
-        assertInOrder(
-            delivery,
-            "profiles.beginMutation()",
-            "policy.recordPracticeDelivery(token, signal)",
         )
         assertInOrder(
             reset,
@@ -376,32 +370,6 @@ class PriorityUserOnboardingStaticTest {
     }
 
     @Test
-    fun practiceCompletionUsesOnlyTrackedTerminalCallbacks() {
-        val practice = functionBlock("private fun performPriorityUserPractice(")
-        val terminal = functionBlock("private fun recordPriorityUserPracticeDelivery(")
-
-        assertTrue(practice.contains("policy.beginPractice(practice, requiredDeliverySignals)"))
-        assertTrue(practice.contains("playPriorityUserTrainingVibration("))
-        assertTrue(practice.contains("speakPriorityUserTraining("))
-        assertTrue(
-            practice.contains(
-                "PriorityUserPracticeDeliverySignal.SPEECH_PLAYBACK_COMPLETED",
-            ),
-        )
-        assertTrue(
-            practice.contains(
-                "PriorityUserPracticeDeliverySignal.VIBRATION_REQUEST_WINDOW_ELAPSED",
-            ),
-        )
-        assertFalse(practice.contains("speakInteraction(practice.instructionKo)"))
-        assertFalse("Practice dispatch must not persist before tracked terminal callbacks",
-            Regex("\\bprofiles\\s*\\.\\s*persistOrFailClosed\\s*\\(").containsMatchIn(practice))
-        assertTrue(terminal.contains("policy.recordPracticeDelivery(token, signal)"))
-        assertTrue(terminal.contains("profiles.persistOrFailClosed()"))
-        assertEducationPorts()
-    }
-
-    @Test
     fun strictTrainingSpeechCannotInferSuccessFromDispatchOrAFollowingUtterance() {
         val strictSpeech = feedback.substringAfter("fun speakPriorityUserTraining(")
             .substringBefore("/** Queues a low-priority camera advisory")
@@ -615,7 +583,6 @@ class PriorityUserOnboardingStaticTest {
         assertTrue(update.contains("firstRunPhonePostureButton.accessibilityTraversalAfter = priorityUserEducationBodyText.id"))
         assertTrue(update.contains("priorityUserPracticeNecessityButton.accessibilityTraversalAfter = priorityUserEducationButton.id"))
         assertTrue(update.contains("priorityUserEducationAgreeButton.accessibilityTraversalAfter ="))
-        assertTrue(update.contains("if (showPosture) previousPracticeControl.id else priorityUserPracticeNecessityButton.id"))
         assertTrue(update.contains("if (showPosture) firstRunPhonePostureButton.id else priorityUserEducationBodyText.id"))
         assertTrue(update.contains("state.usageConditionsAcknowledged && state.appUsageReviewed && state.interactivePracticeComplete"))
         val safetyStep = source.substringAfter("private fun shouldShowFirstRunEducation()")
@@ -691,7 +658,6 @@ class PriorityUserOnboardingStaticTest {
         val current = functionBlock("private fun isPriorityUserTrainingDeliveryCurrent(")
         assertTrue(practice.contains("confirmPriorityUserHazardResponse()"))
         assertFalse(delivery.contains("policy.confirmHazardResponse"))
-        assertTrue(delivery.contains("if (policy.isHazardResponseReady(token)) effects.refresh(Presentation.PRIORITY)"))
         assertTrue(confirmation.contains("!policy.isHazardResponseReady(token)"))
         assertInOrder(confirmation, "isPriorityUserTrainingDeliveryCurrent", "profiles.beginMutation", "policy.confirmHazardResponse(token)", "profiles.persistOrFailClosed")
         assertTrue(current.contains("profiles.deliveryCurrent(generation, priorityUserTrainingGeneration, actorId, policy)"))

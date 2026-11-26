@@ -869,6 +869,7 @@ import kr.co.hanium.dreamup.walksafe.session.PriorityUserEducationPresentation
 import kr.co.hanium.dreamup.walksafe.session.PriorityUserPracticeAttemptToken
 import kr.co.hanium.dreamup.walksafe.session.PriorityUserSupportEnvironment
 import kr.co.hanium.dreamup.walksafe.session.WalkStartPermissionPolicy
+import kr.co.hanium.dreamup.walksafe.session.developmentTrainingAudioAdvanceEnabled
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -9926,6 +9927,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 body = body,
                 progress = progress,
                 activityForeground = isActivityForeground,
+                canAdvanceDevelopmentAudio = developmentTrainingAudioAdvanceEnabled &&
+                    educationInteractionController.canAdvanceDevelopmentAudio(),
             ),
         )
         if (prepareFeedback) ensureFeedbackActuator()
@@ -10697,6 +10700,9 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                         this@MainActivity.educationInteractionController.playNativeSafetyEducation(practiceNecessity = true)
                     },
                     onEducationAgree = ::acceptNativeSafetyEducation,
+                    onDevelopmentAudioAdvance = if (developmentTrainingAudioAdvanceEnabled) {
+                        { educationInteractionController.advanceDevelopmentAudio() }
+                    } else null,
                 ),
                 readiness = OnboardingReadinessPanel.ReadinessActions(
                     onPhonePostureAgree = ::acknowledgeNativePhonePosture,

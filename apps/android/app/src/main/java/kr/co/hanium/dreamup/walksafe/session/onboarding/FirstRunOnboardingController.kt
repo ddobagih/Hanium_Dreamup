@@ -460,6 +460,7 @@ internal class FirstRunOnboardingController(
                     emptySet()
                 },
                 hazardResponseConfirmed = compatible && restored.hazardResponseConfirmed,
+                developmentAudioAdvanceUsed = compatible && restored.developmentAudioAdvanceUsed,
             ),
         )
         if (snapshot.flow == FirstRunOnboardingFlow.EMAIL_ACCOUNT_V4 &&
@@ -493,10 +494,10 @@ internal class FirstRunOnboardingController(
         if (!education.evidenceComplete()) return false
         val before = snapshot
         val receipt = firstRunLocalReceipt(
-            if (snapshot.flow == FirstRunOnboardingFlow.EMAIL_ACCOUNT_V4) {
-                "safety_and_usage_education_v2"
-            } else {
-                "fp004_training_complete"
+            when {
+                profiles.policy.snapshot().developmentAudioAdvanceUsed -> "development_audio_advanced_training"
+                snapshot.flow == FirstRunOnboardingFlow.EMAIL_ACCOUNT_V4 -> "safety_and_usage_education_v2"
+                else -> "fp004_training_complete"
             },
         )
         val started = FirstRunOnboardingPolicy.beginAttempt(

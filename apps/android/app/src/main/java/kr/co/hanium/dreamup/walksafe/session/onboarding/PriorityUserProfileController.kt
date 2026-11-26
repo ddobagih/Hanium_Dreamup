@@ -4,6 +4,9 @@ import kr.co.hanium.dreamup.walksafe.session.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Older builds reject this format too, even if the development switch is removed later.
+private const val DEVELOPMENT_AUDIO_ADVANCED_STORAGE_VERSION = -1
+
 /** Actor-bound durable progress and its fail-closed marker. Constructors never query storage. */
 internal class PriorityUserProfileController(
     private val storage: Storage,
@@ -80,8 +83,9 @@ internal class PriorityUserProfileController(
             storage.string(profileKey, null)
         }.getOrNull()
         val profile = rawProfile?.let { runCatching { JSONObject(it) }.getOrNull() }
-        if (profile != null && !profileMatchesInstallation(profile)) {
-            // A different phone requires education and practice again; keep the previous phone's bytes intact.
+        if (profile != null && (!profileMatchesInstallation(profile) ||
+                (!developmentTrainingAudioAdvanceEnabled && profile.optInt("storage_version") == DEVELOPMENT_AUDIO_ADVANCED_STORAGE_VERSION))) {
+            // Incompatible device or development-only proof: start training fresh without marking the account invalid.
             policy = PriorityUserOnboardingPolicy()
             return
         }
@@ -113,7 +117,10 @@ internal class PriorityUserProfileController(
     }
 
     private fun decodeProfile(profile: JSONObject, actorSha256: String): PriorityUserOnboardingSnapshot {
-        check(profile.getInt("storage_version") == config.storageVersion)
+        val storageVersion = profile.getInt("storage_version")
+        val developmentAudioAdvanceUsed = storageVersion == DEVELOPMENT_AUDIO_ADVANCED_STORAGE_VERSION
+        check(storageVersion == config.storageVersion ||
+            (developmentAudioAdvanceUsed && developmentTrainingAudioAdvanceEnabled))
         check(profile.getString("actor_id_sha256") == actorSha256)
         check(
             profile.getString("policy_version") ==
@@ -145,6 +152,7 @@ internal class PriorityUserProfileController(
             usageConditionsAcknowledged = profile.optBoolean("usage_conditions_acknowledged", false),
             appUsageReviewed = profile.optBoolean("app_usage_reviewed", false),
             appUsageAccepted = profile.optBoolean("app_usage_accepted", false),
+            developmentAudioAdvanceUsed = developmentAudioAdvanceUsed,
         )
     }
 
@@ -158,8 +166,10 @@ internal class PriorityUserProfileController(
             return false
         }
         val snapshot = policy.snapshot()
+        if (snapshot.developmentAudioAdvanceUsed && !developmentTrainingAudioAdvanceEnabled) return false
         val profile = JSONObject()
-            .put("storage_version", config.storageVersion)
+            .put("storage_version", if (snapshot.developmentAudioAdvanceUsed)
+                DEVELOPMENT_AUDIO_ADVANCED_STORAGE_VERSION else config.storageVersion)
             .put("actor_id_sha256", priorityUserActorSha256(actorId))
             .put("installation_id", installationId)
             .put("policy_version", snapshot.policyVersion)

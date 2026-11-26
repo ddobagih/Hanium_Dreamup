@@ -86,13 +86,19 @@ object PriorityUserEducationPresentation {
     ): String {
         if (practice != null) {
             return if (practice == PriorityUserPractice.HAZARD_ALERT && hazardResponseReady) {
-                "위험 예시 안내가 끝났습니다. 멈추고 주변을 확인한 뒤 $hazardResponseActionKo 버튼을 누르세요. " +
+                val prompt = if (snapshot.developmentAudioAdvanceUsed) {
+                    "위험 예시의 응답 단계입니다."
+                } else {
+                    "위험 예시 안내가 끝났습니다."
+                }
+                "$prompt 멈추고 주변을 확인한 뒤 $hazardResponseActionKo 버튼을 누르세요. " +
                     "이 응답은 사용자의 확인이며 센서로 안전을 확인한 기록은 아닙니다."
             } else {
                 "조작 연습 ${snapshot.completedPractices.size}/4 완료. ${practice.actionLabelKo} 안내를 재생하고 있습니다. " +
                     "안내 완료 전에는 다음 연습으로 넘어가지 않습니다."
             }
         }
+        val reviewCompleted = if (snapshot.developmentAudioAdvanceUsed) "확인을 완료했습니다" else "청취를 완료했습니다"
         val nextAction = when {
             snapshot.nativeEducationComplete -> "안전교육과 앱 사용교육, 네 가지 조작 연습을 완료했습니다."
             snapshot.safetyEducationConsentComplete -> when {
@@ -102,18 +108,21 @@ object PriorityUserEducationPresentation {
                     "화면의 사전 연습 설명을 끝까지 읽은 뒤 확인 버튼을 누르세요."
                 } else "사전 연습 듣기를 눌러 안내를 끝까지 들어 주세요."
                 !snapshot.safePracticePlaceConfirmed || snapshot.requiresPracticeRestart ->
-                    "안내 청취를 완료했습니다. 실제 도로가 아닌 안전한 장소에서 안전한 연습 장소 확인 버튼을 누르세요."
+                    "안내 $reviewCompleted. 실제 도로가 아닌 안전한 장소에서 안전한 연습 장소 확인 버튼을 누르세요."
                 !snapshot.interactivePracticeComplete ->
                     "조작 연습 ${snapshot.completedPractices.size}/4 완료. ${snapshot.nextRequiredPractice?.actionLabelKo} 버튼을 누르세요."
-                else -> "안내 청취와 사용 환경 확인, 조작 연습 4/4를 완료했습니다. 완료하고 홈으로 버튼을 누르세요."
+                else -> {
+                    val reviewed = if (snapshot.developmentAudioAdvanceUsed) "확인과" else "청취와"
+                    "안내 $reviewed 사용 환경 확인, 조작 연습 4/4를 완료했습니다. 완료하고 홈으로 버튼을 누르세요."
+                }
             }
             !snapshot.educationReviewed -> if (screenReaderReview) {
                 "화면의 안전 제한 안내를 끝까지 읽은 뒤 1번 확인 버튼을 누르세요."
             } else "1. 안전 제한 안내 듣기를 눌러 안내를 끝까지 들어 주세요."
             !snapshot.practiceNecessityReviewed ->
                 if (screenReaderReview) "안전 제한 안내 확인을 완료했습니다. 화면의 연습 필요성을 읽은 뒤 2번 확인 버튼을 누르세요."
-                else "안전 제한 안내 청취를 완료했습니다. 2. 연습 필요성 듣기를 눌러 주세요."
-            else -> "두 안내의 청취를 완료했습니다. 안전 교육 동의하고 사전 연습으로 버튼을 누르세요."
+                else "안전 제한 안내 $reviewCompleted. 2. 연습 필요성 듣기를 눌러 주세요."
+            else -> "두 안내의 $reviewCompleted. 안전 교육 동의하고 사전 연습으로 버튼을 누르세요."
         }
         if (playback == null) return nextAction
         val replay = when (playback) {
@@ -127,7 +136,8 @@ object PriorityUserEducationPresentation {
             PriorityUserEducationPlayback.APP_USAGE -> "사전 연습 안내"
         }
         return if (replay) {
-            "$label 다시 듣는 중입니다. 중지해도 이전 청취 완료 기록은 유지됩니다. $nextAction"
+            val review = if (snapshot.developmentAudioAdvanceUsed) "확인" else "청취"
+            "$label 다시 듣는 중입니다. 중지해도 이전 $review 완료 기록은 유지됩니다. $nextAction"
         } else {
             "$label 듣는 중입니다. 끝까지 재생되어야 청취 완료로 기록됩니다."
         }

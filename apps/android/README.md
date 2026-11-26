@@ -30,6 +30,13 @@
 - 서버 명령은 시작 신호음 종료 뒤 Silero로 발화 말끝을 판단한다. 무음·타임아웃·취소·VAD 실패는 업로드하지 않는다. `-Pwalksafe.serverSttEnabled=false`로 로컬 명령용 빌드를 선택할 수 있으며, 기기점검의 로컬 호출어는 별도다. 번호나 장소 질문은 후보 검색·확인만 열고 별도 사용자 승인 없이는 경로를 시작하지 않는다.
 - 객체별 추론/탈락 진단을 켜려면 DEBUG 기기에서 `adb shell setprop log.tag.WalkSafeObstacle DEBUG`를 사용하고 앱을 다시 연다. 진단 목록은 스크롤할 수 있다. 앱 화면에 전사 원문은 표시하지 않는다.
 
+### 개발판 안전 교육·사전 연습
+
+기기점검을 유지한 DEBUG 빌드에 `-Pwalksafe.trainingAudioAdvance=true`를 주면 첫 실행 교육과
+사전 연습에 **음성 끝까지 듣지 않고 진행 (개발용)** 버튼이 나타난다. 현재 단계의 음성 완료만
+대체한다. 동의, 안전 장소 확인, 네 가지 연습 조작, 활성화된 진동, 위험 경고의 멈춤 응답은 그대로다.
+기본 DEBUG와 릴리스에는 버튼이 없으며, 개발용 버튼을 사용한 기록은 정상 교육 완료로 복원하지 않는다.
+
 ### FastSAM temporal 연구 후처리 계측 (기기점검판 DEBUG 전용)
 
 `-Pwalksafe.fastsamTemporalDiagnostics=true`를 **기기점검 필수·길안내 우회 없음**인

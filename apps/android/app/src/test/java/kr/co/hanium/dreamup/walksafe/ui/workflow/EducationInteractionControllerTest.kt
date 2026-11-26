@@ -5,6 +5,7 @@ import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckFeature
 import kr.co.hanium.dreamup.walksafe.feedback.NavigationSpeechDispatchResult
 import kr.co.hanium.dreamup.walksafe.session.*
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class EducationInteractionControllerTest {
@@ -32,6 +33,7 @@ class EducationInteractionControllerTest {
         assertEquals(0, f.persistCount)
         f.finishPlayback()
         assertTrue(f.policy.snapshot().appUsageReviewed)
+        assertFalse(f.policy.snapshot().developmentAudioAdvanceUsed)
         assertFalse(f.c.presentationState().educationInFlight)
         assertEquals(1, f.beginCount)
         assertEquals(1, f.persistCount)
@@ -172,6 +174,7 @@ class EducationInteractionControllerTest {
         assertFalse(f.trace.contains("ensureFeedback"))
         assertFalse(f.trace.contains("newScheduler"))
         assertTrue(f.policy.snapshot().appUsageReviewed)
+        assertFalse(f.policy.snapshot().developmentAudioAdvanceUsed)
         assertFalse(f.c.presentationState().educationInFlight)
         assertNotNull(f.policy.beginAppUsageEducationPlayback())
     }
@@ -237,6 +240,153 @@ class EducationInteractionControllerTest {
         assertEquals(PriorityUserPractice.HAZARD_ALERT, f.c.presentationState().practiceInFlight)
     }
 
+    @Test fun developmentAudioRuntimeRequiresDebugAndOptIn() {
+        assumeTrue(!developmentTrainingAudioAdvanceEnabled)
+        val f = Fixture(usage = true)
+        val before = f.policy.snapshot()
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        f.c.advanceDevelopmentAudio()
+        assertFalse(f.trace.contains("deliveryAuthority"))
+        assertEquals(0, f.persistCount)
+        assertEquals(before, f.policy.advanceDevelopmentEducationAudio(PriorityUserEducationPlayback.APP_USAGE))
+        f.policy.reviewAppUsageForTest()
+        f.policy.confirmSafePracticePlace()
+        val policyAttempt = requireNotNull(f.policy.beginPractice(PriorityUserPractice.HAZARD_ALERT))
+        assertFalse(f.policy.canAdvanceDevelopmentPracticeAudio(policyAttempt))
+        assertEquals(f.policy.snapshot(), f.policy.advanceDevelopmentPracticeAudio(policyAttempt))
+        f.policy.cancelPractice(policyAttempt)
+        f.c.performPriorityUserPractice(PriorityUserPractice.HAZARD_ALERT)
+        f.spoken.single().failed()
+        assertNull(f.c.presentationState().practiceInFlight)
+        assertFalse(f.policy.snapshot().developmentAudioAdvanceUsed)
+    }
+
+    @Test fun developmentLessonAdvanceRequiresExplicitClicksAndDoesNotAcceptConsent() {
+        assumeTrue(developmentTrainingAudioAdvanceEnabled)
+        val f = Fixture(usage = false)
+        assertTrue(f.c.canAdvanceDevelopmentAudio())
+        f.c.advanceDevelopmentAudio()
+        assertTrue(f.policy.snapshot().educationReviewed)
+        assertFalse(f.policy.snapshot().practiceNecessityReviewed)
+        assertTrue(f.policy.snapshot().developmentAudioAdvanceUsed)
+        assertTrue(f.spoken.isEmpty())
+        f.dispatch = NavigationSpeechDispatchResult.UNAVAILABLE
+        f.c.playNativeSafetyEducation(true)
+        assertFalse(f.policy.snapshot().practiceNecessityReviewed)
+        assertFalse(f.c.presentationState().educationInFlight)
+        assertTrue(f.c.canAdvanceDevelopmentAudio())
+        f.c.advanceDevelopmentAudio()
+        assertTrue(f.policy.snapshot().practiceNecessityReviewed)
+        assertFalse(f.policy.snapshot().educationAccepted)
+        assertFalse(f.policy.snapshot().safePracticePlaceConfirmed)
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        assertEquals(0, f.stageCompletionCount)
+        f.c.acceptNativeSafetyEducation()
+        assertTrue(f.policy.snapshot().educationAccepted)
+        assertEquals(1, f.stageCompletionCount)
+        assertFalse(f.policy.resetTraining().developmentAudioAdvanceUsed)
+    }
+
+    @Test fun developmentUsageAdvanceCancelsPlaybackAndPreservesDeviceAndAccountGates() {
+        assumeTrue(developmentTrainingAudioAdvanceEnabled)
+        val f = Fixture(usage = true)
+        f.c.playNativeSafetyEducation(false)
+        val old = f.spoken.single()
+        f.deviceReady = false
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        f.c.advanceDevelopmentAudio()
+        f.deviceReady = true
+        f.actor = "B"
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        f.c.advanceDevelopmentAudio()
+        assertFalse(f.policy.snapshot().appUsageReviewed)
+        assertEquals(0, f.persistCount)
+        f.actor = "A"
+        f.cancelHook = { old.cancelled?.invoke() }
+        f.c.advanceDevelopmentAudio()
+        old.done(); old.failed()
+        val after = f.policy.snapshot()
+        assertTrue(after.appUsageReviewed)
+        assertTrue(after.developmentAudioAdvanceUsed)
+        assertFalse(after.appUsageAccepted)
+        assertFalse(after.safePracticePlaceConfirmed)
+        assertEquals(1, f.persistCount)
+        assertFalse(f.c.presentationState().educationInFlight)
+    }
+
+    @Test fun developmentPracticeAudioFailureAndAdvanceStillRequireActualHapticsAndOrderedActions() {
+        assumeTrue(developmentTrainingAudioAdvanceEnabled)
+        val f = Fixture(usage = true)
+        f.policy.reviewAppUsageForTest()
+        val practices = PriorityUserPractice.entries
+        f.c.performPriorityUserPractice(practices.first())
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        f.c.confirmPriorityUserSafePracticePlace()
+        f.c.performPriorityUserPractice(practices[1])
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        assertTrue(f.spoken.isEmpty())
+        f.c.performPriorityUserPractice(practices.first())
+        val hazardSpeech = f.spoken.single()
+        hazardSpeech.failed()
+        hazardSpeech.done()
+        assertFalse(f.policy.snapshot().developmentAudioAdvanceUsed)
+        assertTrue(f.c.canAdvanceDevelopmentAudio())
+        assertFalse(f.trace.contains("cancelFeedback"))
+        f.c.advanceDevelopmentAudio()
+        assertTrue(f.policy.snapshot().developmentAudioAdvanceUsed)
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        assertFalse(f.trace.contains("cancelFeedback"))
+        f.c.confirmPriorityUserHazardResponse()
+        assertTrue(f.policy.snapshot().completedPractices.isEmpty())
+        f.vibration.single().invoke()
+        assertTrue(f.c.hazardResponseReady(f.policy))
+        assertFalse(f.policy.snapshot().hazardResponseConfirmed)
+        f.c.confirmPriorityUserHazardResponse()
+        assertTrue(f.policy.snapshot().hazardResponseConfirmed)
+
+        practices.drop(1).forEachIndexed { index, practice ->
+            f.c.performPriorityUserPractice(practice)
+            hazardSpeech.done(); hazardSpeech.failed(); hazardSpeech.cancelled?.invoke()
+            assertTrue(f.c.canAdvanceDevelopmentAudio())
+            f.c.advanceDevelopmentAudio()
+            assertEquals(practices.take(index + 1).toSet(), f.policy.snapshot().completedPractices)
+            f.vibration.last().invoke()
+            assertEquals(practices.take(index + 2).toSet(), f.policy.snapshot().completedPractices)
+        }
+        assertTrue(f.policy.snapshot().interactivePracticeComplete)
+        assertFalse(f.policy.snapshot().appUsageAccepted)
+        f.c.acceptNativeSafetyEducation()
+        assertTrue(f.policy.snapshot().nativeEducationComplete)
+    }
+
+    @Test fun developmentPracticeAdvanceDoesNotRecoverFailedHapticsOrSkipDeliveredSpeech() {
+        assumeTrue(developmentTrainingAudioAdvanceEnabled)
+        val f = Fixture(usage = true)
+        f.policy.reviewAppUsageForTest()
+        f.c.confirmPriorityUserSafePracticePlace()
+        f.c.performPriorityUserPractice(PriorityUserPractice.HAZARD_ALERT)
+        f.spoken.single().done()
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        f.c.advanceDevelopmentAudio()
+        assertFalse(f.policy.snapshot().developmentAudioAdvanceUsed)
+        f.vibrationFailures.single().invoke()
+        assertNull(f.c.presentationState().practiceInFlight)
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        assertTrue(f.policy.snapshot().completedPractices.isEmpty())
+
+        f.c.performPriorityUserPractice(PriorityUserPractice.HAZARD_ALERT)
+        f.c.advanceDevelopmentAudio()
+        assertFalse(f.c.hazardResponseReady(f.policy))
+        f.vibrationFailures.last().invoke()
+        assertNull(f.c.presentationState().practiceInFlight)
+        assertFalse(f.c.canAdvanceDevelopmentAudio())
+        assertTrue(f.policy.snapshot().completedPractices.isEmpty())
+    }
+
+    private fun PriorityUserOnboardingPolicy.reviewAppUsageForTest() {
+        finishAppUsageEducationPlayback(requireNotNull(beginAppUsageEducationPlayback()), completed = true)
+    }
+
     private data class Speech(val done: () -> Unit, val failed: () -> Unit, val cancelled: (() -> Unit)?)
 
     private class Fixture(val usage: Boolean) {
@@ -262,6 +412,7 @@ class EducationInteractionControllerTest {
         val trace = mutableListOf<String>()
         val spoken = mutableListOf<Speech>()
         val vibration = mutableListOf<() -> Unit>()
+        val vibrationFailures = mutableListOf<() -> Unit>()
         val pending = mutableListOf<() -> Unit>()
         private val channel = object : EducationInteractionController.FeedbackChannel {
             override fun isSpeechInitializing() = initializing
@@ -272,6 +423,7 @@ class EducationInteractionControllerTest {
             }
             override fun playPriorityUserTrainingVibration(onWindowElapsed: () -> Unit, onFailed: () -> Unit): Boolean {
                 vibration += onWindowElapsed
+                vibrationFailures += onFailed
                 return true
             }
         }

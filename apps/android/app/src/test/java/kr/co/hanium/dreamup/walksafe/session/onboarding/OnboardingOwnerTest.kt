@@ -272,6 +272,39 @@ class OnboardingOwnerTest {
         assertEquals(saved, f.storage.strings)
     }
 
+    @Test fun developmentTrainingNeverRestoresAsOrdinaryEducation() {
+        val f = Fixture().training()
+        val complete = completeEmail(f.owner.snapshot)
+        assertTrue(f.profiles.persistNativeCompletedOnboarding(complete))
+        val key = f.profiles.priorityUserProfileKey(ACTOR)
+        if (developmentTrainingAudioAdvanceEnabled) {
+            f.profiles.policy = PriorityUserOnboardingPolicy(
+                f.profiles.policy.snapshot().copy(developmentAudioAdvanceUsed = true),
+            )
+            assertTrue(f.profiles.persistNativeCompletedOnboarding(complete))
+        } else {
+            f.storage.strings[key] = JSONObject(f.storage.strings.getValue(key))
+                .put("storage_version", -1).toString()
+        }
+        val saved = f.storage.strings.getValue(key)
+
+        val restored = f.profiles.restoreCompletedNativeOnboarding(ACTOR)
+        f.profiles.restorePriorityUserOnboardingFromPrefs()
+
+        if (developmentTrainingAudioAdvanceEnabled) {
+            assertEquals(FirstRunOnboardingStage.COMPLETE, restored?.stage)
+            assertTrue(f.profiles.policy.snapshot().nativeEducationComplete)
+            assertTrue(f.profiles.policy.snapshot().developmentAudioAdvanceUsed)
+            f.owner.bindFirstRunVerifiedActorForTraining()
+            assertTrue(f.profiles.policy.snapshot().developmentAudioAdvanceUsed)
+        } else {
+            assertNull(restored)
+            assertFalse(f.profiles.policy.snapshot().nativeEducationComplete)
+            assertNull(f.profiles.nativeCompletedRecord)
+        }
+        assertEquals(saved, f.storage.strings.getValue(key))
+    }
+
     @Test fun missingActualPracticeOrUsageFlagsCannotRestoreACompletedFlow() {
         for (missing in listOf("hazard_response_confirmed", "app_usage_accepted", "usage_conditions_acknowledged")) {
             val f = Fixture().training()

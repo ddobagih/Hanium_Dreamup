@@ -32,10 +32,14 @@ import kr.co.hanium.dreamup.walksafe.security.AndroidSensitivePreferenceStore
 import kr.co.hanium.dreamup.walksafe.security.SensitivePreferenceSpec
 import kr.co.hanium.dreamup.walksafe.session.*
 import kr.co.hanium.dreamup.walksafe.ui.FirstRunOnboardingPresenter
+import kr.co.hanium.dreamup.walksafe.ui.OnboardingReadinessPanel
+import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle
+import kr.co.hanium.dreamup.walksafe.ui.workflow.EducationInteractionController
 import kr.co.hanium.dreamup.walksafe.voice.KoreanOfflineVoiceSelection
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -222,6 +226,46 @@ class MainActivityAppUsageEducationAndroidTest {
         }
     }
 
+    @Test(timeout = 30_000L)
+    fun developmentButtonAdvancesOnlyCurrentAudioWithoutAnEngineDoneCallback() {
+        assumeTrue(developmentTrainingAudioAdvanceEnabled)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assertEquals("kr.co.hanium.dreamup.walksafe.devicecheckreview", context.packageName)
+        assertEquals(context.applicationInfo.uid, Process.myUid())
+        val f = onMain(instrumentation) { Fixture(instrumentation) }
+        try {
+            assumeFalse(onMain(instrumentation) { f.screenReaderActive() })
+            onMain(instrumentation) { f.prepare(initiallyReady = true, controlledDeviceProof = true) }
+            awaitOnMain(instrumentation, "Engine ready") {
+                requireNotNull(f.actor).readySpeechEngineGenerationOrNull() != null
+            }
+            onMain(instrumentation) {
+                val panel = f.bindDevelopmentPanel()
+                val button = requireNotNull(panel.developmentAudioAdvanceButton)
+                assertFalse(f.inFlight())
+                val before = f.policy.snapshot()
+                assertTrue(panel.priorityUserEducationButton.performClick())
+                assertEquals(View.VISIBLE, button.visibility)
+                assertTrue(button.isEnabled)
+                assertTrue(f.inFlight())
+                f.assertUsageIncomplete()
+                assertTrue(button.performClick())
+
+                assertEquals(before.copy(appUsageReviewed = true, developmentAudioAdvanceUsed = true),
+                    f.policy.snapshot())
+                assertEquals(View.GONE, button.visibility)
+                assertEquals(FirstRunOnboardingStage.FP004_TRAINING, f.onboarding().stage)
+                assertEquals(0, f.output.count(SpeechOutputKind.INTERACTION, SpeechOutputOutcome.DONE))
+                assertTrue(JSONObject(f.profile()).getBoolean("app_usage_reviewed"))
+                assertFalse(JSONObject(f.profile()).getBoolean("app_usage_accepted"))
+            }
+        } finally {
+            onMain(instrumentation) { f.close() }
+            instrumentation.waitForIdleSync()
+        }
+    }
+
     private fun usageSegments() = PriorityUserEducationPresentation.speechSegments(
         PriorityUserEducationPresentation.speechText(PriorityUserEducationPlayback.APP_USAGE),
     )
@@ -276,7 +320,7 @@ class MainActivityAppUsageEducationAndroidTest {
                 null, null, null) as MainActivity
         }
 
-        fun prepare(initiallyReady: Boolean) {
+        fun prepare(initiallyReady: Boolean, controlledDeviceProof: Boolean = false) {
             assertFalse(BuildConfig.WALKSAFE_DEBUG_GUIDANCE_START_BYPASS)
             assertFalse(BuildConfig.DEVELOPMENT_QUICK_START)
             assertNull(GatewaySessionProcessCoordinator.snapshot().session)
@@ -293,7 +337,23 @@ class MainActivityAppUsageEducationAndroidTest {
             setField(main, "walkSessionLifecycle", lifecycle)
             setField(main, "isActivityForeground", lifecycle.snapshot().isForeground)
             setField(main, "firstRunOnboardingSnapshot", onboarding)
-            setField(main, "postLoginDeviceCheckSnapshot", completedDeviceCheck(requireNotNull(gatewayGeneration)))
+            val checked = completedDeviceCheck(requireNotNull(gatewayGeneration))
+            setField(main, "postLoginDeviceCheckSnapshot", checked)
+            if (controlledDeviceProof) {
+                val controller = invoke("getPostLoginDeviceCheckController", PostLoginDeviceCheckController::class.java)
+                // Android view test: accept only this fixture's device proof, not real camera/AR results.
+                PostLoginDeviceCheckController::class.java.getDeclaredField("savedResults").apply {
+                    isAccessible = true
+                    set(controller, object : PostLoginDeviceCheckSavedResults {
+                        override fun candidatePresent() = false
+                        override fun restore(binding: PostLoginDeviceCheckResultBinding) = null
+                        override fun save(snapshot: PostLoginDeviceCheckSnapshot, binding: PostLoginDeviceCheckResultBinding,
+                            cameraDependentChecksDeferred: Boolean, metricDepthState: PostLoginMetricDepthState) = false
+                        override fun runtimeReady(binding: PostLoginDeviceCheckBinding) = binding == checked.bindingOrNull
+                        override fun acceptsPublishedSnapshot(snapshot: PostLoginDeviceCheckSnapshot) = snapshot === checked
+                    })
+                }
+            }
             setField(main, "reporterUserId", ACTOR)
             setField(main, "priorityUserOnboardingActorId", ACTOR)
             setField(main, "priorityUserOnboardingPolicy", policy)
@@ -307,6 +367,7 @@ class MainActivityAppUsageEducationAndroidTest {
             preferenceName = "priority-app-usage-education-${UUID.randomUUID()}"
             preferences = context.getSharedPreferences(requireNotNull(preferenceName), Context.MODE_PRIVATE)
             setField(main, "stepLengthPrefs", requireNotNull(preferences))
+            setField(main, "gatewaySessionStore", AndroidGatewaySessionStore(requireNotNull(preferences)))
             spec = MainActivityControllerTestFixture.field("SENSITIVE_PREF_SPEC")
                 .apply { isAccessible = true }.get(null) as SensitivePreferenceSpec
             currentStore = AndroidSensitivePreferenceStore(requireNotNull(preferences), spec)
@@ -416,6 +477,29 @@ class MainActivityAppUsageEducationAndroidTest {
             ))
             // EMAIL_ACCOUNT_V4 updatePriorityUserOnboardingUi delegates to this small owned view set.
             // No onCreate, full renderMainUi, layout/window attachment or GL graph is initialized.
+        }
+        fun bindDevelopmentPanel(): OnboardingReadinessPanel {
+            val context = instrumentation.targetContext
+            val panel = OnboardingReadinessPanel(context, WalkSafeViewStyle(context),
+                OnboardingReadinessPanel.Props(1, "", "", emptyMap(), "", ""),
+                OnboardingReadinessPanel.Actions(
+                    OnboardingReadinessPanel.RegistrationActions({}, {}, {}, {}, {}, {}, {}),
+                    OnboardingReadinessPanel.EducationActions({}, ::review, {}, {}, {}, {}, {},
+                        onDevelopmentAudioAdvance = {
+                            val controller = invoke("getEducationInteractionController", EducationInteractionController::class.java)
+                                as EducationInteractionController
+                            controller.advanceDevelopmentAudio()
+                        }),
+                    OnboardingReadinessPanel.ReadinessActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}),
+                ))
+            val presenter = field(main, "firstRunOnboardingPresenter") as FirstRunOnboardingPresenter
+            presenter.bindOnboardingPanel(panel)
+            presenter.publishEducationTargets()
+            presenter.publishReadinessTargets()
+            presenter.publishRegistrationTargets()
+            presenter.publishPermissionTargets()
+            invoke("updateNativeSafetyEducationUi", Void.TYPE)
+            return panel
         }
         fun invoke(name: String, returns: Class<*>, types: Array<Class<*>> = emptyArray(), vararg values: Any?): Any? {
             val method = MainActivity::class.java.getDeclaredMethod(name, *types).apply {

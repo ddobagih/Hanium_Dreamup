@@ -130,6 +130,7 @@ internal class FirstRunOnboardingPresenter(
         val body: String,
         val progress: String,
         val activityForeground: Boolean,
+        val canAdvanceDevelopmentAudio: Boolean,
     )
 
     data class AccessibilityFacts(
@@ -668,6 +669,10 @@ internal class FirstRunOnboardingPresenter(
             priorityUserEducationBodyText.visibility = View.GONE
             priorityUserEducationProgressText.visibility = View.GONE
             priorityUserPracticeNecessityButton.visibility = View.GONE
+            developmentAudioAdvanceButton?.apply {
+                visibility = View.GONE
+                isEnabled = false
+            }
             priorityUserEducationAgreeButton.visibility = View.GONE
         }
     }
@@ -888,7 +893,14 @@ internal class FirstRunOnboardingPresenter(
         priorityUserPracticeNecessityButton.accessibilityTraversalAfter = priorityUserEducationButton.id
         priorityUserEducationButton.accessibilityTraversalAfter =
             if (showPosture) firstRunPhonePostureButton.id else priorityUserEducationBodyText.id
-        priorityUserSafePlaceButton.accessibilityTraversalAfter = priorityUserEducationButton.id
+        val lastPlaybackAction = if (showPosture) priorityUserEducationButton else priorityUserPracticeNecessityButton
+        val audioAdvanceAction = developmentAudioAdvanceButton?.apply {
+            isEnabled = showAnyEducation && eligible && facts.activityForeground && facts.canAdvanceDevelopmentAudio
+            visibility = if (isEnabled) View.VISIBLE else View.GONE
+            accessibilityTraversalAfter = if (isEnabled) lastPlaybackAction.id else View.NO_ID
+        }?.takeIf { it.isEnabled }
+        val lastEducationAction = audioAdvanceAction ?: lastPlaybackAction
+        priorityUserSafePlaceButton.accessibilityTraversalAfter = lastEducationAction.id
         var previousPracticeControl: View = priorityUserSafePlaceButton
         PriorityUserPractice.entries.forEach { practice ->
             val button = priorityUserPracticeButtons.getValue(practice)
@@ -896,11 +908,12 @@ internal class FirstRunOnboardingPresenter(
             previousPracticeControl = button
         }
         priorityUserEducationAgreeButton.accessibilityTraversalAfter =
-            if (showPosture) previousPracticeControl.id else priorityUserPracticeNecessityButton.id
+            if (showPosture) previousPracticeControl.id else lastEducationAction.id
         val enabledActions = buildList {
             if (showPosture) add(firstRunPhonePostureButton)
             add(priorityUserEducationButton)
             if (showEducation) add(priorityUserPracticeNecessityButton)
+            audioAdvanceAction?.let { add(it) }
             if (showPosture) {
                 add(priorityUserSafePlaceButton)
                 PriorityUserPractice.entries.forEach { add(priorityUserPracticeButtons.getValue(it)) }

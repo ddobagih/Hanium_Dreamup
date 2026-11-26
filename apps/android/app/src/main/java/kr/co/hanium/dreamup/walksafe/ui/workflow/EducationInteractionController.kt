@@ -12,6 +12,7 @@ import kr.co.hanium.dreamup.walksafe.session.PriorityUserPractice
 import kr.co.hanium.dreamup.walksafe.session.PriorityUserPracticeAttemptToken
 import kr.co.hanium.dreamup.walksafe.session.PriorityUserPracticeDeliverySignal
 import kr.co.hanium.dreamup.walksafe.session.PriorityUserSupportEnvironment
+import kr.co.hanium.dreamup.walksafe.session.developmentTrainingAudioAdvanceEnabled
 
 /** Owns education replay, terminal recording and practice attempts, with no constructor effects. */
 internal class EducationInteractionController(
@@ -85,6 +86,7 @@ internal class EducationInteractionController(
     private var priorityUserEducationPlaybackIsPracticeNecessity = false
     private var priorityUserPracticeInFlight: PriorityUserPractice? = null
     private var priorityUserPracticeAttemptToken: PriorityUserPracticeAttemptToken? = null
+    private var practiceSpeechTerminated = false
     private var priorityUserTrainingGeneration = 0L
 
     fun presentationState() = PresentationState(priorityUserEducationInFlight,
@@ -92,6 +94,68 @@ internal class EducationInteractionController(
 
     fun hazardResponseReady(policy: PriorityUserOnboardingPolicy): Boolean =
         priorityUserPracticeAttemptToken?.let(policy::isHazardResponseReady) == true
+
+    private fun developmentAudioAccountOrNull(): Account? {
+        if (!developmentTrainingAudioAdvanceEnabled || !admission.nativeEducationFlow() ||
+            runtime.activityClosing()) return null
+        val account = profiles.nativeAccountOrNull() ?: return null
+        return account.takeIf {
+            it.policy.accountBlockReason() == null &&
+                isPriorityUserTrainingDeliveryCurrent(priorityUserTrainingGeneration, it.actorId, it.policy)
+        }
+    }
+
+    private fun currentDevelopmentEducationStep(
+        state: PriorityUserOnboardingSnapshot,
+    ): PriorityUserEducationPlayback? = when {
+        admission.showPhonePosture() ->
+            PriorityUserEducationPlayback.APP_USAGE.takeIf {
+                state.safetyEducationConsentComplete && !state.appUsageReviewed
+            }
+        !admission.showSafetyEducation() || state.safetyEducationConsentComplete -> null
+        !state.educationReviewed -> PriorityUserEducationPlayback.SAFETY_LIMITS
+        !state.practiceNecessityReviewed -> PriorityUserEducationPlayback.PRACTICE_NECESSITY
+        else -> null
+    }
+
+    fun canAdvanceDevelopmentAudio(): Boolean {
+        val policy = developmentAudioAccountOrNull()?.policy ?: return false
+        val token = priorityUserPracticeAttemptToken
+        return if (token != null) {
+            admission.showPhonePosture() && policy.canAdvanceDevelopmentPracticeAudio(token)
+        } else {
+            currentDevelopmentEducationStep(policy.snapshot()) != null
+        }
+    }
+
+    fun advanceDevelopmentAudio() {
+        val (actorId, policy) = developmentAudioAccountOrNull() ?: return
+        val token = priorityUserPracticeAttemptToken
+        if (token != null) {
+            if (!admission.showPhonePosture() || !policy.canAdvanceDevelopmentPracticeAudio(token)) return
+            recordPriorityUserPracticeProgress(actorId, policy, token, developmentAudioAdvanced = true) {
+                practiceSpeechTerminated = true
+                policy.advanceDevelopmentPracticeAudio(token)
+            }
+            return
+        }
+        val step = currentDevelopmentEducationStep(policy.snapshot()) ?: return
+        val readyToPersist = profiles.beginMutation()
+        // Invalidate initialization polls and segmented playback callbacks before stopping feedback.
+        if (priorityUserEducationInFlight) {
+            priorityUserTrainingGeneration += 1L
+            priorityUserEducationInFlight = false
+            policy.cancelAppUsageEducationPlayback()
+            runtime.cancelExistingFeedback()
+        }
+        if (readyToPersist) {
+            policy.advanceDevelopmentEducationAudio(step)
+        }
+        if (!readyToPersist || !profiles.persistOrFailClosed()) {
+            effects.showStatus("확인 기록 저장 실패", "개발용 확인 기록을 저장하지 못했습니다. 다시 시도하세요.")
+        }
+        effects.refresh(Presentation.NATIVE)
+    }
 
     private fun isPriorityUserTrainingDeliveryCurrent(generation: Long, actorId: String,
         policy: PriorityUserOnboardingPolicy): Boolean =
@@ -487,6 +551,7 @@ internal class EducationInteractionController(
         val generation = ++priorityUserTrainingGeneration
         priorityUserPracticeInFlight = practice
         priorityUserPracticeAttemptToken = token
+        practiceSpeechTerminated = false
         effects.stopAccountConsentSpeech()
         effects.cancelRecognitionIfActive()
         effects.refresh(Presentation.PRIORITY)
@@ -524,6 +589,24 @@ internal class EducationInteractionController(
             }
         }
         if (voiceGuidanceEnabled) {
+            val allowDevelopmentAdvance = developmentTrainingAudioAdvanceEnabled &&
+                admission.nativeEducationFlow() && admission.showPhonePosture()
+            val speechFailed: () -> Unit = if (allowDevelopmentAdvance) {
+                {
+                    runtime.runOnUiThread {
+                        if (!isPriorityUserTrainingDeliveryCurrent(generation, actorId, policy)) {
+                            clearPriorityUserTrainingDeliveryIfOwned(generation, actorId, policy, token)
+                        } else if (!practiceSpeechTerminated) {
+                            practiceSpeechTerminated = true
+                            effects.showStatus(
+                                "연습 음성 재생 실패",
+                                "계속하려면 개발용 음성 건너뛰기를 누르세요.",
+                            )
+                            effects.refresh(Presentation.PRIORITY)
+                        }
+                    }
+                }
+            } else failed
             val speech = actuator.speakPriorityUserTraining(
                 message = practice.instructionKo,
                 onCompleted = {
@@ -535,13 +618,13 @@ internal class EducationInteractionController(
                         signal = PriorityUserPracticeDeliverySignal.SPEECH_PLAYBACK_COMPLETED,
                     )
                 },
-                onFailed = failed,
-                onCancelled = {
-                    runtime.runOnUiThread { clearPriorityUserTrainingDeliveryIfOwned(generation, actorId, policy, token) }
+                onFailed = speechFailed,
+                onCancelled = if (allowDevelopmentAdvance) speechFailed else {
+                    { runtime.runOnUiThread { clearPriorityUserTrainingDeliveryIfOwned(generation, actorId, policy, token) } }
                 },
             )
             if (speech != NavigationSpeechDispatchResult.ACCEPTED) {
-                failed()
+                speechFailed()
             }
         }
     }
@@ -591,42 +674,67 @@ internal class EducationInteractionController(
                 )
                 return@runOnUiThread
             }
-            val before = policy.snapshot()
-            if (!profiles.beginMutation()) {
-                priorityUserTrainingGeneration += 1L
-                priorityUserPracticeInFlight = null
-                priorityUserPracticeAttemptToken = null
-                policy.cancelPractice(token)
-                runtime.cancelExistingFeedback()
-                effects.showStatus(
-                    "연습 결과 저장 실패",
-                    "변경 전 안전 표식을 저장하지 못해 현재 실행에서는 계정과 보행 기능을 열지 않습니다.",
-                )
-                effects.refresh(Presentation.PRIORITY)
-                effects.refreshStartupIfInitialized()
-                return@runOnUiThread
+            if (signal == PriorityUserPracticeDeliverySignal.SPEECH_PLAYBACK_COMPLETED) {
+                if (practiceSpeechTerminated) return@runOnUiThread
+                practiceSpeechTerminated = true
             }
-            val after = policy.recordPracticeDelivery(token, signal)
-            val persisted = profiles.persistOrFailClosed()
-            if (!persisted) {
-                priorityUserTrainingGeneration += 1L
-                priorityUserPracticeInFlight = null
-                priorityUserPracticeAttemptToken = null
-                policy.cancelPractice(token)
-                runtime.cancelExistingFeedback()
-                effects.showStatus(
-                    "연습 결과 저장 실패",
-                    "연습 상태를 안전하게 저장하지 못해 계정과 보행 기능을 열지 않습니다.",
-                )
-                effects.refresh(Presentation.PRIORITY)
-                effects.refreshStartupIfInitialized()
-                return@runOnUiThread
-            }
-            if (after.completedPractices == before.completedPractices) {
-                if (policy.isHazardResponseReady(token)) effects.refresh(Presentation.PRIORITY)
-                return@runOnUiThread
-            }
+            recordPriorityUserPracticeProgress(
+                actorId, policy, token,
+                developmentAudioAdvanced = developmentTrainingAudioAdvanceEnabled &&
+                    policy.practiceAudioAdvancedForDevelopment(token),
+            ) { policy.recordPracticeDelivery(token, signal) }
+        }
+    }
+
+    private inline fun recordPriorityUserPracticeProgress(
+        actorId: String,
+        policy: PriorityUserOnboardingPolicy,
+        token: PriorityUserPracticeAttemptToken,
+        developmentAudioAdvanced: Boolean,
+        record: () -> PriorityUserOnboardingSnapshot,
+    ) {
+        val before = policy.snapshot()
+        if (!profiles.beginMutation()) {
+            priorityUserTrainingGeneration += 1L
+            priorityUserPracticeInFlight = null
+            priorityUserPracticeAttemptToken = null
+            policy.cancelPractice(token)
+            runtime.cancelExistingFeedback()
+            effects.showStatus(
+                "연습 결과 저장 실패",
+                "변경 전 안전 표식을 저장하지 못해 현재 실행에서는 계정과 보행 기능을 열지 않습니다.",
+            )
+            effects.refresh(Presentation.PRIORITY)
+            effects.refreshStartupIfInitialized()
+            return
+        }
+        val after = record()
+        val persisted = profiles.persistOrFailClosed()
+        if (!persisted) {
+            priorityUserTrainingGeneration += 1L
+            priorityUserPracticeInFlight = null
+            priorityUserPracticeAttemptToken = null
+            policy.cancelPractice(token)
+            runtime.cancelExistingFeedback()
+            effects.showStatus(
+                "연습 결과 저장 실패",
+                "연습 상태를 안전하게 저장하지 못해 계정과 보행 기능을 열지 않습니다.",
+            )
+            effects.refresh(Presentation.PRIORITY)
+            effects.refreshStartupIfInitialized()
+            return
+        }
+        val practiceCompleted = after.completedPractices != before.completedPractices
+        val hazardResponseReady = policy.isHazardResponseReady(token)
+        // The all-feedback stop also stops vibration. Never call it while required haptics
+        // are still pending, even when the user has already advanced past speech.
+        if (developmentAudioAdvanced && (practiceCompleted || hazardResponseReady)) {
+            runtime.cancelExistingFeedback()
+        }
+        if (practiceCompleted) {
             completePriorityUserPracticeStep(after, actorId)
+        } else if (hazardResponseReady || developmentTrainingAudioAdvanceEnabled) {
+            effects.refresh(Presentation.PRIORITY)
         }
     }
 
