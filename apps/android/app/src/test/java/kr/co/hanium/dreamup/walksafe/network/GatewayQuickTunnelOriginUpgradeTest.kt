@@ -45,6 +45,19 @@ class GatewayQuickTunnelOriginUpgradeTest {
         }
     }
 
+    @Test fun explicitHttpsBuildPinWinsEvenOverAUsableSavedOrigin() {
+        val pinned = "https://qa-gateway.example.test:8443"
+        for (saved in listOf("http://127.0.0.1:8081", "https://old.example.test", null)) {
+            assertEquals(pinned, GatewayEndpointPolicy.configuredDebugOriginOrNull(saved, "$pinned/", true))
+        }
+    }
+
+    @Test fun invalidBuildPinNeverFallsBackToAnUnapprovedSavedServer() {
+        for (pin in listOf("http://127.0.0.1:8081", "https://qa-gateway.example.test/api")) {
+            assertNull(GatewayEndpointPolicy.configuredDebugOriginOrNull("https://saved.example.test", pin, true))
+        }
+    }
+
     @Test fun releaseOriginBindingStillRejectsThePreviousOrigin() {
         assertNull(GatewayEndpointPolicy.approvedReleaseOriginOrNull("https://old-field.trycloudflare.com", compiled))
         assertEquals(compiled, GatewayEndpointPolicy.approvedReleaseOriginOrNull(compiled, compiled))

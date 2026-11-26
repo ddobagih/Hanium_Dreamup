@@ -1055,6 +1055,7 @@ open class MainActivity @JvmOverloads constructor(
                 override fun readyForNativeRendering(): Boolean = this@MainActivity.firstRunOnboardingController.initialized && this@MainActivity.nativeUiPublication.isPublished(NativeUiPublication.Target.HOME_CARD_GRID) && this@MainActivity.nativeUiPublication.isPublished(NativeUiPublication.Target.NATIVE_VOICE_CONTROLS) && this@MainActivity.nativeUiPublication.isPublished(NativeUiPublication.Target.PRIVACY_CONTROLS)
                 override fun renderFrame(frame: NativeScreenPresenter.FrameFacts) {
                     this@MainActivity.nativePagePresentationController.renderFrame(frame)
+                    if (permissionRecoveryGate.blocksAutomaticResourceStart) updatePermissionRecoveryUi()
                 }
                 override fun showHomeLockNotice() { this@MainActivity.showHomeCardLockNotice("앱 내의 기능 사용 제한", "기기 장착 상태와 기기 상태를 확인해주세요.") }
                 override fun resetSearchInput() { this@MainActivity.nativeScreenPresenter.searchBinding().destinationQueryInput.text?.clear(); this@MainActivity.nativeScreenPresenter.searchBinding().destinationQueryInput.clearFocus(); this@MainActivity.nativeScreenPresenter.searchBinding().destinationMoreButton.isEnabled = false; this@MainActivity.nativeScreenPresenter.searchBinding().destinationMoreButton.visibility = View.GONE; this@MainActivity.updateDestinationSearchUi() }
@@ -1964,7 +1965,8 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
                 override fun page() = VoiceInputPage(nativeUiPage, nativeUiPage.isVoiceInteractionPage() || voiceHelpScreen != null,
                     nativeUiPage == NativeUiPage.VOICE_COMMAND, nativeUiPage == NativeUiPage.GUIDANCE,
                     nativeUiPage == NativeUiPage.DESTINATION_SEARCH, pendingNativeUiPage == NativeUiPage.VOICE_COMMAND,
-                    (pendingNativeUiPage == null || nativeUiPage == NativeUiPage.GUIDANCE) && voiceHelpScreen == null && !isInWalkInteractionArea())
+                    (pendingNativeUiPage == null || nativeUiPage == NativeUiPage.GUIDANCE) && voiceHelpScreen == null && !isInWalkInteractionArea(),
+                    voiceHelpGeneration = voiceHelpGeneration.takeIf { voiceHelpScreen != null })
                 override fun walkOrNull() = if (::walkSessionLifecycle.isInitialized) walkSessionLifecycle.snapshot() else null
                 override fun foreground() = isActivityForeground
                 override fun feedbackLifetimeGeneration() = feedbackLifecycleGeneration
@@ -2264,7 +2266,18 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
             return true
         }
         if (voiceHelpScreen != null) { handleVoiceHelpInput(result.phrases); return true }
-        return false
+        if (nativeUiPage != NativeUiPage.GUIDANCE || !walkAreaVoiceCommandAvailable() ||
+            permissionRecoveryGate.blocksAutomaticResourceStart || startupCapabilityConfirmationPending ||
+            gatewayWalkSessionController.startConfirmationToken != null
+        ) return false
+        val walk = walkSessionLifecycle.snapshot()
+        if (walk.state != WalkSessionState.READY && walk.state != WalkSessionState.SAFE_STOP) return false
+        return nativeGuidanceEntryController.handlePreparationVoice(
+            result.phrases, result.confidenceScores?.firstOrNull(), result.hasAdditionalAlternatives,
+        ) {
+            if (walk.state == WalkSessionState.SAFE_STOP) showWalkExitConfirmationDialog()
+            else cancelNativeGuidanceAndReturnHome()
+        }
     }
 
     private fun voiceHelpButton(label: String, primary: Boolean = false, action: () -> Unit) =
@@ -2455,10 +2468,11 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
         AndroidPermissionUi(this, { firstRunOnboardingPresenter }, { nativeScreenPresenter },
             { nativeUiPublication }, { viewStyle }, ::openAppSettings, ::finishAndRemoveTask)
     }
-    private val permissionFlowController by lazy(LazyThreadSafetyMode.NONE) {
+    private val permissionFlowController: PermissionFlowController<FirstRunAsyncLease> by lazy(LazyThreadSafetyMode.NONE) {
         PermissionFlowController<FirstRunAsyncLease>(
             authority = object : PermissionFlowAuthority<FirstRunAsyncLease> {
                 override fun foreground() = isActivityForeground
+                override fun inWalkInteractionArea() = isInWalkInteractionArea()
                 override fun privacyInspectionComplete() = privacyStartupInspectionController.isComplete
                 override fun privacyInspectionDestroyed() = privacyStartupInspectionController.isDestroyed
                 override fun firstRunSnapshot() = firstRunOnboardingController.snapshot
@@ -3832,7 +3846,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun locationAccessAllowed(): Boolean =
                     isActivityForeground && currentDestinationSearchAllowsWork() &&
                         hasLocationPermission() && isLocationServiceEnabledForDeviceCheck() &&
-                        !(permissionRecoveryGate.blocksAutomaticResourceStart &&
+                        !(permissionFlowController.permissionRecoveryBlocksCurrentInteraction() &&
                             !(BuildConfig.DEBUG && BuildConfig.WALKSAFE_DEBUG_GUIDANCE_START_BYPASS))
             },
             actions = object : DestinationSearchController.Actions {
@@ -6803,7 +6817,11 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             BuildConfig.WALKSAFE_GATEWAY_ORIGIN,
         )
         return if (BuildConfig.DEBUG) {
-            GatewayEndpointPolicy.configuredDebugOriginOrNull(configured, BuildConfig.WALKSAFE_GATEWAY_ORIGIN)
+            GatewayEndpointPolicy.configuredDebugOriginOrNull(
+                configured,
+                BuildConfig.WALKSAFE_GATEWAY_ORIGIN,
+                buildOriginPinned = BuildConfig.WALKSAFE_DEBUG_GATEWAY_ORIGIN_PINNED,
+            )
         } else {
             GatewayEndpointPolicy.approvedReleaseOriginOrNull(
                 raw = configured,
@@ -6987,7 +7005,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         },
         inputs = object : GatewaySessionController.Inputs {
             override fun configuredGatewayOrigin() = configuredGatewayOriginOrNull()
-            override fun debugGatewayUrl() = backendUrlInput.text?.toString()
+            override fun debugGatewayUrl() = debugGatewayOriginInputOrNull()
             override fun hasTokenInput() = nativeUiPublication.isPublished(NativeUiPublication.Target.BACKEND_FIELD_TOKEN_INPUT)
             override fun token() = settingsPrivacyPresenter.gatewayInputTarget().text?.toString()
             override fun clearTokenInput() { settingsPrivacyPresenter.gatewayInputTarget().text?.clear() }
@@ -7748,9 +7766,13 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         return networkPreferenceController.isGatewayNetworkAllowed(reason, announce)
     }
 
+    private fun debugGatewayOriginInputOrNull(): String? =
+        if (BuildConfig.WALKSAFE_DEBUG_GATEWAY_ORIGIN_PINNED) configuredGatewayOriginOrNull()
+        else backendUrlInput.text?.toString()
+
     private fun openPrivacyRightsPage() {
         val origin = gatewayFieldSession?.gatewayBaseUrl ?: if (BuildConfig.DEBUG) {
-            GatewayEndpointPolicy.debugOriginOrNull(backendUrlInput.text?.toString())
+            GatewayEndpointPolicy.debugOriginOrNull(debugGatewayOriginInputOrNull())
         } else {
             GatewayEndpointPolicy.approvedReleaseOriginOrNull(
                 raw = BuildConfig.WALKSAFE_GATEWAY_ORIGIN,
@@ -9213,7 +9235,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     private fun nativeForegroundFeatureContextAvailable(): Boolean {
         if (!::walkSessionLifecycle.isInitialized || !shouldShowNativeHome() ||
             !firstRunOnboardingComplete() || !isActivityForeground ||
-            (permissionRecoveryGate.blocksAutomaticResourceStart && !developmentGuidanceStartBypassEnabled)
+            (permissionFlowController.permissionRecoveryBlocksCurrentInteraction() && !developmentGuidanceStartBypassEnabled)
         ) return false
         val snapshot = walkSessionLifecycle.snapshot()
         return snapshot.isForeground && snapshot.state in setOf(

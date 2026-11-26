@@ -3,8 +3,13 @@ package kr.co.hanium.dreamup.walksafe.voice.input
 import android.content.Intent
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import com.sun.net.httpserver.HttpServer
 import java.io.File
+import java.io.IOException
+import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
 import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceState
 import kr.co.hanium.dreamup.walksafe.network.*
@@ -492,6 +497,104 @@ class VoiceInputSessionControllerBehaviorTest {
         assertTrue(f.input.results.isEmpty())
     }
 
+    @Test fun gatewayUploadHttpFailureExposesRetryOnlyInHelp() {
+        val uploads = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/speech/stt") { exchange ->
+            val payload = exchange.requestBody.bufferedReader().use { it.readText() }
+            if (exchange.requestMethod == "POST" && payload == "recorded audio") uploads.incrementAndGet()
+            exchange.sendResponseHeaders(503, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            for (generation in listOf(null, 1L)) {
+                val f = GatewayFixture("http://127.0.0.1:${server.address.port}")
+                f.environment.page = f.environment.page.copy(voiceHelpGeneration = generation)
+                assertTrue(f.controller.startGatewayVoiceCapture())
+                val recording = f.platform.recorders.single().file
+                recording.writeText("recorded audio")
+                f.controller.stopGatewayVoiceCapture()
+                f.platform.work.single().invoke()
+
+                val message = "서버 음성 인식을 사용할 수 없습니다. 잠시 뒤 다시 시도해 주세요."
+                assertEquals(listOf(message), f.output.messages)
+                assertEquals(if (generation == null) emptyList() else listOf(message), f.input.helpRecovery)
+                assertEquals("서버 음성 인식을 사용할 수 없습니다.", f.presentation.messages.last())
+                assertFalse(recording.exists())
+                assertFalse(f.controller.hasInteraction())
+                assertTrue(f.input.results.isEmpty())
+            }
+            assertEquals(2, uploads.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test fun gatewayRequestSetupAndExecutorRejectionExposeHelpRetry() {
+        for (rejectWork in listOf(false, true)) {
+            for (generation in listOf(null, 1L)) {
+                // The real client rejects an empty file before scheduling work.
+                val f = if (rejectWork) GatewayFixture() else GatewayFixture("http://127.0.0.1")
+                f.platform.rejectWork = rejectWork
+                f.environment.page = f.environment.page.copy(voiceHelpGeneration = generation)
+                assertTrue(f.controller.startGatewayVoiceCapture())
+                f.controller.stopGatewayVoiceCapture()
+
+                val message = "서버 음성 인식을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+                assertEquals(if (generation == null) emptyList() else listOf(message), f.input.helpRecovery)
+                assertEquals(if (rejectWork && generation == null) emptyList() else listOf(message), f.output.messages)
+                assertTrue(f.platform.work.isEmpty())
+                assertFalse(f.platform.recorders.single().file.exists())
+                assertFalse(f.controller.hasInteraction())
+            }
+        }
+    }
+
+    @Test fun gatewayAcousticRejectionExposesRecoveryInCurrentHelpTurn() {
+        val f = GatewayFixture()
+        f.environment.page = f.environment.page.copy(voiceHelpGeneration = 1L)
+        f.platform.allowCommand = false
+        assertTrue(f.controller.startGatewayVoiceCapture())
+        f.controller.stopGatewayVoiceCapture()
+        f.platform.work.single().invoke()
+
+        val message = "음성을 확실히 확인하지 못했습니다. 버튼을 눌러 다시 말씀해 주세요."
+        assertEquals(listOf(message), f.input.helpRecovery)
+        assertEquals(listOf(message), f.output.messages)
+        assertEquals("음성 품질이 낮아 명령을 실행하지 않았습니다.", f.presentation.messages.last())
+        assertFalse(f.controller.hasInteraction())
+        assertTrue(f.input.results.isEmpty())
+    }
+
+    @Test fun lateGatewayFailuresCannotShowRecoveryInReplacedOrCancelledHelpTurn() {
+        for (transportFailure in listOf(false, true)) {
+            for (cancel in listOf(false, true)) {
+                val f = GatewayFixture()
+                f.environment.page = f.environment.page.copy(voiceHelpGeneration = 1L)
+                f.platform.allowCommand = false
+                f.platform.transcriptionFailure = if (transportFailure) IOException("upload failed") else null
+                assertTrue(f.controller.startGatewayVoiceCapture())
+                f.controller.stopGatewayVoiceCapture()
+                f.scheduler.main = false
+                f.platform.work.single().invoke()
+                f.scheduler.main = true
+                val callback = f.scheduler.posted.single()
+                if (cancel) {
+                    f.controller.cancelGatewaySpeechInteraction("test_cancel")
+                } else {
+                    f.environment.page = f.environment.page.copy(voiceHelpGeneration = 2L)
+                }
+                callback()
+
+                assertTrue(f.input.helpRecovery.isEmpty())
+                assertTrue(f.output.messages.isEmpty())
+                assertTrue(f.input.results.isEmpty())
+                assertFalse(f.controller.hasInteraction())
+            }
+        }
+    }
+
     @Test fun lowConfidenceUsesLocalRepromptAndNeverExecutesTheRejectedCommand() {
         val f = GatewayFixture(); f.platform.allowCommand = false
         repeat(2) {
@@ -505,10 +608,12 @@ class VoiceInputSessionControllerBehaviorTest {
             f.controller.cancelGatewaySpeechInteraction("replace")
         }
         assertEquals(List(2) { "음성을 확실히 확인하지 못했습니다. 버튼을 눌러 다시 말씀해 주세요." }, f.output.messages)
+        assertTrue(f.input.helpRecovery.isEmpty())
     }
 
     private class GatewayInput : GatewayVoiceInputSession {
         var active = false; val results = mutableListOf<RecognizedVoiceInput>(); var restarts=0; var failures=0
+        val helpRecovery = mutableListOf<String>()
         override fun recognitionActive() = active
         override fun recognitionBlocked() = false
         override fun stopHandsFree() = true
@@ -517,6 +622,7 @@ class VoiceInputSessionControllerBehaviorTest {
         override fun scheduleRestart() { restarts++ }
         override fun inputFailed(failure: VoiceInputFailure) { failures++ }
         override fun recognized(result: RecognizedVoiceInput) { results += result }
+        override fun showVoiceHelpRecovery(message: String) { helpRecovery += message }
         var heardPage: DestinationSearchVoiceState.VoicePromptAttempt? = null
         override fun heardDestinationPage() = heardPage
     }
@@ -547,34 +653,45 @@ class VoiceInputSessionControllerBehaviorTest {
         override fun cancel() { file?.delete() }
         fun complete() { file?.delete(); done!!.invoke() }
     }
-    private class GatewayPlatform : GatewayVoicePlatform {
+    private class GatewayPlatform(private val sttClient: AndroidGatewaySpeechClient? = null) : GatewayVoicePlatform {
         val recorders = mutableListOf<Recorder>(); val players = mutableListOf<Player>()
         val transcriptionCalls = mutableListOf<CancellableNetworkCall<GatewaySpeechTranscript>>()
         val work = mutableListOf<() -> Unit>(); var allowCommand = true; var failureOnStart: VoiceInputFailure? = null
+        var transcriptionFailure: IOException? = null
+        var rejectWork = false
         override fun createRecorder(onLimitReached: () -> Unit, onInputFailure: (VoiceInputFailure) -> Unit,
                                     onSpeechEnded: () -> Unit): GatewayVoiceRecorder =
             Recorder(onLimitReached, onInputFailure, failureOnStart, onSpeechEnded).also { recorders += it }
         override fun createPlayer(): GatewayVoicePlayer = Player().also { players += it }
-        override fun transcribe(session: GatewayFieldSession, audio: File, requestId: String) = CancellableNetworkCall({
-            GatewaySpeechTranscript(requestId, "현재 상태", GatewaySpeechAcoustic(0.91, null, null, allowCommand), "test")
-        }).also { transcriptionCalls += it }
+        override fun transcribe(session: GatewayFieldSession, audio: File, requestId: String) =
+            (sttClient?.transcribeCall(session, audio, requestId) ?: CancellableNetworkCall({
+                transcriptionFailure?.let { throw it }
+                GatewaySpeechTranscript(requestId, "현재 상태", GatewaySpeechAcoustic(0.91, null, null, allowCommand), "test")
+            })).also { transcriptionCalls += it }
         override fun synthesize(session: GatewayFieldSession, message: String, requestId: String) = CancellableNetworkCall({
             GatewaySpeechAudio(requestId, "test", Files.createTempFile("gateway-output-test", ".wav").toFile())
         })
-        override fun execute(action: () -> Unit) { work += action }
+        override fun execute(action: () -> Unit) {
+            if (rejectWork) throw RejectedExecutionException("test executor stopped")
+            work += action
+        }
         override fun shutdownWorker() = Unit
     }
-    private class GatewayFixture {
+    private class GatewayFixture(gatewayBaseUrl: String? = null) {
         val environment = Environment().also { it.walk = it.walk.copy(state = WalkSessionState.PAUSED,
             recoveryStage = WalkSessionRecoveryStage.RECHECK_REQUIRED) }
-        val input = GatewayInput(); val platform = GatewayPlatform(); val scheduler = Scheduler(); val output=Output()
-        private val session = GatewayFieldSession.verified("https://example.test", "actor", "walksafe_field_session=test", Long.MAX_VALUE)
+        val input = GatewayInput()
+        val platform = GatewayPlatform(gatewayBaseUrl?.let { AndroidGatewaySpeechClient() })
+        val scheduler = Scheduler()
+        val output = Output()
+        val presentation = Presentation()
+        private val session = GatewayFieldSession.verified(gatewayBaseUrl ?: "https://example.test", "actor", "walksafe_field_session=test", Long.MAX_VALUE)
         val controller = GatewayVoiceCaptureController(environment, object : GatewayVoiceEnvironment {
             override fun networkAllowed(reason: String) = true
             override fun networkState() = MobileNetworkPreference.WIFI_ONLY to ActiveNetworkTransport.WIFI
             override fun sessionPrerequisitesAllowed() = true
             override fun processSnapshot() = GatewaySessionProcessSnapshot(session, null, 3, false, null, false)
-        }, input, output, Presentation(), platform, scheduler)
+        }, input, output, presentation, platform, scheduler)
     }
 
     private object NoDiagnostics : VoiceInputDiagnostics {

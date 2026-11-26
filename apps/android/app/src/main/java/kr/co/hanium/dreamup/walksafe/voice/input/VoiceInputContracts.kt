@@ -21,6 +21,8 @@ internal data class VoiceInputPage(
     val destinationSearch: Boolean,
     val pendingVoiceCommand: Boolean,
     val noPendingPageOrGuidance: Boolean,
+    /** The current help listening turn, or null outside VoiceHelp. */
+    val voiceHelpGeneration: Long? = null,
 )
 internal data class VoiceInputConfirmation(
     val resumePromptPending: Boolean,
@@ -270,6 +272,7 @@ internal interface GatewayVoiceInputSession {
     fun invalidateHomeWakeInput()
     fun scheduleRestart()
     fun recognized(result: RecognizedVoiceInput)
+    fun showVoiceHelpRecovery(message: String)
     fun inputFailed(failure: VoiceInputFailure) = Unit
     fun heardDestinationPage(): DestinationSearchVoiceState.VoicePromptAttempt? = null
 }

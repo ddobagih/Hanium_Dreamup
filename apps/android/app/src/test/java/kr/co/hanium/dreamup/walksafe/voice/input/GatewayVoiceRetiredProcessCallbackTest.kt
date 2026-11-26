@@ -125,6 +125,7 @@ class GatewayVoiceRetiredProcessCallbackTest {
         override fun invalidateHomeWakeInput() = Unit
         override fun scheduleRestart() = Unit
         override fun recognized(result: RecognizedVoiceInput) { results += result }
+        override fun showVoiceHelpRecovery(message: String) = error("Unexpected Help recovery: $message")
     }
     private class Recorder(val limit: () -> Unit) : GatewayVoiceRecorder {
         val file = Files.createTempFile("gateway-input-test", ".aac").toFile()

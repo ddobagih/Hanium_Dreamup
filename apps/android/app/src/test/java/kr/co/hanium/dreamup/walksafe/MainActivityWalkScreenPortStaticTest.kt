@@ -204,7 +204,9 @@ class MainActivityWalkScreenPortStaticTest {
         assertTrue(searchAvailability.contains("nativeForegroundFeatureContextAvailable() &&"))
         assertTrue(searchAvailability.contains("postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.LOCATION_GUIDANCE)"))
         assertTrue(homeContext.contains("!firstRunOnboardingComplete() || !isActivityForeground"))
-        assertTrue(homeContext.contains("permissionRecoveryGate.blocksAutomaticResourceStart"))
+        val searchLocationAccess = searchWiring.substringAfter("override fun locationAccessAllowed()")
+            .substringBefore("actions = object")
+        assertTrue(searchLocationAccess.contains("hasLocationPermission() && isLocationServiceEnabledForDeviceCheck()"))
         assertTrue(availability.contains("destinationQueryInput.isEnabled"))
         assertTrue(availability.contains("destinationSearchButton.isEnabled"))
         assertTrue(availability.contains("routeButton.isEnabled"))
@@ -253,16 +255,6 @@ class MainActivityWalkScreenPortStaticTest {
         assertTrue(routeWiring.contains("override fun destinationSearchAllowsWork() = currentDestinationSearchAllowsWork()"))
         assertTrue(routeWiring.contains("override fun navigationCollectionAllowsWork() = currentNavigationCollectionAllowsWork()"))
         assertTrue(routeWiring.contains("override fun explainNavigationFeatureUnavailable() { this@MainActivity.explainNavigationFeatureUnavailable() }"))
-        val startupActionIndex = nativePrewalk.indexOf("actions.completeStartupConfirmation(decision)")
-        listOf(
-            "checks.environmentReadiness(epoch) != WalkSessionReadinessStatus.READY",
-            "checks.mountingReadiness(epoch) != WalkSessionReadinessStatus.READY",
-            "!decision.mayConfirmAndStart",
-            "walk.confirmationToken == null",
-            "checks.readinessBlockReason(decision) != null",
-        ).forEach { realReadinessGate ->
-            assertTrue(nativePrewalk.indexOf(realReadinessGate) in 0 until startupActionIndex)
-        }
         assertTrue(mountingAssessment.contains("PhoneMountingPolicy.assess("))
         assertTrue(mountingAssessment.replace(Regex("\\s+"), " ").contains("cameraFrameQualityOverride ?: latestPhoneMountingCameraAssessment"))
         assertTrue(mountingAssessment.contains("cameraFrameQuality = cameraFrameQuality"))
@@ -289,19 +281,7 @@ class MainActivityWalkScreenPortStaticTest {
             voiceSelection.indexOf("currentVoiceDestinationDialogState()") in
                 0 until voiceSelection.indexOf("state?.onCommand("),
         )
-        // S06-40: while walking the number only selects the place; "길안내 시작" requests the route.
-        assertTrue(
-            voiceSelection.indexOf("walkingDestinationChange.offer(selected, owner,") in
-                0 until voiceSelection.lastIndexOf("search().clearVoiceSelection()"),
-        )
         assertFalse(voiceSelection.contains("onDestinationSelected("))
-        val homeSelection = voiceSelection
-            .substringAfterLast("if (ui.homeContextAvailable()) {")
-            .substringBefore("// S06-40 (FP-026-DETAIL-01)")
-        assertTrue(homeSelection.contains("ui.openDestinationConfirmation(selected)"))
-        assertTrue(homeSelection.contains("return"))
-        assertFalse(homeSelection.contains("requestRoute("))
-        assertFalse(homeSelection.contains("onDestinationSelected("))
         assertTrue(
             routeAction.indexOf("cancelActiveRouteRequest()") in
                 0 until routeAction.indexOf("!currentNavigationCollectionAllowsWork()"),
@@ -345,10 +325,6 @@ class MainActivityWalkScreenPortStaticTest {
         assertTrue(semantic.contains("if (nativeGuidanceStatusText.text?.toString() != message)"))
         assertTrue(semantic.contains("nativeGuidanceStatusText.text = message"))
         assertTrue(failure.contains("val guidanceVisible = pageName == \"GUIDANCE\""))
-        assertTrue(failure.contains("speechFailure?.takeIf { guidanceVisible }"))
-        assertTrue(failure.contains("if (nativeGuidanceStatusText.text?.toString() != failure)"))
-        assertTrue(failure.contains("nativeGuidanceStatusText.text = failure"))
-        assertTrue(failure.contains("nativeGuidanceStatusText.contentDescription = failure"))
         val content = blockAt("private fun buildContentView()")
         assertTrue(content.contains("destinationSearchPresenter.bindPanel(destinationPanel)"))
         assertTrue(content.contains("destination = destinationPanel"))

@@ -318,6 +318,16 @@ internal class PermissionFlowController<L>(
     fun requiredStartWalkObservedPermissions(): Set<ObservedPermission> =
         WalkStartPermissionPolicy.required(activityRecognitionRequired = false)
 
+    fun permissionRecoveryBlocksCurrentInteraction(): Boolean {
+        val gate = permissionRecoveryGate
+        if (!gate.blocksAutomaticResourceStart) return false
+        return gate.blocksInteraction(
+            inWalkArea = authority.inWalkInteractionArea(),
+            observed = currentObservedPermissionSnapshot(),
+            requiredPermissions = requiredStartWalkObservedPermissions(),
+        )
+    }
+
     fun String.toObservedPermission(): ObservedPermission? = when (this) {
         Manifest.permission.CAMERA -> ObservedPermission.CAMERA
         Manifest.permission.ACCESS_FINE_LOCATION,
@@ -425,6 +435,13 @@ internal class PermissionFlowController<L>(
     fun updatePermissionRecoveryUi() {
         if (!ui.panelReady()) return
         invalidatePermissionRecoveryScopeIfChanged()
+        // Restoring Android permissions can uncover Home without clearing the walk barrier.
+        if (permissionRecoveryGate.blocksAutomaticResourceStart &&
+            !permissionRecoveryBlocksCurrentInteraction()
+        ) {
+            ui.hidePanel()
+            return
+        }
         when (permissionRecoveryGate.state) {
             PermissionRecoveryGateState.CLEAR,
             PermissionRecoveryGateState.REQUEST_PENDING,

@@ -150,6 +150,7 @@ internal class VoiceInputSessionController(
         override fun invalidateHomeWakeInput() = wake.invalidateForegroundHomeWakeInput()
         override fun scheduleRestart() = scheduleHandsFreeVoiceRestart()
         override fun recognized(result: RecognizedVoiceInput) = commands.recognized(result)
+        override fun showVoiceHelpRecovery(message: String) = applicationEffects.showListeningCueRecovery(message)
         override fun heardDestinationPage() = commands.heardDestinationPage()
     }, output, presentation, gatewayPlatform, scheduler, diagnostics)
 

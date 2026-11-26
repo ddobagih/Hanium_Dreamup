@@ -34,6 +34,7 @@ internal class GatewayVoiceCaptureController(
         val expectedWalkEpoch: WalkRuntimeEpoch,
         val expectedNavigationDecisionToken: RouteNavigatorDecisionToken?,
         val expectedPage: Enum<*>,
+        val expectedVoiceHelpGeneration: Long?,
         val candidatePage: DestinationSearchVoiceState.VoicePromptAttempt?,
     ) {
         // Recorder retirement can precede its terminal callback; feedback belongs to the interaction.
@@ -102,6 +103,8 @@ internal class GatewayVoiceCaptureController(
         }
         inputSession.stopHandsFree()
         val interactionGeneration = ++gatewaySpeechInteractionGeneration
+        val navigationDecisionToken = environment.pendingNavigationDecisionToken()
+        val page = environment.page()
         val active = ActiveGatewaySpeechInteraction(
             fence = GatewaySpeechCallbackFence(
                 actorId = session.actorId,
@@ -112,8 +115,9 @@ internal class GatewayVoiceCaptureController(
             session = session,
             networkTicket = networkTicket,
             expectedWalkEpoch = walk.epoch,
-            expectedNavigationDecisionToken = environment.pendingNavigationDecisionToken(),
-            expectedPage = environment.page().owner,
+            expectedNavigationDecisionToken = navigationDecisionToken,
+            expectedPage = page.owner,
+            expectedVoiceHelpGeneration = page.voiceHelpGeneration,
             candidatePage = inputSession.heardDestinationPage(),
         )
         val recorder = platform.createRecorder(
@@ -213,8 +217,7 @@ internal class GatewayVoiceCaptureController(
             )
         }.getOrElse {
             audioFile.delete()
-            finishGatewaySpeechInteraction(active)
-            output.speakInteraction("서버 음성 인식을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+            finishGatewaySpeechFailure(active, "서버 음성 인식을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
             return
         }
         active.uploadFile = audioFile
@@ -226,17 +229,16 @@ internal class GatewayVoiceCaptureController(
                 scheduler.runOnMain {
                     if (active.uploadFile === audioFile) active.uploadFile = null
                     if (active.speechCall === call) active.speechCall = null
-                    if (!isGatewaySpeechInteractionCurrent(active)) {
+                    if (call.isCancelled()) {
                         finishGatewaySpeechInteraction(active)
-                        return@runOnMain
-                    }
-                    result.onSuccess { transcript ->
-                        handleGatewaySpeechTranscript(active, transcript)
-                    }.onFailure {
-                        if (call.isCancelled()) return@onFailure
-                        finishGatewaySpeechInteraction(active)
-                        presentation.voiceStatus("서버 음성 인식을 사용할 수 없습니다.")
-                        output.speakInteraction("서버 음성 인식을 사용할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
+                    } else if (result.isSuccess) {
+                        handleGatewaySpeechTranscript(active, result.getOrThrow())
+                    } else {
+                        finishGatewaySpeechFailure(
+                            active,
+                            "서버 음성 인식을 사용할 수 없습니다. 잠시 뒤 다시 시도해 주세요.",
+                            status = "서버 음성 인식을 사용할 수 없습니다.",
+                        )
                     }
                 }
             }
@@ -244,8 +246,26 @@ internal class GatewayVoiceCaptureController(
             call.cancel()
             audioFile.delete()
             if (active.uploadFile === audioFile) active.uploadFile = null
-            finishGatewaySpeechInteraction(active)
+            finishGatewaySpeechFailure(
+                active,
+                "서버 음성 인식을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.",
+                speakOutsideHelp = false,
+            )
         }
+    }
+
+    private fun finishGatewaySpeechFailure(
+        active: ActiveGatewaySpeechInteraction,
+        message: String,
+        status: String? = null,
+        speakOutsideHelp: Boolean = true,
+    ) {
+        val current = isGatewaySpeechInteractionCurrent(active)
+        finishGatewaySpeechInteraction(active)
+        if (!current || active.expectedVoiceHelpGeneration != environment.page().voiceHelpGeneration) return
+        if (status != null) presentation.voiceStatus(status)
+        if (active.expectedVoiceHelpGeneration != null) inputSession.showVoiceHelpRecovery(message)
+        if (active.expectedVoiceHelpGeneration != null || speakOutsideHelp) output.speakInteraction(message)
     }
 
     fun handleGatewaySpeechTranscript(
@@ -253,9 +273,15 @@ internal class GatewayVoiceCaptureController(
         speechTranscript: GatewaySpeechTranscript,
     ) {
         if (!speechTranscript.acoustic.executionAllowed) {
-            presentation.voiceStatus("음성 품질이 낮아 명령을 실행하지 않았습니다.")
+            finishGatewaySpeechFailure(
+                active,
+                "음성을 확실히 확인하지 못했습니다. 버튼을 눌러 다시 말씀해 주세요.",
+                status = "음성 품질이 낮아 명령을 실행하지 않았습니다.",
+            )
+            return
+        }
+        if (!isGatewaySpeechInteractionCurrent(active)) {
             finishGatewaySpeechInteraction(active)
-            output.speakInteraction("음성을 확실히 확인하지 못했습니다. 버튼을 눌러 다시 말씀해 주세요.")
             return
         }
         finishGatewaySpeechInteraction(active)
@@ -361,11 +387,13 @@ internal class GatewayVoiceCaptureController(
         if (activeGatewaySpeechInteraction !== active) return false
         if (!environment.microphoneGranted() || !gatewaySpeechNetworkGate.isCurrent(active.networkTicket)) return false
         val process = gatewayEnvironment.processSnapshot()
+        val page = environment.page()
         return requireNotNull(environment.walkOrNull()).let { walk ->
             walk.epoch == active.expectedWalkEpoch &&
-                environment.page().owner == active.expectedPage &&
+                page.owner == active.expectedPage &&
+                page.voiceHelpGeneration == active.expectedVoiceHelpGeneration &&
                 (walk.state in setOf(WalkSessionState.ACTIVE, WalkSessionState.PAUSED) ||
-                    (environment.page().voiceInteraction && environment.homeFeatureContextAvailable()) ||
+                    (page.voiceInteraction && environment.homeFeatureContextAvailable()) ||
                     environment.walkAreaCommandAvailable()) &&
                 isGatewaySpeechCallbackCurrent(
                     expected = active.fence,

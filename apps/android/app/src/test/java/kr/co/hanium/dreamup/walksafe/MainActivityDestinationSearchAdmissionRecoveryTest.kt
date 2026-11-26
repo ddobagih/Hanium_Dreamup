@@ -6,6 +6,8 @@ import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchController
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionProcessCoordinator
 import kr.co.hanium.dreamup.walksafe.session.*
+import kr.co.hanium.dreamup.walksafe.session.permission.PermissionFlowController
+import kr.co.hanium.dreamup.walksafe.session.permission.PermissionFlowTestFixture
 import kr.co.hanium.dreamup.walksafe.startup.interaction.*
 import org.junit.After
 import org.junit.Assert.*
@@ -21,6 +23,30 @@ class MainActivityDestinationSearchAdmissionRecoveryTest {
         assertTrue(f.call("shouldShowNativeHome"))
         assertTrue(f.call("postLoginDeviceCheckPassesFeatureGate"))
         assertTrue(f.call("currentDestinationSearchAllowsWork"))
+    }
+
+    @Test fun restoredPermissionsAdmitHomeSearchAndLocationWithoutAdmittingWalkPreparation() {
+        val f = F()
+        val permissions = PermissionFlowTestFixture()
+        val pendingRecheck = PermissionRecoveryGate.restoredBlocked(setOf(ObservedPermission.MICROPHONE)).recheckRequired()
+        f.installPermissionRecovery(pendingRecheck, permissions)
+        permissions.microphone = false
+        assertFalse(f.call("nativeHomeFeatureContextAvailable"))
+        assertFalse(f.call("currentDestinationSearchAllowsWork"))
+        assertFalse(f.searchFacts().locationAccessAllowed())
+
+        permissions.microphone = true
+        assertTrue(f.call("nativeHomeFeatureContextAvailable"))
+        assertTrue(f.call("currentDestinationSearchAllowsWork"))
+        assertTrue(f.searchFacts().locationAccessAllowed())
+        assertFalse(f.call("currentNavigationCollectionAllowsWork"))
+        assertEquals(pendingRecheck, f.base.field("permissionRecoveryGate"))
+
+        f.base.set("nativePrewalkStartEpoch", f.base.epoch)
+        assertFalse(f.call("currentDestinationSearchAllowsWork"))
+        assertFalse(f.searchFacts().locationAccessAllowed())
+        assertFalse(f.call("currentNavigationCollectionAllowsWork"))
+        assertEquals(pendingRecheck, f.base.field("permissionRecoveryGate"))
     }
 
     @Test fun activePositionRestrictionBlocksDestinationSearchAndItsResponseEpoch() {
@@ -122,6 +148,13 @@ class MainActivityDestinationSearchAdmissionRecoveryTest {
             MainActivity::class.java.getDeclaredField("postLoginDeviceInteraction\$delegate").apply { isAccessible = true }
                 .set(main, lazyOf(PostLoginDeviceInteractionController(facts, view)))
             base.set("nativeUiPage", kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage.DESTINATION_SEARCH)
+        }
+        fun installPermissionRecovery(gate: PermissionRecoveryGate, permissions: PermissionFlowTestFixture) {
+            base.set("permissionRecoveryGate", gate)
+            val controller = MainActivity::class.java.getDeclaredField("permissionFlowController\$delegate")
+                .apply { isAccessible = true }.get(main) as Lazy<*>
+            PermissionFlowController::class.java.getDeclaredField("platform")
+                .apply { isAccessible = true }.set(controller.value, permissions)
         }
         fun activate() {
             base.activate()

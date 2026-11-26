@@ -173,12 +173,18 @@ data class ObservedPermissionSnapshot(
 }
 
 object WalkStartPermissionPolicy {
-    fun required(activityRecognitionRequired: Boolean): Set<ObservedPermission> = buildSet {
+    private val corePermissions = buildSet {
         add(ObservedPermission.CAMERA)
         add(ObservedPermission.PRECISE_LOCATION)
         add(ObservedPermission.MICROPHONE)
-        if (activityRecognitionRequired) add(ObservedPermission.ACTIVITY_RECOGNITION)
     }
+    private val permissionsWithActivityRecognition = buildSet {
+        addAll(corePermissions)
+        add(ObservedPermission.ACTIVITY_RECOGNITION)
+    }
+
+    fun required(activityRecognitionRequired: Boolean): Set<ObservedPermission> =
+        if (activityRecognitionRequired) permissionsWithActivityRecognition else corePermissions
 
     fun missing(
         observed: ObservedPermissionSnapshot,
@@ -226,7 +232,7 @@ data class PermissionRecoveryGate(
         observed: ObservedPermissionSnapshot,
         requiredPermissions: Set<ObservedPermission>,
     ): Boolean = blocksAutomaticResourceStart &&
-        (inWalkArea || PermissionDependencyPolicy.missing(requiredPermissions, observed).isNotEmpty())
+        (inWalkArea || requiredPermissions.any { !observed.isGranted(it) })
 
     fun requestPending(
         requestedPermissions: Set<ObservedPermission>,

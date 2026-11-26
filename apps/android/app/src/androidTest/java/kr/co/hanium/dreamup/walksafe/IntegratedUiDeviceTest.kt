@@ -12,6 +12,9 @@ import android.widget.EditText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import kr.co.hanium.dreamup.walksafe.voice.input.GatewayVoiceCaptureController
+import kr.co.hanium.dreamup.walksafe.voice.input.GatewayVoiceRecorder
+import kr.co.hanium.dreamup.walksafe.voice.input.VoiceInputSessionController
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -1239,30 +1242,37 @@ class IntegratedUiDeviceTest {
 
     /** Injects acoustic rejection only; real help TTS, recorder and retry UI must recover. */
     @Test fun helpAcousticRejectionExposesRecoveryAndRetryReopensMicrophone() = withHome {
-        main { call("openVoiceHelp") }
+        lateinit var input: VoiceInputSessionController
+        val activeField = MainActivityControllerTestFixture.field("activeGatewaySpeechInteraction")
+        val recorderField = MainActivityControllerTestFixture.field("gatewayVoiceRecorder")
+        main {
+            input = MainActivityControllerTestFixture.voiceInput(activity)
+            call("openVoiceHelp")
+        }
+        val gateway = input.gateway
         waitUntil("Help introduction did not open real capture", 60000) {
-            field("activeGatewaySpeechInteraction") != null && field("gatewayVoiceRecorder") != null
+            gateway.hasInteraction() && gateway.isRecording()
         }
         main {
-            val active = field("activeGatewaySpeechInteraction")!!
-            (field("gatewayVoiceRecorder") as kr.co.hanium.dreamup.walksafe.feedback.ForegroundAacRecorder).cancel()
-            call("handleGatewaySpeechTranscript", active,
+            val active = activeField.get(activity) as GatewayVoiceCaptureController.ActiveGatewaySpeechInteraction
+            (recorderField.get(activity) as GatewayVoiceRecorder).cancel()
+            gateway.handleGatewaySpeechTranscript(active,
                 kr.co.hanium.dreamup.walksafe.network.GatewaySpeechTranscript(
                     java.util.UUID.randomUUID().toString(), "", kr.co.hanium.dreamup.walksafe.network.GatewaySpeechAcoustic(
                         0.0, null, null, false), "test-rejection",
                 ))
-            assertNull(field("gatewayVoiceRecorder"))
-            assertNull(field("activeGatewaySpeechInteraction"))
+            assertFalse(gateway.isRecording())
+            assertFalse(gateway.hasInteraction())
             assertTrue((field("voiceHelpRecovery") as Button).isShown)
             assertTrue((field("voiceHelpSummary") as android.widget.TextView).text.contains("확인하지 못했습니다"))
         }
-        waitUntil("Failure explanation did not finish", 30000) { call("isHandsFreeVoiceOutputActive") != true }
+        waitUntil("Failure explanation did not finish", 30000) { !input.isHandsFreeVoiceSpeechOutputActive() }
         main {
-            assertNull("No hidden listening after a rejected capture", field("gatewayVoiceRecorder"))
+            assertFalse("No hidden listening after a rejected capture", gateway.hasInteraction())
             assertTrue((field("voiceHelpRecovery") as Button).performClick())
         }
         waitUntil("Explicit help retry did not reopen actual capture", 60000) {
-            field("activeGatewaySpeechInteraction") != null && field("gatewayVoiceRecorder") != null
+            gateway.hasInteraction() && gateway.isRecording()
         }
         main { call("cancelVoiceCommandRecognition") }
         report("HELP_RECOVERY acoustic_rejection=injected cause_visible=true retry_visible=true real_tts_and_recorder=true manual_retry_reopens=true")

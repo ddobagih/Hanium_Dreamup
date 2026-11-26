@@ -12,6 +12,7 @@ internal class PermissionFlowTestFixture : PermissionFlowAuthority<Long>, Permis
     val launches = mutableListOf<Pair<Int, List<String>>>()
     val denials = mutableListOf<String>()
     var foreground = true
+    var walkArea = false
     var privacyComplete = true
     var privacyDestroyed = false
     var firstRunReady = true
@@ -66,6 +67,7 @@ internal class PermissionFlowTestFixture : PermissionFlowAuthority<Long>, Permis
         newRecheckRequestId = { "permission-recheck-${nextRecoveryId++}" })
 
     override fun foreground() = foreground
+    override fun inWalkInteractionArea() = walkArea
     override fun privacyInspectionComplete() = privacyComplete
     override fun privacyInspectionDestroyed() = privacyDestroyed
     override fun firstRunSnapshot() = firstSnapshot

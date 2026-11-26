@@ -241,6 +241,49 @@ class PermissionFlowControllerTest {
         assertFalse(f.events.contains("startAfterRecovery"))
     }
 
+    @Test fun restoringPermissionsUncoversHomeWithoutConfirmingWalkRecovery() {
+        val f = PermissionFlowTestFixture()
+        f.microphone = false
+        f.flow.enterPermissionRecoveryBarrier(setOf(ObservedPermission.MICROPHONE), "test")
+        val blocked = f.flow.permissionRecoveryGate
+        f.events.clear()
+
+        assertTrue(f.flow.permissionRecoveryBlocksCurrentInteraction())
+        f.flow.updatePermissionRecoveryUi()
+        assertEquals(listOf("denial"), f.events)
+
+        f.microphone = true
+        f.events.clear()
+        assertFalse(f.flow.permissionRecoveryBlocksCurrentInteraction())
+        f.flow.updatePermissionRecoveryUi()
+        assertEquals(listOf("hidePanel"), f.events)
+        assertEquals(blocked, f.flow.permissionRecoveryGate)
+        assertEquals(blocked, f.storedGate)
+        assertFalse(f.flow.resumePermissionRecoveryFromExplicitUserAction())
+
+        f.walkArea = true
+        f.events.clear()
+        assertTrue(f.flow.permissionRecoveryBlocksCurrentInteraction())
+        f.flow.updatePermissionRecoveryUi()
+        assertEquals(listOf("denial"), f.events)
+        assertTrue(f.flow.permissionRecoveryGate.blocksAutomaticResourceStart)
+    }
+
+    @Test fun awaitingExplicitResumeRemainsVisibleForWalkButNotHome() {
+        val f = PermissionFlowTestFixture()
+        f.prepareRecovery()
+        val awaiting = f.flow.permissionRecoveryGate
+
+        f.flow.updatePermissionRecoveryUi()
+        assertEquals(listOf("hidePanel"), f.events)
+        f.walkArea = true
+        f.events.clear()
+        f.flow.updatePermissionRecoveryUi()
+        assertEquals(listOf("progress:true"), f.events)
+        assertEquals(awaiting, f.flow.permissionRecoveryGate)
+        assertEquals(awaiting, f.storedGate)
+    }
+
     @Test fun explicitRecheckStartsPreparationWhileKeepingTheRecoveryBarrier() {
         val f = PermissionFlowTestFixture(); f.publishGateway(); f.block = "환경과 장착 미확인"
         f.flow.enterPermissionRecoveryBarrier(setOf(ObservedPermission.CAMERA), "test")

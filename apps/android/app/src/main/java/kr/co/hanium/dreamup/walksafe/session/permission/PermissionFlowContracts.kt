@@ -23,6 +23,7 @@ internal data class PermissionRequestLease<L>(
 /** Queries stay live at each admission point; no copied account or device authority is stored. */
 internal interface PermissionFlowAuthority<L> {
     fun foreground(): Boolean
+    fun inWalkInteractionArea(): Boolean
     fun privacyInspectionComplete(): Boolean
     fun privacyInspectionDestroyed(): Boolean
     fun firstRunSnapshot(): FirstRunOnboardingSnapshot
