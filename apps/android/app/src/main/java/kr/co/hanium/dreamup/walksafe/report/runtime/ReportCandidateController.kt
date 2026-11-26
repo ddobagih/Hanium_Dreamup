@@ -47,6 +47,7 @@ internal class ReportCandidateController(
         fun reportPermissionsAllowWork(): Boolean
         fun currentRuntimeEpochOrNull(): WalkRuntimeEpoch?
         fun isRuntimeEpochCurrent(epoch: WalkRuntimeEpoch): Boolean
+        fun stationaryReportIsCurrent(epoch: WalkRuntimeEpoch): Boolean
         fun currentReporterUserId(): String?
         fun walkSafetyOutputsAllowed(): Boolean
         fun requireReporterUserId(reason: String): Boolean
@@ -89,10 +90,19 @@ internal class ReportCandidateController(
         ON_SCREEN(AndroidReportCandidatePolicy.TRIGGER_ON_SCREEN),
         VOICE(AndroidReportCandidatePolicy.TRIGGER_VOICE),
     }
+
+    private data class StationaryReportBinding(
+        val epoch: WalkRuntimeEpoch,
+        val context: ExplicitReportConfirmationContext,
+        val session: GatewayFieldSession,
+    )
+
     private val permissionSessionPolicy get() = permissions()
     private val reportCandidatePolicy = AndroidReportCandidatePolicy()
     private val explicitReportConfirmationPolicy = ExplicitReportConfirmationPolicy()
     private var explicitReportConfirmationTimeoutGeneration = 0L
+    // The confirmation slot and its mode are owned by the UI thread.
+    private var pendingStationaryReport: StationaryReportBinding? = null
     private val reportLocationStartScheduled = AtomicBoolean(false)
     @Volatile private var latestReportCandidateStatus = "reportCandidate=blocked"
     @Volatile private var latestExplicitReportOutput: TrackedObjectDepth? = null
@@ -121,7 +131,7 @@ internal class ReportCandidateController(
         latestReportCandidateStatus = "reportCandidate=blocked:$reason"
     }
     fun cancelExplicitReportIfOpen(): Boolean {
-        if (!explicitReportConfirmationPolicy.invalidate()) return false
+        if (pendingStationaryReport == null && !explicitReportConfirmationPolicy.invalidate()) return false
         invalidatePendingExplicitReport()
         return true
     }
@@ -344,69 +354,46 @@ internal class ReportCandidateController(
             return "reportCandidate=blocked:automatic_report_consent_required"
         }
         val imageJpeg = reportImage ?: return "reportCandidate=blocked:no_report_image"
-        val automaticAttemptLease = if (explicitRequest) {
-            null
-        } else {
-            val cooldownScope = automaticReportCooldownScopeOrNull(candidate.metadata)
-                ?: return "reportCandidate=blocked:cooldown_scope_invalid"
-            when (
-                val admission = attempts().acquire(
-                    scope = cooldownScope,
-                    nowMs = wallClockMs(),
-                    bypassAutomaticCooldown = false,
-                )
-            ) {
-                is AndroidReportAttemptResult.Allowed -> admission.lease
-                is AndroidReportAttemptResult.Blocked ->
-                    return "reportCandidate=blocked:" +
-                        admission.reason.name.lowercase(Locale.US)
-            }
-        }
-        val metadataUtf8 = candidate.metadata.toString().toByteArray(Charsets.UTF_8)
-        if (explicitConfirmationContext != null) {
+        if (explicitRequest) {
+            val context = explicitConfirmationContext
+                ?: return "reportCandidate=blocked:confirmation_context_missing"
             val requestedAt = explicitConfirmationRequestedAtElapsedRealtimeMs
-            if (requestedAt == null) {
-                metadataUtf8.fill(0)
-                return "reportCandidate=blocked:confirmation_clock_missing"
-            }
+                ?: return "reportCandidate=blocked:confirmation_clock_missing"
             if (
-                !explicitRequest ||
-                explicitConfirmationContext.walkSessionId != expectedWalkEpoch.walkSessionId ||
-                explicitConfirmationContext.recoveryGeneration !=
-                expectedWalkEpoch.recoveryGeneration ||
-                explicitConfirmationContext.reporterId != expectedReporterActorId ||
-                explicitConfirmationContext.consentReceiptSha256 !=
-                consentConfirmation.backendConsentReceiptSha256 ||
-                explicitConfirmationContext.gatewaySessionGeneration !=
-                GatewaySessionProcessCoordinator.snapshot().generation
+                context.walkSessionId != expectedWalkEpoch.walkSessionId ||
+                context.recoveryGeneration != expectedWalkEpoch.recoveryGeneration ||
+                context.reporterId != expectedReporterActorId ||
+                context.consentReceiptSha256 != consentConfirmation.backendConsentReceiptSha256 ||
+                context.gatewaySessionGeneration != GatewaySessionProcessCoordinator.snapshot().generation
             ) {
-                metadataUtf8.fill(0)
                 return "reportCandidate=blocked:confirmation_context_changed"
             }
-            val frozen = try {
-                ExplicitReportFrozenPayload.freeze(
-                    context = explicitConfirmationContext,
-                    capturedAtEpochMs = capturedAtMs,
-                    metadataUtf8 = metadataUtf8,
-                    imageJpeg = imageJpeg,
-                )
-            } finally {
-                metadataUtf8.fill(0)
-            } ?: return "reportCandidate=blocked:explicit_payload_freeze_failed"
-            explicitReportConfirmationPolicy.stage(frozen, requestedAt)
-            return "reportCandidate=awaiting:explicit_transfer_confirmation"
+            return if (stageExplicitReport(candidate, imageJpeg, capturedAtMs, context, requestedAt)) {
+                "reportCandidate=awaiting:explicit_transfer_confirmation"
+            } else {
+                "reportCandidate=blocked:explicit_payload_freeze_failed"
+            }
         }
-        val priority = if (explicitRequest) {
-            ReportQueuePriority.EXPLICIT
-        } else {
-            ReportQueuePriority.AUTOMATIC
+        val cooldownScope = automaticReportCooldownScopeOrNull(candidate.metadata)
+            ?: return "reportCandidate=blocked:cooldown_scope_invalid"
+        val automaticAttemptLease = when (
+            val admission = attempts().acquire(
+                scope = cooldownScope,
+                nowMs = wallClockMs(),
+                bypassAutomaticCooldown = false,
+            )
+        ) {
+            is AndroidReportAttemptResult.Allowed -> admission.lease
+            is AndroidReportAttemptResult.Blocked ->
+                return "reportCandidate=blocked:" + admission.reason.name.lowercase(Locale.US)
         }
+        val metadataUtf8 = candidate.metadata.toString().toByteArray(Charsets.UTF_8)
         val queued = try {
             queue.enqueue(
                 expectedReporterActorId = expectedReporterActorId,
                 metadataUtf8 = metadataUtf8,
                 imageJpeg = imageJpeg,
-                priority = priority,
+                priority = ReportQueuePriority.AUTOMATIC,
                 walkSessionId = expectedWalkEpoch.walkSessionId,
                 consentReceiptSha256 =
                     consentConfirmation.backendConsentReceiptSha256,
@@ -415,17 +402,134 @@ internal class ReportCandidateController(
             )
         } finally {
             metadataUtf8.fill(0)
-            automaticAttemptLease?.let(attempts()::release)
+            attempts().release(automaticAttemptLease)
         }
         if (queued == null) {
             return "reportCandidate=queue_disabled_or_rejected"
         }
-        val queuedStatus = queued.use { "reportCandidate=queued id=${it.payload.reportId.take(12)}" }
-        if (explicitRequest) ui.speakInteraction(kr.co.hanium.dreamup.walksafe.report.ExplicitReportSubmissionNotice.SAVED_NOT_SUBMITTED_KO)
-        return queuedStatus
+        return queued.use { "reportCandidate=queued id=${it.payload.reportId.take(12)}" }
+    }
+
+    /** First on-screen action: evaluate the exact capture and stage a disclosure, never a save. */
+    fun requestStationaryReport(
+        epoch: WalkRuntimeEpoch,
+        input: AndroidReportCandidateInput,
+        imageJpeg: ByteArray,
+    ): String {
+        if (!queueEnabled) return rejectStationaryReport("queue_disabled")
+        if (authority.sensitiveStorageBlocked()) return rejectStationaryReport("sensitive_storage")
+        if (!authority.reportPermissionsAllowWork()) return rejectStationaryReport("permission_unavailable")
+        if (!authority.stationaryReportIsCurrent(epoch)) return rejectStationaryReport("stationary_mode_changed")
+        val binding = stationaryReportBindingOrNull(epoch)
+            ?: return rejectStationaryReport("gateway_authority_unavailable")
+        val now = elapsedRealtimeMs()
+        pendingStationaryReport?.let { pending ->
+            if (pending != binding) return rejectStationaryReport("confirmation_context_changed")
+            if (explicitReportConfirmationPolicy.invalidateExpired(now)) {
+                return rejectStationaryReport("confirmation_expired")
+            }
+            return publishPendingStationaryReportStatus(pending)
+        }
+        if (input.reporterUserId != binding.context.reporterId) return rejectStationaryReport("reporter_changed")
+        val captureElapsed = input.capturedAtElapsedRealtimeMs?.takeIf { it in 0L..now }
+        val candidate = when (val evaluation = reportCandidatePolicy.evaluate(
+            input.copy(
+                trigger = AndroidReportCandidatePolicy.TRIGGER_ON_SCREEN,
+                requestElapsedRealtimeMs = now,
+                detectionAgeMs = captureElapsed?.let { now - it },
+            ),
+        )) {
+            is AndroidReportCandidateResult.Ready -> evaluation.candidate
+            is AndroidReportCandidateResult.Rejected ->
+                return rejectStationaryReport("candidate_${evaluation.reason.diagnosticCode}")
+        }
+        if (!imageValidator(imageJpeg)) return rejectStationaryReport("image_undecodable")
+        if (stationaryReportBindingOrNull(epoch) != binding) {
+            return rejectStationaryReport("confirmation_context_changed")
+        }
+        if (!stageExplicitReport(candidate, imageJpeg, input.capturedAtMs, binding.context, now)) {
+            return rejectStationaryReport("explicit_payload_freeze_failed")
+        }
+        pendingStationaryReport = binding
+        latestReportCandidateStatus = "reportCandidate=awaiting:explicit_transfer_disclosure"
+        beginExplicitReportConfirmationDisclosure(binding.context, ExplicitReportRequestSource.ON_SCREEN)
+        return if (pendingStationaryReport === binding) publishPendingStationaryReportStatus(binding)
+        else latestReportCandidateStatus
+    }
+
+    /** Second on-screen action in the same PAUSED report mode; no route or capture fallback. */
+    fun confirmStationaryReport(epoch: WalkRuntimeEpoch): String {
+        val pending = pendingStationaryReport ?: return "reportCandidate=blocked:no_stationary_confirmation"
+        if (epoch != pending.epoch || stationaryReportBindingOrNull(epoch) != pending) {
+            return rejectStationaryReport("confirmation_context_changed")
+        }
+        val now = elapsedRealtimeMs()
+        if (explicitReportConfirmationPolicy.invalidateExpired(now)) {
+            return rejectStationaryReport("confirmation_expired")
+        }
+        val confirmed = explicitReportConfirmationPolicy.consumeIfConfirmed(pending.context, now)
+            ?: return publishPendingStationaryReportStatus(pending)
+        pendingStationaryReport = null
+        explicitReportConfirmationTimeoutGeneration += 1L
+        val status = confirmed.use {
+            if (stationaryReportBindingOrNull(epoch) != pending ||
+                !GatewaySessionProcessCoordinator.isCurrentGeneralSession(
+                    pending.context.gatewaySessionGeneration,
+                    pending.session,
+                )
+            ) {
+                "reportCandidate=blocked:confirmation_context_changed"
+            } else {
+                // The encrypted queue binds the write to this actor, account generation and
+                // receipt, with its own durable revocation fences. Do not hold the Gateway lock over I/O.
+                enqueueConfirmedReport(confirmed, pending.session.backendAccountGeneration)
+            }
+        }
+        return publishExplicitReportSubmissionStatus(status)
+    }
+
+    private fun rejectStationaryReport(reason: String): String {
+        clearPendingExplicitReport()
+        val status = "reportCandidate=blocked:$reason"
+        val message = ExplicitReportRejectionNotice.messageFor(status)
+            ?: "신고를 저장하지 않았습니다. 신고 조건을 확인한 뒤 다시 시도해 주세요."
+        ui.renderIdle(message)
+        latestReportCandidateStatus = status
+        ui.status(status)
+        return status
+    }
+
+    private fun publishPendingStationaryReportStatus(binding: StationaryReportBinding): String {
+        val status = if (explicitReportConfirmationPolicy.isAwaitingDisclosure(binding.context)) {
+            "reportCandidate=awaiting:explicit_transfer_disclosure"
+        } else {
+            "reportCandidate=awaiting:explicit_transfer_confirmation"
+        }
+        latestReportCandidateStatus = status
+        ui.status(status)
+        return status
+    }
+
+    private fun stageExplicitReport(
+        candidate: AndroidReportCandidate,
+        imageJpeg: ByteArray,
+        capturedAtMs: Long,
+        context: ExplicitReportConfirmationContext,
+        requestedAtElapsedRealtimeMs: Long,
+    ): Boolean {
+        val metadataUtf8 = candidate.metadata.toString().toByteArray(Charsets.UTF_8)
+        val frozen = try {
+            ExplicitReportFrozenPayload.freeze(context, capturedAtMs, metadataUtf8, imageJpeg)
+        } finally {
+            metadataUtf8.fill(0)
+        } ?: return false
+        explicitReportConfirmationPolicy.stage(frozen, requestedAtElapsedRealtimeMs)
+        return true
     }
 
     fun requestExplicitReport(source: ExplicitReportRequestSource) {
+        // Route actions (including voice) must not consume the stationary disclosure.
+        if (pendingStationaryReport != null) return
         if (!ensureExplicitReportAuthorityPreconditions()) {
             invalidatePendingExplicitReport()
             return
@@ -548,14 +652,29 @@ internal class ReportCandidateController(
         return null
     }
 
-    private fun currentExplicitReportConfirmationContextOrNull():
-        ExplicitReportConfirmationContext? {
-        if (authority.sensitiveStorageBlocked()) return null
+    private fun stationaryReportBindingOrNull(epoch: WalkRuntimeEpoch): StationaryReportBinding? {
+        if (!queueEnabled || !authority.reportPermissionsAllowWork() ||
+            !authority.stationaryReportIsCurrent(epoch)
+        ) return null
+        val gateway = GatewaySessionProcessCoordinator.snapshot()
+        val context = explicitReportConfirmationContextOrNull(epoch, gateway) ?: return null
+        val session = gateway.session ?: return null
+        return StationaryReportBinding(epoch, context, session)
+    }
+
+    private fun currentExplicitReportConfirmationContextOrNull(): ExplicitReportConfirmationContext? {
         val epoch = authority.currentRuntimeEpochOrNull() ?: return null
+        return explicitReportConfirmationContextOrNull(epoch, GatewaySessionProcessCoordinator.snapshot())
+    }
+
+    private fun explicitReportConfirmationContextOrNull(
+        epoch: WalkRuntimeEpoch,
+        gateway: GatewaySessionProcessSnapshot,
+    ): ExplicitReportConfirmationContext? {
+        if (authority.sensitiveStorageBlocked() || !isCanonicalReportUuid(epoch.walkSessionId)) return null
         val reporter = authority.currentReporterUserId() ?: return null
         val confirmation = integratedConsentSession.currentConfirmationOrNull() ?: return null
         if (!reportPrivacyConsentSession.isGranted()) return null
-        val gateway = GatewaySessionProcessCoordinator.snapshot()
         val session = gateway.session ?: return null
         if (
             gateway.storageBlocked ||
@@ -585,27 +704,40 @@ internal class ReportCandidateController(
             ) {
                 "reportCandidate=blocked:confirmation_context_changed"
             } else {
-                confirmed.useExactBytes { metadataUtf8, imageJpeg ->
-                    val queueGateway = GatewaySessionProcessCoordinator.snapshot()
-                    if (queueGateway.generation != confirmed.context.gatewaySessionGeneration ||
-                        queueGateway.session?.actorId != confirmed.context.reporterId
-                    ) return@useExactBytes "reportCandidate=blocked:confirmation_context_changed"
-                    queue.enqueue(
-                        expectedReporterActorId = confirmed.context.reporterId,
-                        metadataUtf8 = metadataUtf8,
-                        imageJpeg = imageJpeg,
-                        priority = ReportQueuePriority.EXPLICIT,
-                        walkSessionId = confirmed.context.walkSessionId,
-                        consentReceiptSha256 = confirmed.context.consentReceiptSha256,
-                        accountGeneration = queueGateway.session?.backendAccountGeneration,
-                    )?.use { queued ->
-                        "reportCandidate=queued id=${queued.payload.reportId.take(12)}"
-                    } ?: "reportCandidate=queue_disabled_or_rejected"
+                val queueGateway = GatewaySessionProcessCoordinator.snapshot()
+                val session = queueGateway.session
+                if (queueGateway.generation != confirmed.context.gatewaySessionGeneration ||
+                    session == null || session.actorId != confirmed.context.reporterId
+                ) {
+                    "reportCandidate=blocked:confirmation_context_changed"
+                } else {
+                    enqueueConfirmedReport(confirmed, session.backendAccountGeneration)
                 }
             }
         } finally {
             confirmed.close()
         }
+        publishExplicitReportSubmissionStatus(status)
+    }
+
+    private fun enqueueConfirmedReport(
+        confirmed: ConfirmedExplicitReportPayload,
+        accountGeneration: Long?,
+    ): String = confirmed.useExactBytes { metadataUtf8, imageJpeg ->
+        queue.enqueue(
+            expectedReporterActorId = confirmed.context.reporterId,
+            metadataUtf8 = metadataUtf8,
+            imageJpeg = imageJpeg,
+            priority = ReportQueuePriority.EXPLICIT,
+            walkSessionId = confirmed.context.walkSessionId,
+            consentReceiptSha256 = confirmed.context.consentReceiptSha256,
+            accountGeneration = accountGeneration,
+        )?.use { queued ->
+            "reportCandidate=queued id=${queued.payload.reportId.take(12)}"
+        } ?: "reportCandidate=queue_disabled_or_rejected"
+    }
+
+    private fun publishExplicitReportSubmissionStatus(status: String): String {
         // S05-34: saved on the phone is not "accepted"; the server result is announced later.
         val savedNotice = if (status.startsWith("reportCandidate=queued")) {
             kr.co.hanium.dreamup.walksafe.report.ExplicitReportSubmissionNotice.SAVED_NOT_SUBMITTED_KO
@@ -620,6 +752,7 @@ internal class ReportCandidateController(
         } else if (status == "reportCandidate=blocked:confirmation_context_changed") {
             ui.speakInteraction("신고 확인 중 상태가 바뀌어 저장하지 않았습니다. 다시 신고해 주세요.")
         }
+        return status
     }
 
     private fun prepareExplicitReportCandidateIfCurrent(
@@ -668,26 +801,33 @@ internal class ReportCandidateController(
         context: ExplicitReportConfirmationContext,
         source: ExplicitReportRequestSource,
     ) {
-        ui.renderDisclosure(armed = false)
+        val stationary = pendingStationaryReport
         val generation = ++explicitReportConfirmationTimeoutGeneration
+        ui.renderDisclosure(armed = false)
         scheduleExplicitReportDisclosureTimeout(generation)
         val delivered = {
             runOnUiThread {
-                if (
-                    generation != explicitReportConfirmationTimeoutGeneration ||
-                    currentExplicitReportConfirmationContextOrNull() != context ||
-                    !explicitReportConfirmationPolicy.arm(
-                        context,
-                        elapsedRealtimeMs(),
-                    )
-                ) {
+                if (generation != explicitReportConfirmationTimeoutGeneration) return@runOnUiThread
+                val now = elapsedRealtimeMs()
+                if (stationary != null) {
+                    if (stationaryReportBindingOrNull(stationary.epoch) != stationary) {
+                        rejectStationaryReport("confirmation_context_changed")
+                        return@runOnUiThread
+                    }
+                    if (explicitReportConfirmationPolicy.invalidateExpired(now)) {
+                        rejectStationaryReport("confirmation_disclosure_expired")
+                        return@runOnUiThread
+                    }
+                } else if (currentExplicitReportConfirmationContextOrNull() != context) {
                     return@runOnUiThread
                 }
+                if (!explicitReportConfirmationPolicy.arm(context, now)) return@runOnUiThread
+                // Arming changes the generation before publishing, so obsolete callbacks cannot retire it.
+                scheduleExplicitReportConfirmationTimeout()
                 ui.renderDisclosure(armed = true)
                 latestReportCandidateStatus =
                     "reportCandidate=awaiting:explicit_transfer_confirmation"
                 ui.status(latestReportCandidateStatus)
-                scheduleExplicitReportConfirmationTimeout()
             }
         }
         val failed = {
@@ -697,6 +837,7 @@ internal class ReportCandidateController(
                     explicitReportConfirmationPolicy.invalidateIfContext(context)
                 ) {
                     explicitReportConfirmationTimeoutGeneration += 1L
+                    pendingStationaryReport = null
                     latestReportCandidateStatus =
                         "reportCandidate=blocked:confirmation_disclosure_failed"
                     ui.status(latestReportCandidateStatus)
@@ -718,6 +859,7 @@ internal class ReportCandidateController(
                         if (generation == explicitReportConfirmationTimeoutGeneration &&
                             explicitReportConfirmationPolicy.invalidateIfContext(context)) {
                             explicitReportConfirmationTimeoutGeneration += 1L
+                            pendingStationaryReport = null
                             ui.renderIdle("신고 안내가 취소되었습니다. 다시 신고해 주세요.")
                         }
                     }
@@ -737,6 +879,7 @@ internal class ReportCandidateController(
                     )
                 ) {
                     explicitReportConfirmationTimeoutGeneration += 1L
+                    pendingStationaryReport = null
                     latestReportCandidateStatus =
                         "reportCandidate=blocked:confirmation_disclosure_expired"
                     ui.status(latestReportCandidateStatus)
@@ -760,6 +903,7 @@ internal class ReportCandidateController(
                     )
                 ) {
                     explicitReportConfirmationTimeoutGeneration += 1L
+                    pendingStationaryReport = null
                     latestReportCandidateStatus =
                         "reportCandidate=blocked:confirmation_expired"
                     ui.status(latestReportCandidateStatus)
@@ -772,9 +916,14 @@ internal class ReportCandidateController(
         )
     }
 
-    fun invalidatePendingExplicitReport() {
+    private fun clearPendingExplicitReport() {
         explicitReportConfirmationTimeoutGeneration += 1L
         explicitReportConfirmationPolicy.invalidate()
+        pendingStationaryReport = null
+    }
+
+    fun invalidatePendingExplicitReport() {
+        clearPendingExplicitReport()
         ui.renderIdle()
     }
 }

@@ -202,6 +202,8 @@ import kr.co.hanium.dreamup.walksafe.ui.DestinationSearchPresenter
 import kr.co.hanium.dreamup.walksafe.ui.UserReportPanel
 import kr.co.hanium.dreamup.walksafe.ui.NativeScreenPresenter
 import kr.co.hanium.dreamup.walksafe.ui.AndroidExplicitReportPresentation
+import kr.co.hanium.dreamup.walksafe.report.StationaryReportCapture
+import kr.co.hanium.dreamup.walksafe.report.StationaryReportPoseWindow
 import kr.co.hanium.dreamup.walksafe.ui.NativePreviewPresentationReader
 import kr.co.hanium.dreamup.walksafe.ui.NativePreviewPresentationPolicy
 import kr.co.hanium.dreamup.walksafe.ui.NativePagePresentationController
@@ -1055,6 +1057,7 @@ open class MainActivity @JvmOverloads constructor(
                 override fun readyForNativeRendering(): Boolean = this@MainActivity.firstRunOnboardingController.initialized && this@MainActivity.nativeUiPublication.isPublished(NativeUiPublication.Target.HOME_CARD_GRID) && this@MainActivity.nativeUiPublication.isPublished(NativeUiPublication.Target.NATIVE_VOICE_CONTROLS) && this@MainActivity.nativeUiPublication.isPublished(NativeUiPublication.Target.PRIVACY_CONTROLS)
                 override fun renderFrame(frame: NativeScreenPresenter.FrameFacts) {
                     this@MainActivity.nativePagePresentationController.renderFrame(frame)
+                    updateStationaryReportEntry()
                     if (permissionRecoveryGate.blocksAutomaticResourceStart) updatePermissionRecoveryUi()
                 }
                 override fun showHomeLockNotice() { this@MainActivity.showHomeCardLockNotice("앱 내의 기능 사용 제한", "기기 장착 상태와 기기 상태를 확인해주세요.") }
@@ -8238,6 +8241,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     }
 
     private fun handleWalkScreenBackPressed(): Boolean {
+        if (stationaryReportVenue != null) { closeStationaryReport(); return true }
         if (guidanceTouchGuardScreen != null) return true
         if (walkExitConfirmationScreen != null) { finishWalkExitConfirmation(false); return true }
         if (nativeGuidanceConfirmationScreen != null) { finishNativeGuidanceConfirmation(false); return true }
@@ -8516,6 +8520,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     }
 
     override fun onPause() {
+        closeStationaryReport()
         cancelMetricSupportCheck()
         closeRecognitionDisplay(restoreFocus = false)
         guidanceTouchGuardContent?.cancelHold()
@@ -9027,7 +9032,11 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         ).startFieldSessionHeartbeat()
     }
 
-    override fun onDrawFrame(gl: GL10?) = framePipelineController.draw()
+    override fun onDrawFrame(gl: GL10?) {
+        val report = stationaryReportVenue
+        if (report != null) drawStationaryReport(report)
+        else if (arSessionOwner.observe().purpose != ArSessionPurpose.REPORT) framePipelineController.draw()
+    }
 
     private fun handleRuntimeMetricPreflightFrame(
         frame: Frame,
@@ -10120,6 +10129,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     }
 
     private fun startNativeDestinationGuidance() {
+        if (stationaryReportVenue != null) return
         if (handleNativeGuidanceResumeAction()) return
         refreshGuidanceDiagnosticAuthority()
         guidanceDiagnosticRuntime?.startGuidanceSession()
@@ -11055,6 +11065,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 },
                 onTouchGuard = ::openGuidanceTouchGuard,
                 onRecognitionDisplay = ::openRecognitionDisplay,
+                onStationaryReport = ::openStationaryReport,
                 onVoiceStart = {
                     ensureVoicePermissionThenListen()
                 },
@@ -13047,6 +13058,7 @@ private fun confirmPhoneMounting(method: PhoneMountingMethod) = phoneMountingInt
         override fun updateQueueDrain(transition: WalkSessionTransition) = this@MainActivity.reportQueueDrainController.updateReportQueueDrainForTransition(transition)
         override fun onWalkStateChanged(state: WalkSessionState) {
             activityOriginalUploadAdmission.onWalkStateChanged(state, ::cancelActivityOriginalUploads)
+            if (state != WalkSessionState.PAUSED && stationaryReportVenue != null) closeStationaryReport()
         }
         override fun handleRawCollectionTransition(transition: WalkSessionTransition, event: WalkSessionEvent) = this@MainActivity.rawCollectionTransferController.handleRawCollectionTransition(transition, event)
         override fun maybeStartPostWalkQueueDrain() = maybeStartPostWalkReportQueueDrain()
@@ -14068,8 +14080,9 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
 
     // FastSAM load/release owns its inference engine, not the camera. Its readiness must not
     // consume a camera start request; calibration and camera cleanup still retain their leases.
-    private fun runtimeCameraStartBlockedByAnotherOwner(): Boolean =
-        CameraRuntimeHandoff.pendingRelease() != null || cameraEntryReleasePending || deviceCompositeAttempt != null || runtimeArSessionCleanupPending() || primaryRuntimeCalibrationOwner.projection().session != null || (unknownServiceOwnerLazy.isInitialized() && unknownServiceOwner.hasCalibration) ||
+    private fun runtimeCameraStartBlockedByAnotherOwner(includeReport: Boolean = true): Boolean =
+        (includeReport && stationaryReportVenue != null) ||
+            CameraRuntimeHandoff.pendingRelease() != null || cameraEntryReleasePending || deviceCompositeAttempt != null || runtimeArSessionCleanupPending() || primaryRuntimeCalibrationOwner.projection().session != null || (unknownServiceOwnerLazy.isInitialized() && unknownServiceOwner.hasCalibration) ||
             primaryRuntimeCalibrationOwner.projection().preparing || primaryRuntimeCalibrationOwner.projection().oldDetectorReleasePending ||
             cameraXReleaseBlocked ||
             officialEnvironmentCameraPreflightActive ||
@@ -17004,6 +17017,8 @@ private fun performWalkSessionSafetyStopCleanup(
             override fun walkSafetyOutputsAllowed() = this@MainActivity.walkSafetyOutputsAllowed()
             override fun requireReporterUserId(reason: String) = this@MainActivity.requireReporterUserId(reason)
             override fun approvedQueueOriginOrNull(origin: String) = approvedReportQueueGatewayOriginOrNull(origin)
+            override fun stationaryReportIsCurrent(epoch: WalkRuntimeEpoch) =
+                stationaryReportVenue?.let { it.epoch == epoch && stationaryReportIsCurrent(it) } == true
         },
         frames = object : ReportCandidateController.FrameEvidence {
             override fun isCurrentFrameGeneration(generation: Int, expectedWalkEpoch: WalkRuntimeEpoch?) =
@@ -17054,6 +17069,357 @@ private fun performWalkSessionSafetyStopCleanup(
 
     private fun requestExplicitReport(source: ExplicitReportRequestSource) = reportCandidateController.requestExplicitReport(source)
 
+    private class StationaryReportVenue(
+        val epoch: WalkRuntimeEpoch,
+        val actor: String,
+        val gatewayGeneration: Long,
+        val accountGeneration: Long?,
+        val prepared: MainPreparedRuntime,
+        val root: View,
+        val status: TextView,
+        val capture: Button,
+        val confirm: Button,
+        val disclosure: TextView,
+        val photo: android.widget.ImageView,
+    ) {
+        @Volatile var shot: StationaryReportShot? = null
+        var cancelLocation: (() -> Unit)? = null
+    }
+
+    private class StationaryReportShot(val location: TrustedLocation) {
+        val hold = StationaryReportPoseWindow()
+        val analyzing = java.util.concurrent.atomic.AtomicBoolean()
+    }
+
+    @Volatile private var stationaryReportVenue: StationaryReportVenue? = null
+    private val stationaryReportCapture by lazy { StationaryReportCapture(frameGeometry, SystemClock::elapsedRealtime) }
+    private val stationaryReportInferenceInFlight = java.util.concurrent.atomic.AtomicBoolean()
+
+    private fun stationaryReportAvailable(): Boolean =
+        PRODUCTION_REPORT_QUEUE_CAPACITY_PROFILE != null && isActivityForeground &&
+            nativeUiPage == NativeUiPage.GUIDANCE && !walkAreaExitInProgress &&
+            !permissionRecoveryGate.blocksAutomaticResourceStart && hasCameraPermission() &&
+            reportPermissionsAllowWork() && postLoginDeviceCheckController.passesFeatureGate() &&
+            postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.METRIC_DISTANCE_GUIDANCE)
+
+    private fun updateStationaryReportEntry() {
+        val button = nativeScreenPresenter.guidanceBinding().stationaryReportButton
+        button.visibility = if (stationaryReportAvailable() && walkSessionLifecycle.snapshot().state in
+            setOf(WalkSessionState.ACTIVE, WalkSessionState.PAUSED)) View.VISIBLE else View.GONE
+    }
+
+    private fun stationaryReportOwnsVision(mode: StationaryReportVenue): Boolean =
+        stationaryReportVenue === mode && isActivityForeground && mainPreparedRuntime === mode.prepared &&
+            GatewaySessionProcessCoordinator.snapshot().generation == mode.gatewayGeneration &&
+            mode.prepared.pair.proof.isCurrent() && mode.prepared.consumerLease.permits()
+
+    private fun stationaryReportIsCurrent(mode: StationaryReportVenue): Boolean {
+        if (!stationaryReportOwnsVision(mode) || !stationaryReportAvailable()) return false
+        val walk = walkSessionLifecycle.snapshot()
+        val gateway = GatewaySessionProcessCoordinator.snapshot()
+        return walk.state == WalkSessionState.PAUSED && walk.isForeground && walk.epoch == mode.epoch &&
+            currentReporterUserId() == mode.actor && gateway.generation == mode.gatewayGeneration &&
+            gateway.session?.backendAccountGeneration == mode.accountGeneration &&
+            runningDetectorVerifiedForOutput() &&
+            walkSessionResourceProbe.snapshot().readinessStatus == WalkSessionReadinessStatus.READY
+    }
+
+    private fun openStationaryReport() {
+        if (stationaryReportVenue != null || !stationaryReportAvailable()) return
+        val before = walkSessionLifecycle.snapshot()
+        if (before.state != WalkSessionState.ACTIVE && before.state != WalkSessionState.PAUSED) return
+        val gateway = GatewaySessionProcessCoordinator.snapshot()
+        val session = gateway.session ?: return
+        val actor = currentReporterUserId() ?: return
+        if (!session.isUsableFor(actor) || approvedReportQueueGatewayOriginOrNull(session.gatewayBaseUrl) != session.gatewayBaseUrl ||
+            !reportPrivacyConsentSession.isGranted() || integratedConsentSession.currentConfirmationOrNull() == null
+        ) {
+            speakInteraction("현재 계정의 신고 동의와 신고 서버 로그인을 확인해 주세요.")
+            return
+        }
+        if (before.state == WalkSessionState.ACTIVE) {
+            executeWalkSessionVoiceAction(WalkSessionVoiceAction.PAUSE, before.epoch)
+        }
+        val paused = walkSessionLifecycle.snapshot()
+        if (paused.state != WalkSessionState.PAUSED) return
+        val prepared = mainPreparedRuntime
+        if (prepared == null || !runningDetectorVerifiedForOutput()) {
+            speakInteraction("기기점검에서 확인한 인식 모델이 준비되지 않아 신고 카메라를 열 수 없습니다.")
+            return
+        }
+        val status = TextView(this).apply {
+            text = "길안내가 일시정지되었습니다. 안전한 곳에 멈춘 채 카메라를 바닥 쪽으로 향하게 해 주세요."
+            setTextColor(WS_COLOR_NOTICE_TEXT)
+            textSize = 18f
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val capture = viewStyle.accessiblePriorityUserButton("멈춰서 신고 사진 촬영", emphasis = true) {
+            stationaryReportVenue?.let(::requestStationaryReportPicture)
+        }.apply { isEnabled = false }
+        val confirm = viewStyle.accessiblePriorityUserButton("방금 고정한 신고 보내기", emphasis = true) {
+            stationaryReportVenue?.let { mode ->
+                val result = reportCandidateController.confirmStationaryReport(mode.epoch)
+                if (result.startsWith("reportCandidate=queued")) closeStationaryReport()
+                else if (!result.startsWith("reportCandidate=awaiting:")) {
+                    finishStationaryPicture(mode, "신고를 저장하지 못했습니다. 다시 촬영해 주세요.")
+                }
+            }
+        }.apply { visibility = View.GONE }
+        val disclosure = NativeRuntimeViewComposer(this, viewStyle).createReportConfirmation()
+        val photo = android.widget.ImageView(this).apply {
+            visibility = View.GONE
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            minimumHeight = (144 * resources.displayMetrics.density).toInt()
+            maxHeight = (192 * resources.displayMetrics.density).toInt()
+            adjustViewBounds = true
+            contentDescription = "서버에 보낼 점자블록 사진"
+        }
+        val close = viewStyle.accessiblePriorityUserButton("신고 촬영 닫기") { closeStationaryReport() }
+        val controls = viewStyle.walkSection("점자블록 신고 촬영", status, capture, photo, disclosure, confirm, close)
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(WS_COLOR_GROUND)
+            addView(controls)
+        }
+        val root = FrameLayout(this).apply {
+            isClickable = true
+            addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        }
+        val screen = insetNativeContent(root).apply { setBackgroundColor(android.graphics.Color.TRANSPARENT) }
+        val mode = StationaryReportVenue(paused.epoch, actor, gateway.generation, session.backendAccountGeneration,
+            prepared, screen, status, capture, confirm, disclosure, photo)
+        stationaryReportVenue = mode
+        findViewById<ViewGroup>(android.R.id.content).addView(screen, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        syncActiveSessionScreenPolicy()
+        close.requestFocus()
+        startStationaryReportCamera(mode, SystemClock.elapsedRealtime() + 4_000L)
+    }
+
+    private fun startStationaryReportCamera(mode: StationaryReportVenue, deadline: Long) {
+        if (stationaryReportVenue !== mode) return
+        if (!stationaryReportIsCurrent(mode)) {
+            closeStationaryReport()
+            speakInteraction("기기점검, 카메라와 위치 권한을 확인한 뒤 다시 시도해 주세요.")
+            return
+        }
+        if (runtimeCameraStartBlockedByAnotherOwner(includeReport = false) || cameraFallbackCleanupPending ||
+            cameraFallbackHasCamera || arSessionOwner.observe().session != null) {
+            if (SystemClock.elapsedRealtime() < deadline) {
+                cameraReleaseHandler.postDelayed({ startStationaryReportCamera(mode, deadline) }, 100L)
+            } else mode.status.text = "이전 카메라가 아직 종료되지 않았습니다. 촬영을 닫고 다시 열어 주세요."
+            return
+        }
+        var candidate: Session? = null
+        var provider: ArCoreFrameProvider? = null
+        try {
+            val session = runtimeCameraPlatform.createSession().also { candidate = it }
+            val nextProvider = runtimeCameraPlatform.createProvider(session).also { provider = it }
+            check(runtimeCameraPlatform.configureDepth(nextProvider))
+            cameraTextureBound = runtimeCameraPlatform.resumeBeforePublish(session)
+            arSessionOwner.publish(session, nextProvider, ArSessionPurpose.REPORT)
+            candidate = null
+            provider = null
+            surfaceView.onResume()
+            syncGlSurfaceRenderMode(forceFrame = true)
+            mode.capture.isEnabled = true
+            speakInteraction(mode.status.text.toString())
+        } catch (_: Exception) {
+            provider?.let { runCatching(it::close) }
+            candidate?.let { failed -> closeRuntimeArSession { failed.close() } }
+            mode.capture.isEnabled = false
+            mode.status.text = "실측 거리를 지원하는 신고 카메라를 열지 못했습니다."
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestStationaryReportPicture(mode: StationaryReportVenue) {
+        if (!stationaryReportIsCurrent(mode) || !hasWindowFocus() || mode.shot != null ||
+            mode.cancelLocation != null || arSessionOwner.observe().purpose != ArSessionPurpose.REPORT ||
+            !::fusedLocationClient.isInitialized) return
+        reportCandidateController.invalidatePendingExplicitReport()
+        mode.confirm.visibility = View.GONE
+        mode.capture.isEnabled = false
+        mode.status.text = "정확한 위치를 확인합니다. 안전한 곳에 계속 멈춰 주세요."
+        val cancellation = com.google.android.gms.tasks.CancellationTokenSource()
+        mode.cancelLocation = { cancellation.cancel() }
+        val request = com.google.android.gms.location.CurrentLocationRequest.Builder()
+            .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+            .setGranularity(Granularity.GRANULARITY_FINE)
+            .setMaxUpdateAgeMillis(0L)
+            .setDurationMillis(5_000L)
+            .build()
+        try {
+            fusedLocationClient.getCurrentLocation(request, cancellation.token).addOnCompleteListener { result ->
+                mode.cancelLocation = null
+                if (!stationaryReportIsCurrent(mode)) return@addOnCompleteListener
+                val clock = SystemClock.elapsedRealtime()
+                val fix = (if (result.isSuccessful) result.result else null)?.let {
+                    LocationTrustPolicy.trustedOrNull(it.latitude, it.longitude, it.accuracy.takeIf { _ -> it.hasAccuracy() },
+                        it.elapsedRealtimeNanos / 1_000_000L, mock = isMockLocationCompat(it))
+                }?.let { LocationTrustPolicy.freshOrNull(it, clock) }
+                if (fix == null) {
+                    finishStationaryPicture(mode, "정확한 현재 위치를 확인하지 못했습니다. 안전한 장소에서 다시 시도해 주세요.")
+                    return@addOnCompleteListener
+                }
+                val shot = StationaryReportShot(fix)
+                mode.shot = shot
+                mode.status.text = "점자블록을 향한 상태에서 잠시 폰을 움직이지 마세요."
+                cameraReleaseHandler.postDelayed({
+                    if (stationaryReportVenue === mode && mode.shot === shot) {
+                        finishStationaryPicture(mode, "정지 상태 또는 같은 장면의 실측 거리를 확인하지 못했습니다.")
+                    }
+                }, 5_000L)
+            }
+        } catch (_: RuntimeException) {
+            mode.cancelLocation = null
+            finishStationaryPicture(mode, "정확한 현재 위치를 확인하지 못했습니다.")
+        }
+    }
+
+    private fun drawStationaryReport(mode: StationaryReportVenue) {
+        val owned = arSessionOwner.acquireLeaseOrNull()?.takeIf { it.purpose == ArSessionPurpose.REPORT } ?: return
+        if (!stationaryReportOwnsVision(mode)) {
+            runOnUiThread { if (stationaryReportVenue === mode) closeStationaryReport() }
+            return
+        }
+        try {
+            bindCameraTextureIfReady()
+            if (!cameraTextureBound || !arSessionOwner.leaseIsCurrent(owned)) return
+            val frame = owned.session.update()
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            backgroundRenderer.draw(frame, cameraTextureId)
+            val shot = mode.shot ?: return
+            if (shot.analyzing.get() || stationaryReportInferenceInFlight.get()) return
+            val camera = frame.camera
+            if (camera.trackingState != TrackingState.TRACKING || frame.hasDisplayGeometryChanged()) {
+                shot.hold.reset()
+                return
+            }
+            val pose = camera.pose
+            if (!shot.hold.observe(frame.timestamp, pose.tx(), pose.ty(), pose.tz())) return
+            val now = SystemClock.elapsedRealtime()
+            if (LocationTrustPolicy.freshOrNull(shot.location, now) == null) return
+            val basis = FloatArray(6)
+            frame.transformCoordinates2d(com.google.ar.core.Coordinates2d.IMAGE_NORMALIZED,
+                floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f), com.google.ar.core.Coordinates2d.VIEW, basis)
+            val rotation = UprightCameraImage.quarterTurns(basis) ?: return
+            val generation = primaryDetectorOwner.projection().frameGeneration
+            val geometry = visualGeometryVersion
+            val frozen = stationaryReportCapture.freeze(frame, owned.provider, generation, mode.epoch, geometry, rotation,
+                System.currentTimeMillis(), now, ReportFrameCaptureFacts(now, shot.location, mode.actor, mode.accountGeneration, mode.epoch))
+                ?: return
+            if (!stationaryReportInferenceInFlight.compareAndSet(false, true)) return
+            shot.analyzing.set(true)
+            try {
+                primaryDetectorOwner.nativeLane.execute {
+                    val modelKey = primaryDetectorLifecycleController.metadata().reportModelKey
+                    fun current() = stationaryReportOwnsVision(mode) && mode.shot === shot &&
+                        arSessionOwner.leaseIsCurrent(owned) && visualGeometryVersion == geometry &&
+                        primaryDetectorOwner.projection().frameGeneration == generation
+                    val result = try {
+                        if (modelKey != null) stationaryReportCapture.evaluate(frozen, modelKey, ::current) { image, timestamp, turns ->
+                            primaryDetectorOwner.detectOriented(image, timestamp, turns)
+                        } else StationaryReportCapture.Result.Unavailable
+                    } catch (_: RuntimeException) {
+                        StationaryReportCapture.Result.Unavailable
+                    } finally {
+                        stationaryReportInferenceInFlight.set(false)
+                    }
+                    runOnUiThread {
+                        if (current() && stationaryReportIsCurrent(mode)) completeStationaryPicture(mode, result, modelKey)
+                    }
+                }
+            } catch (error: java.util.concurrent.RejectedExecutionException) {
+                stationaryReportInferenceInFlight.set(false)
+                throw error
+            }
+        } catch (_: Exception) {
+            runOnUiThread {
+                if (stationaryReportVenue === mode) {
+                    closeStationaryReport()
+                    speakInteraction("신고 카메라를 계속 사용할 수 없어 닫았습니다. 안내는 일시정지 상태입니다.")
+                }
+            }
+        }
+    }
+
+    private fun completeStationaryPicture(mode: StationaryReportVenue, result: StationaryReportCapture.Result, model: String?) {
+        val failure = when (result) {
+            StationaryReportCapture.Result.NoDamage -> "신고할 손상 점자블록을 찾지 못했습니다."
+            StationaryReportCapture.Result.DepthUnavailable -> "손상 부위의 실측 거리를 확인하지 못했습니다."
+            StationaryReportCapture.Result.Unavailable -> "촬영 결과가 유효하지 않습니다. 다시 촬영해 주세요."
+            is StationaryReportCapture.Result.Ready -> null
+        }
+        if (failure != null) { finishStationaryPicture(mode, failure); return }
+        if (result !is StationaryReportCapture.Result.Ready || model == null) return
+        val snapshot = result.capture.first
+        val image = snapshot.reportImage
+        val fix = snapshot.reportCaptureFacts?.trustedLocation
+        val capturedAtMs = snapshot.capturedAtMs
+        val source = resolveReportSourceModel(model)
+        val threshold = resolveReportThreshold(model, result.depth.className)
+        if (image == null || fix == null || capturedAtMs == null || source == null || threshold == null) {
+            finishStationaryPicture(mode, "신고 사진 또는 촬영 위치를 확인하지 못했습니다.")
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val coordinate = AndroidReportCandidatePolicy.frozenFrameCoordinateGateStatus(result.depth, capturedAtMs,
+            image, result.capture) { visualGeometryVersion }
+        val fields = primaryDetectorLifecycleController.metadata()
+        val input = AndroidReportCandidateInput(
+            depth = result.depth, location = fix, modelKey = model, sourceModel = source, runtimeMode = "android",
+            modelConfigSha256 = reportModelConfigSha256, modelVersion = BuildConfig.VERSION_NAME,
+            sourceCommit = BuildConfig.WALKSAFE_SOURCE_COMMIT, threshold = threshold,
+            capturedAtMs = capturedAtMs, requestElapsedRealtimeMs = now,
+            trigger = AndroidReportCandidatePolicy.TRIGGER_ON_SCREEN, reporterUserId = mode.actor,
+            traceId = "${result.depth.frameId}-${result.depth.trackId}",
+            deviceGateAllowsReports = stationaryReportIsCurrent(mode), depthSampleCount = result.depth.validSampleCount,
+            depthValidSampleRatio = result.depth.validSampleRatio,
+            detectionAgeMs = snapshot.capturedAtElapsedRealtimeMs?.let { now - it },
+            coordinateGateStatus = coordinate, apkSha256 = reportApkSha256, fallbackUsed = fields.fallbackUsed,
+            loadedModelKey = fields.loadedModelKey, modelLoadReason = fields.loadReason,
+            capturedAtElapsedRealtimeMs = snapshot.capturedAtElapsedRealtimeMs,
+        )
+        mode.shot = null
+        val status = reportCandidateController.requestStationaryReport(mode.epoch, input, image)
+        if (status.startsWith("reportCandidate=awaiting:")) {
+            mode.photo.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(image, 0, image.size))
+            mode.photo.visibility = View.VISIBLE
+            mode.status.text = "손상 점자블록을 촬영했습니다. 촬영 위치 오차는 약 ${fix.accuracyM.toInt()}미터입니다. 사진과 위치 전송 안내를 확인해 주세요."
+        } else {
+            finishStationaryPicture(mode, kr.co.hanium.dreamup.walksafe.report.ExplicitReportRejectionNotice.messageFor(status)
+                ?: "유효한 신고 자료를 확인하지 못했습니다. 다시 촬영해 주세요.")
+        }
+    }
+
+    private fun finishStationaryPicture(mode: StationaryReportVenue, message: String) {
+        if (stationaryReportVenue !== mode) return
+        mode.shot = null
+        mode.status.text = message
+        mode.capture.isEnabled = true
+        speakInteraction(message)
+    }
+
+    private fun closeStationaryReport() {
+        val mode = stationaryReportVenue ?: return
+        reportCandidateController.invalidatePendingExplicitReport()
+        stationaryReportVenue = null
+        mode.shot = null
+        mode.cancelLocation?.invoke()
+        (mode.root.parent as? ViewGroup)?.removeView(mode.root)
+        if (arSessionOwner.observe().purpose == ArSessionPurpose.REPORT) {
+            pauseRendererForSessionClose()
+            val stopped = arSessionOwner.detachForStop(closeNativeSession = true)
+            if (stopped != null) {
+                closeRetainedRuntimeArSession { stopped.provider?.close() }
+                cameraTextureBound = false
+            }
+        }
+        syncGlSurfaceRenderMode(forceFrame = true)
+        syncActiveSessionScreenPolicy()
+    }
+
 
 
 
@@ -17063,7 +17429,10 @@ private fun performWalkSessionSafetyStopCleanup(
     private val explicitReportPresentation by lazy(LazyThreadSafetyMode.NONE) {
         AndroidExplicitReportPresentation(
             targets = {
-                if (::explicitReportButton.isInitialized && ::explicitReportConfirmationText.isInitialized)
+                val mode = stationaryReportVenue
+                if (mode != null) AndroidExplicitReportPresentation.ViewTarget(
+                    mode.confirm, mode.disclosure, ::isExplicitReportDisclosureScreenCurrent,
+                ) else if (::explicitReportButton.isInitialized && ::explicitReportConfirmationText.isInitialized)
                     AndroidExplicitReportPresentation.ViewTarget(
                         explicitReportButton, explicitReportConfirmationText,
                         ::isExplicitReportDisclosureScreenCurrent,
@@ -17071,7 +17440,10 @@ private fun performWalkSessionSafetyStopCleanup(
                 else null
             },
             drawTargets = {
-                if (::explicitReportConfirmationText.isInitialized)
+                val mode = stationaryReportVenue
+                if (mode != null) AndroidExplicitReportPresentation.ViewDrawTarget(
+                    mode.disclosure, ::isExplicitReportDisclosureScreenCurrent,
+                ) else if (::explicitReportConfirmationText.isInitialized)
                     AndroidExplicitReportPresentation.ViewDrawTarget(
                         explicitReportConfirmationText, ::isExplicitReportDisclosureScreenCurrent,
                     )
@@ -17089,18 +17461,29 @@ private fun performWalkSessionSafetyStopCleanup(
     private fun deliverExplicitReportDisclosureAfterDraw(onDelivered: () -> Unit): Boolean =
         explicitReportPresentation.deliverAfterDraw(onDelivered)
 
-    private fun isExplicitReportDisclosureScreenCurrent(): Boolean =
-        isActivityForeground && hasWindowFocus() && nativeUiPage == NativeUiPage.GUIDANCE &&
+    private fun isExplicitReportDisclosureScreenCurrent(): Boolean {
+        stationaryReportVenue?.let { return hasWindowFocus() && stationaryReportIsCurrent(it) }
+        return isActivityForeground && hasWindowFocus() && nativeUiPage == NativeUiPage.GUIDANCE &&
             (pendingNativeUiPage == null || pendingNativeUiPage == NativeUiPage.GUIDANCE)
+    }
 
     private fun invalidatePendingExplicitReport() = reportCandidateController.invalidatePendingExplicitReport()
 
-    private fun renderExplicitReportConfirmationDisclosure(armed: Boolean) =
+    private fun renderExplicitReportConfirmationDisclosure(armed: Boolean) {
+        stationaryReportVenue?.confirm?.visibility = View.VISIBLE
         explicitReportPresentation.renderDisclosure(armed)
+    }
 
     private fun renderExplicitReportConfirmationIdle(message: String? = null) {
         if (!::explicitReportButton.isInitialized || !::explicitReportConfirmationText.isInitialized) return
         explicitReportPresentation.renderIdle(message)
+        stationaryReportVenue?.let {
+            it.confirm.visibility = View.GONE
+            it.photo.setImageDrawable(null)
+            it.photo.visibility = View.GONE
+            it.capture.isEnabled = it.shot == null && it.cancelLocation == null &&
+                arSessionOwner.observe().purpose == ArSessionPurpose.REPORT
+        }
     }
 
     private fun ensureVoicePermissionThenListen() = voiceInputController.ensureVoicePermissionThenListen()
@@ -18949,7 +19332,7 @@ private fun performWalkSessionSafetyStopCleanup(
             ::walkSafetyOverlay.isInitialized &&
             ::walkSafetyScroll.isInitialized
         ) {
-            controlsScroll.visibility = if (cameraScreenVisible || recognitionDisplayOpen) View.GONE else View.VISIBLE
+            controlsScroll.visibility = if (cameraScreenVisible || recognitionDisplayOpen || stationaryReportVenue != null) View.GONE else View.VISIBLE
             walkSafetyOverlay.visibility = View.GONE
             walkSafetyScroll.visibility = View.GONE
             if (walkSessionScreenVisible && nativeUiPublication.isPublished(NativeUiPublication.Target.FIRST_RUN_ONBOARDING_CONTROLS)) {
@@ -18963,7 +19346,7 @@ private fun performWalkSessionSafetyStopCleanup(
         val activeForegroundSession = isWalkSessionRuntimeActive() &&
             (arSessionOwner.observe().session != null || cameraFallbackRunning || isRouteActive || isFieldSessionActive() ||
                 positionFieldController.explicitChestConfirmed)
-        if (activeForegroundSession) {
+        if (activeForegroundSession || stationaryReportVenue != null) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -19387,6 +19770,7 @@ private fun performWalkSessionSafetyStopCleanup(
         NONE,
         PREFLIGHT,
         RUNTIME,
+        REPORT,
     }
 
 

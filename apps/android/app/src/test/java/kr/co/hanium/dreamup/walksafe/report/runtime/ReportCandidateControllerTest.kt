@@ -6,7 +6,14 @@ import kr.co.hanium.dreamup.walksafe.network.*
 import kr.co.hanium.dreamup.walksafe.session.*
 import kr.co.hanium.dreamup.walksafe.device.DeviceGateState
 import kr.co.hanium.dreamup.walksafe.device.WalkSessionDeviceResourceSnapshot
+import kr.co.hanium.dreamup.walksafe.depth.DepthConfidenceBreakdown
+import kr.co.hanium.dreamup.walksafe.depth.DepthSource
+import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
+import kr.co.hanium.dreamup.walksafe.depth.Point2
+import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
+import kr.co.hanium.dreamup.walksafe.depth.Trend
+import kr.co.hanium.dreamup.walksafe.depth.UserFacingDepth
 import kr.co.hanium.dreamup.walksafe.navigation.TrustedLocation
 import kr.co.hanium.dreamup.walksafe.navigation.TactileSnapshotFrameResult
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
@@ -150,6 +157,131 @@ class ReportCandidateControllerTest {
         assertEquals("previous", f.controller.status())
     }
 
+    @Test fun stationaryConfirmationSavesExactFirstCaptureOnceWithoutActiveWalk() {
+        val f = Fixture().stationaryReady()
+        f.returnQueued = true
+        val original = f.image.copyOf()
+        assertEquals(AWAITING_DISCLOSURE, f.requestStationary())
+        assertEquals(AWAITING_DISCLOSURE, f.controller.confirmStationaryReport(f.epoch))
+        assertFalse(f.events.contains("queue"))
+        assertFalse(f.armed)
+
+        f.image.fill(0)
+        f.delivered!!.invoke(); f.runMain()
+        assertTrue(f.armed)
+        assertEquals(AWAITING_CONFIRMATION, f.controller.status())
+        f.controller.requestExplicitReport(ReportCandidateController.ExplicitReportRequestSource.ON_SCREEN)
+        f.controller.requestExplicitReport(ReportCandidateController.ExplicitReportRequestSource.VOICE)
+        assertFalse(f.events.contains("queue"))
+
+        // After disclosure, the evidence is frozen, not re-evaluated against a later frame clock.
+        f.elapsed += 5_000L
+        assertTrue(f.controller.confirmStationaryReport(f.epoch).startsWith("reportCandidate=queued id="))
+        assertEquals("reportCandidate=blocked:no_stationary_confirmation", f.controller.confirmStationaryReport(f.epoch))
+        assertEquals(1, f.events.count { it == "queue" })
+        assertArrayEquals(original, f.queuedImage)
+        assertTrue(f.ownedQueuedImage!!.all { it == 0.toByte() })
+        assertTrue(f.ownedQueuedMetadata!!.all { it == 0.toByte() })
+        val metadata = JSONObject(requireNotNull(f.queuedMetadata).toString(Charsets.UTF_8))
+        assertEquals("on_screen", metadata.getString("trigger"))
+        assertFalse(metadata.getBoolean("auto_reported"))
+        assertEquals(ACTOR, metadata.getString("reporter_user_id"))
+        assertEquals("stationary-capture", metadata.getString("trace_id"))
+        assertEquals(100L, metadata.getLong("detection_age_ms"))
+        assertEquals(37.0, metadata.getJSONObject("gps").getDouble("latitude"), 0.0)
+        assertEquals(ReportQueuePriority.EXPLICIT, f.queuedReport?.priority)
+        assertEquals(ACTOR, f.queuedReport?.reporterActorId)
+        assertEquals(WALK, f.queuedReport?.walkSessionId)
+        assertEquals("a".repeat(64), f.queuedReport?.consentReceiptSha256)
+        assertEquals(7L, f.queuedReport?.accountGeneration)
+        assertEquals(ExplicitReportSubmissionNotice.SAVED_NOT_SUBMITTED_KO, f.idleMessage)
+        assertFalse(f.events.contains("metric"))
+    }
+
+    @Test fun stationaryConfirmationCannotConsumeAnArmedRouteReport() {
+        val f = Fixture().ready()
+        f.stage(); f.beginDisclosure()
+        f.delivered!!.invoke(); f.runMain()
+        assertEquals("reportCandidate=blocked:no_stationary_confirmation", f.controller.confirmStationaryReport(f.epoch))
+        assertFalse(f.events.contains("queue"))
+        assertTrue(f.armed)
+        f.controller.requestExplicitReport(ReportCandidateController.ExplicitReportRequestSource.VOICE)
+        assertEquals(1, f.events.count { it == "queue" })
+    }
+
+    @Test fun stationaryDisclosureAndSaveRejectReplacedAuthority() {
+        val replacements: List<Fixture.() -> Unit> = listOf(
+            { actor = "walker-2" },
+            { publish() }, // A renewed/replaced Gateway session for the same actor and origin.
+            { epoch = epoch.copy(recoveryGeneration = epoch.recoveryGeneration + 1L) },
+            { originApproved = false },
+            { permission = false },
+            { sensitiveBlocked = true },
+            { stationary = false },
+            { consent.invalidateBackendAuthority() },
+            { ReportPrivacyConsentSession.withdraw() },
+        )
+        for (replaceAuthority in replacements) {
+            for (afterDisclosure in listOf(false, true)) {
+                val f = Fixture().stationaryReady()
+                assertEquals(AWAITING_DISCLOSURE, f.requestStationary())
+                val requestedEpoch = f.epoch
+                if (afterDisclosure) {
+                    f.delivered!!.invoke(); f.runMain()
+                    assertTrue(f.armed)
+                }
+                f.replaceAuthority()
+                if (afterDisclosure) f.controller.confirmStationaryReport(requestedEpoch)
+                else { f.delivered!!.invoke(); f.runMain() }
+                assertEquals("reportCandidate=blocked:confirmation_context_changed", f.controller.status())
+                assertFalse(f.armed)
+                assertFalse(f.events.contains("queue"))
+                assertFalse(f.controller.cancelExplicitReportIfOpen())
+            }
+        }
+    }
+
+    @Test fun stationaryReportRejectsPreConsentStaleOrInvalidEvidenceBeforeDisclosure() {
+        val unconsented = Fixture().stationaryReady()
+        ReportPrivacyConsentSession.withdraw()
+        assertEquals("reportCandidate=blocked:gateway_authority_unavailable", unconsented.requestStationary())
+        assertNull(unconsented.delivered)
+
+        val f = Fixture().stationaryReady()
+        val input = f.stationaryInput()
+        assertEquals("reportCandidate=blocked:reporter_changed", f.requestStationary(input.copy(reporterUserId = "walker-2")))
+        assertEquals("reportCandidate=blocked:candidate_coordinate_gate", f.requestStationary(input.copy(coordinateGateStatus = null)))
+        assertEquals("reportCandidate=blocked:candidate_location_untrusted", f.requestStationary(input.copy(location = null)))
+        f.elapsed += AndroidReportCandidatePolicy.REPORT_MAX_DETECTION_AGE_MS
+        assertEquals("reportCandidate=blocked:candidate_detection_age", f.requestStationary(input))
+        assertNull(f.delivered)
+        assertFalse(f.events.contains("queue"))
+    }
+
+    @Test fun stationaryCancellationInvalidatesAnArmedReportAndAnyLateDisclosureCallback() {
+        for (afterDisclosure in listOf(false, true)) {
+            val f = Fixture().stationaryReady()
+            assertEquals(AWAITING_DISCLOSURE, f.requestStationary())
+            val delayed = requireNotNull(f.delivered)
+            if (afterDisclosure) {
+                delayed.invoke(); f.runMain()
+                assertTrue(f.armed)
+            }
+            f.controller.invalidatePendingExplicitReport()
+            delayed.invoke(); f.runMain()
+            assertFalse(f.armed)
+            assertEquals("reportCandidate=blocked:no_stationary_confirmation", f.controller.confirmStationaryReport(f.epoch))
+            assertFalse(f.events.contains("queue"))
+        }
+    }
+
+    @Test fun disabledQueueCannotOpenStationaryDisclosure() {
+        val f = Fixture(enabled = false).stationaryReady()
+        assertEquals("reportCandidate=blocked:queue_disabled", f.requestStationary())
+        assertNull(f.delivered)
+        assertFalse(f.events.contains("queue"))
+    }
+
     @Test fun onScreenReportWithoutMetricReadinessExplainsRefusalWithoutCapturing() {
         assertMetricReadinessRefusal(ReportCandidateController.ExplicitReportRequestSource.ON_SCREEN)
     }
@@ -203,6 +335,8 @@ class ReportCandidateControllerTest {
         override fun sensitiveStorageBlocked() = sensitiveBlocked
         var permission = true
         var safety = true
+        var stationary = false
+        var originApproved = true
         var frameCurrent = true
         var metricCurrent = true
         var armed = false
@@ -215,14 +349,16 @@ class ReportCandidateControllerTest {
         var failed: (() -> Unit)? = null
         var cancelled: (() -> Unit)? = null
         var queuedImage: ByteArray? = null
+        var queuedMetadata: ByteArray? = null
+        var queuedReport: QueuedReport? = null
         var ownedQueuedImage: ByteArray? = null
         var ownedQueuedMetadata: ByteArray? = null
         val image = jpeg()
-        val epoch = WalkRuntimeEpoch(WALK, 2L)
+        var epoch = WalkRuntimeEpoch(WALK, 2L)
         var actor = ACTOR
         val controller = ReportCandidateController(consent, { events.add("policy"); policy }, ReportPrivacyConsentSession,
             { error("automatic attempt not expected") }, enabled, "동일 신고 전송 안내", this, this, this, this, this, this, this,
-            Any(), Any(), { 1_000L }, { elapsed })
+            Any(), Any(), { 1_000L }, { elapsed }, JpegStructureValidator::isStructurallyValid)
         fun ready(): Fixture {
             publish()
             assertTrue(consent.accept(confirmation()))
@@ -230,9 +366,66 @@ class ReportCandidateControllerTest {
             events.clear()
             return this
         }
+        fun stationaryReady(): Fixture = ready().apply {
+            stationary = true
+            safety = false
+            metricCurrent = false
+        }
+        fun requestStationary(input: AndroidReportCandidateInput = stationaryInput()): String =
+            controller.requestStationaryReport(epoch, input, image)
+        fun stationaryInput() = AndroidReportCandidateInput(
+            depth = TrackedObjectDepth(
+                frameId = 1L,
+                timestampMs = 900L,
+                trackId = "stationary-detection",
+                className = "damaged_tactile_block",
+                detectionConfidence = 0.9f,
+                bboxNorm = RectNorm(0.2f, 0.3f, 0.4f, 0.2f),
+                polygonNorm = emptyList(),
+                maskAreaNorm = 0.08f,
+                centerNorm = Point2(0.4f, 0.4f),
+                bottomContactNorm = null,
+                source = DepthSource.ARCORE_RAW_DEPTH,
+                zDistanceM = 1.1f,
+                rayDistanceM = null,
+                groundDistanceM = null,
+                riskDistanceM = 1.0f,
+                validSampleCount = 40,
+                validSampleRatio = 0.8f,
+                depthMedianM = 1.1f,
+                depthP20M = 1.0f,
+                depthIqrM = 0.1f,
+                trend = Trend.STABLE,
+                approachScore = 0f,
+                approachSpeedMps = null,
+                timeToCollisionMs = null,
+                confidence = DepthConfidenceBreakdown(1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f),
+                userFacing = UserFacingDepth(null, MessageLevel.NONE, null),
+            ),
+            location = TrustedLocation(37.0, 127.0, 8f, 800L),
+            modelKey = "custom_tactile",
+            sourceModel = "android/custom_tactile",
+            runtimeMode = "android",
+            modelConfigSha256 = null,
+            modelVersion = null,
+            sourceCommit = "unverified",
+            threshold = 0.35f,
+            capturedAtMs = 900L,
+            requestElapsedRealtimeMs = 900L,
+            reporterUserId = ACTOR,
+            traceId = "stationary-capture",
+            deviceGateAllowsReports = true,
+            coordinateGateStatus = "pass",
+            capturedAtElapsedRealtimeMs = 900L,
+        )
         fun publish() {
             val operation = requireNotNull(GatewaySessionProcessCoordinator.beginOperation())
-            val session = GatewayFieldSession.verified(ORIGIN, ACTOR, "walksafe_field_session=candidate-test-cookie-0000000001", Long.MAX_VALUE)
+            val session = GatewayFieldSession.backendAccountDeviceSession(
+                gatewayBaseUrl = ORIGIN,
+                binding = BackendAccountDeviceCookieBinding(ACTOR, 7L, 1L, "device-candidate", WALK, Long.MAX_VALUE),
+                cookiePair = "walksafe_field_session=candidate-test-cookie-0000000001",
+                expiresAtEpochMs = Long.MAX_VALUE,
+            )
             assertTrue(GatewaySessionProcessCoordinator.publishVerified(operation, session, FirstRunOnboardingPolicy.initialEmailAccount(7L)))
         }
         fun context() = ExplicitReportConfirmationContext(WALK, 2L, ACTOR, "a".repeat(64), GatewaySessionProcessCoordinator.snapshot().generation)
@@ -254,20 +447,26 @@ class ReportCandidateControllerTest {
         fun runMain() { while (main.isNotEmpty()) main.removeFirst().invoke() }
         override fun enqueue(expectedReporterActorId: String, metadataUtf8: ByteArray, imageJpeg: ByteArray, priority: ReportQueuePriority,
             walkSessionId: String, consentReceiptSha256: String, accountGeneration: Long?): QueuedReport? {
-            events.add("queue"); queuedImage = imageJpeg.copyOf(); ownedQueuedImage = imageJpeg; ownedQueuedMetadata = metadataUtf8
+            events.add("queue")
+            queuedImage = imageJpeg.copyOf()
+            queuedMetadata = metadataUtf8.copyOf()
+            ownedQueuedImage = imageJpeg
+            ownedQueuedMetadata = metadataUtf8
             if (queueThrows) throw IllegalStateException("storage failed")
             if (!returnQueued) return null
             val payload = requireNotNull(FrozenReportPayload.freeze(WALK, metadataUtf8, imageJpeg))
             returnedPayload = payload
             return QueuedReport(payload, priority, expectedReporterActorId, walkSessionId, consentReceiptSha256, 1_000L, 2_000L, accountGeneration)
+                .also { queuedReport = it }
         }
         override fun reportPermissionsAllowWork() = permission
-        override fun currentRuntimeEpochOrNull() = epoch
-        override fun isRuntimeEpochCurrent(epoch: WalkRuntimeEpoch) = this.epoch == epoch
+        override fun currentRuntimeEpochOrNull() = epoch.takeIf { !stationary }
+        override fun isRuntimeEpochCurrent(epoch: WalkRuntimeEpoch) = currentRuntimeEpochOrNull() == epoch
+        override fun stationaryReportIsCurrent(epoch: WalkRuntimeEpoch) = stationary && this.epoch == epoch
         override fun currentReporterUserId() = actor
         override fun walkSafetyOutputsAllowed() = safety
         override fun requireReporterUserId(reason: String) = actor == ACTOR
-        override fun approvedQueueOriginOrNull(origin: String) = origin.takeIf { it == ORIGIN }
+        override fun approvedQueueOriginOrNull(origin: String) = origin.takeIf { originApproved && it == ORIGIN }
         override fun isCurrentFrameGeneration(generation: Int, expectedWalkEpoch: WalkRuntimeEpoch?) = frameCurrent
         override fun runtimeMetricAllowsWork(expectedGeneration: Long?): Boolean { events.add("metric"); return metricCurrent }
         override fun runtimeMetricGeneration() = 1L
@@ -295,6 +494,8 @@ class ReportCandidateControllerTest {
         override fun postDelayed(action: () -> Unit, delayMs: Long) { timers.add(action to delayMs) }
     }
     private companion object {
+        const val AWAITING_DISCLOSURE = "reportCandidate=awaiting:explicit_transfer_disclosure"
+        const val AWAITING_CONFIRMATION = "reportCandidate=awaiting:explicit_transfer_confirmation"
         const val METRIC_UNAVAILABLE_NOTICE =
             "거리 측정이 준비되지 않아 신고를 저장하지 않았습니다. 기기 점검을 완료한 뒤 다시 신고해 주세요."
         const val ACTOR = "walker-1"

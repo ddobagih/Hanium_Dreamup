@@ -41,6 +41,7 @@ internal class DestinationGuidancePanel(
         val onPause: () -> Unit = {},
         val onTouchGuard: () -> Unit = {},
         val onRecognitionDisplay: () -> Unit = {},
+        val onStationaryReport: () -> Unit = {},
     )
 
     val voiceReportButton = Button(context).apply {
@@ -223,6 +224,9 @@ internal class DestinationGuidancePanel(
     val nativeGuidancePauseButton = style.accessiblePriorityUserButton("일시정지", onClick = actions.onPause)
     val guidanceTouchGuardButton = style.accessiblePriorityUserButton("터치 오작동 방지", onClick = actions.onTouchGuard)
     val guidanceRecognitionButton = style.accessiblePriorityUserButton("인식 현황 보기", onClick = actions.onRecognitionDisplay)
+    val stationaryReportButton = style.accessiblePriorityUserButton("점자블록 신고 촬영", onClick = actions.onStationaryReport).apply {
+        visibility = View.GONE
+    }
 
     init {
         listOf(nativeGuidanceVoiceButton, nativeGuidancePauseButton, nativeGuidanceCancelButton,
@@ -246,6 +250,7 @@ internal class DestinationGuidancePanel(
         nativeGuidanceCancelButton,
         guidanceTouchGuardButton,
         guidanceRecognitionButton,
+        stationaryReportButton,
         nativeGuidanceDestinationText,
         nativeGuidanceStatusText,
         nativeGuidanceMeasurementText,
