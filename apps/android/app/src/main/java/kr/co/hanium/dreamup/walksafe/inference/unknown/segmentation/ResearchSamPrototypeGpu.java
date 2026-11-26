@@ -86,10 +86,10 @@ final class ResearchSamPrototypeGpu implements AutoCloseable {
     private int reduce, merge, tilesUniform, count, maxWeights, outputOffset;
     private String renderer;
 
-    static ResearchSamPrototypeGpu open() {
+    static ResearchSamPrototypeGpu open(boolean prototypeRequested) {
         var gpu = new ResearchSamPrototypeGpu();
         try {
-            gpu.init();
+            gpu.init(prototypeRequested);
             return gpu;
         } catch (RuntimeException | LinkageError ex) {
             gpu.close();
@@ -97,7 +97,7 @@ final class ResearchSamPrototypeGpu implements AutoCloseable {
         }
     }
 
-    private void init() {
+    private void init(boolean prototypeRequested) {
         if (!EGL_NO_CONTEXT.equals(eglGetCurrentContext())) throw new Unavailable("EGL thread already owns a context");
         display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (EGL_NO_DISPLAY.equals(display) || !eglInitialize(display, null, 0, null, 0)) throw eglFailure("initialize");
@@ -118,6 +118,7 @@ final class ResearchSamPrototypeGpu implements AutoCloseable {
         glGetIntegerv(GL_MINOR_VERSION, version, 0);
         if (major < 3 || (major == 3 && version[0] < 1)) throw new Unavailable("OpenGL ES 3.1 compute not supported");
         renderer = glGetString(GL_RENDERER);
+        if (!prototypeRequested) return;
         reduce = program(REDUCE);
         merge = program(MERGE);
         tilesUniform = glGetUniformLocation(merge, "tiles");
@@ -157,6 +158,7 @@ final class ResearchSamPrototypeGpu implements AutoCloseable {
         if (count == 0) return;
         packed.flip();
         spans.flip();
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, PROTO, buffers[PROTO]);
         int tiles = Math.max(1, (maxWeights + TILE_CELLS - 1) / TILE_CELLS);
         upload(OCCUPANCY, Math.max(BYTES_PER_WEIGHT, packed.remaining()), packed.hasRemaining() ? packed : null);
         upload(SPANS, spans.remaining(), spans);
@@ -208,7 +210,7 @@ final class ResearchSamPrototypeGpu implements AutoCloseable {
     }
     private static ByteBuffer bytes(int size) { return ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder()); }
 
-    private static int program(String source) {
+    static int program(String source) {
         int shader = glCreateShader(GL_COMPUTE_SHADER);
         int result = glCreateProgram();
         int[] status = new int[1];
@@ -232,14 +234,14 @@ final class ResearchSamPrototypeGpu implements AutoCloseable {
 
     private static Unavailable eglFailure(String where) { return new Unavailable("EGL " + where + " 0x" + Integer.toHexString(eglGetError())); }
 
-    private static void checked(String where) {
+    static void checked(String where) {
         int error = glGetError();
         if (error != GL_NO_ERROR) throw new Unavailable("GLES " + where + " 0x" + Integer.toHexString(error));
     }
 
     @Override public void close() {
         if (bound) {
-            glDeleteBuffers(buffers.length, buffers, 0);
+            if (reduce != 0 && merge != 0) glDeleteBuffers(buffers.length, buffers, 0);
             if (reduce != 0) glDeleteProgram(reduce);
             if (merge != 0) glDeleteProgram(merge);
             eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

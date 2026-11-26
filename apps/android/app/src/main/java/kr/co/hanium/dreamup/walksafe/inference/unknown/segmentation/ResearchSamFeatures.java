@@ -22,7 +22,8 @@ final class ResearchSamFeatures {
 
     static Rows compute(List<InstanceMask> pool, int rgbCount, Mat bgr, float[] detections,
                         float[] prototypes, float[] protoMean, float[] protoStd,
-                        float[] rgbPlane, float[] contextPlane, ResearchSamPrototypeGpu gpu) {
+                        float[] rgbPlane, float[] contextPlane, ResearchSamPrototypeGpu gpu,
+                        ResearchSamDistributionGpu distribution) {
         long start = System.nanoTime();
         int count = pool.size();
         float[][] whole = new float[rgbCount][SCENE];
@@ -52,10 +53,14 @@ final class ResearchSamFeatures {
                 frame.prototype(mask, detections, row, gpu);
                 start = System.nanoTime();
                 prototypeNanos += start - stage;
-                frame.plane(mask, rgbPlane, row, SHARED);
-                frame.plane(mask, contextPlane, row, SHARED + 10);
-                stage = System.nanoTime();
-                distributionNanos += stage - start;
+                if (distribution == null) {
+                    frame.plane(mask, rgbPlane, row, SHARED);
+                    frame.plane(mask, contextPlane, row, SHARED + 10);
+                    stage = System.nanoTime();
+                    distributionNanos += stage - start;
+                } else {
+                    stage = start;
+                }
                 frame.clear(mask);
                 start = System.nanoTime();
                 baseNanos += start - stage;
@@ -63,6 +68,19 @@ final class ResearchSamFeatures {
             if (gpu != null) {
                 gpu.flush();
                 prototypeNanos += System.nanoTime() - start;
+            }
+            if (distribution != null) {
+                start = System.nanoTime();
+                distribution.begin(rgbPlane, contextPlane, frame.w, frame.h, SHARED);
+                for (int i = 0; i < count; i++) {
+                    Mask mask = frame.masks[i];
+                    float[] row = semantic[i];
+                    distribution.append(mask.words, mask.t, mask.firstWord, mask.stride, mask.area, row);
+                    frame.outerPlane(mask, rgbPlane, row, SHARED);
+                    frame.outerPlane(mask, contextPlane, row, SHARED + 10);
+                }
+                distribution.flush();
+                distributionNanos = System.nanoTime() - start;
             }
         }
         return new Rows(whole, semantic, baseNanos, prototypeNanos, distributionNanos);
@@ -402,6 +420,38 @@ final class ResearchSamFeatures {
                 out[base + 8] = m;
                 out[base + 9] = (float) Math.sqrt(sum(samples, a.area, holes, true, m) / holes);
             }
+        }
+
+        /** Same row-major float32 reduction as CPU plane(), without sampling the interior. */
+        void outerPlane(Mask a, float[] plane, float[] out, int base) {
+            int width = a.r - a.l;
+            int holes = width * (a.b - a.t) - a.area;
+            float mean, std = 0f;
+            if (holes == 0 && width == w) {
+                mean = sum(plane, a.t * w, a.area, false, 0) / a.area;
+            } else {
+                int count = 0;
+                for (int y = a.t; y < a.b; y++) {
+                    int row = y * w;
+                    if (holes == 0) {
+                        System.arraycopy(plane, row + a.l, samples, count, width);
+                        count += width;
+                    } else {
+                        for (int x = a.next(y, a.l, false); x < a.r;) {
+                            int end = a.next(y, x, true);
+                            System.arraycopy(plane, row + x, samples, count, end - x);
+                            count += end - x;
+                            x = a.next(y, end, false);
+                        }
+                    }
+                }
+                mean = sum(samples, 0, count, false, 0) / count;
+                if (holes != 0) std = (float) Math.sqrt(sum(samples, 0, count, true, mean) / count);
+            }
+            if (!Float.isFinite(mean) || !Float.isFinite(std))
+                throw new ResearchSamPrototypeGpu.Unavailable("Non-finite CPU exterior distribution");
+            out[base + 8] = mean;
+            out[base + 9] = std;
         }
 
         void clear(Mask a) {

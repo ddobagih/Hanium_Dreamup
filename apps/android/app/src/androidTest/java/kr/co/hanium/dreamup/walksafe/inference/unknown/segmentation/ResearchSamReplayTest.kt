@@ -28,17 +28,18 @@ class ResearchSamReplayTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val rows = JSONArray()
         val backend = arguments.getString("fastSamTemporalReplayBackend") ?: "cpu"
-        check(backend == "cpu" || backend == "gpu")
-        val gpu = backend == "gpu"
-        if (gpu) verifyPrototypeMoments()
+        val mode = ResearchSamProcessor.GpuMode.parse(if (backend == "gpu") "prototype" else backend)
+        if (mode.prototype) verifyPrototypeMoments()
         val directory = context.filesDir
         var observedFrames = 0
         var lastClip = -1
         var lastTimestamp = 0L
         var renderer = "CPU"
-        ResearchSamProcessor.load(context.assets, gpu).use { processor ->
-            renderer = processor.prototypeRenderer()
-            check(!gpu || processor.usesGpuPrototype()) { "GPU requested but OpenGL ES compute is unavailable; see WalkSafeSamTemporal" }
+        ResearchSamProcessor.load(context.assets, mode).use { processor ->
+            renderer = processor.gpuRenderer()
+            check(mode == ResearchSamProcessor.GpuMode.CPU || renderer != "CPU") {
+                "GPU requested but OpenGL ES compute is unavailable; see WalkSafeSamTemporal"
+            }
             val image = Mat()
             try {
                 DataInputStream(BufferedInputStream(GZIPInputStream(File(directory, "fastsam-temporal-replay.bin.gz").inputStream()), 131_072)).use { data ->
@@ -72,7 +73,11 @@ class ResearchSamReplayTest {
                             val result = processor.observe(timestamp, image, detections, prototypes, started)
                             val total = System.nanoTime() - started
                             val pool = FastSamDecoder().decodeResearch(detections, prototypes, w, h)
-                            check(!gpu || result.gpuPrototype() || result.semanticCount() == 0) { "GPU fallback during replay" }
+                            check(result.semanticCount() == 0 || (mode.prototype == result.gpuPrototype() &&
+                                mode.distribution == result.gpuDistribution() && mode.forest == result.gpuForest())) {
+                                "Unexpected backend during $mode replay: prototype=${result.gpuPrototype()}, " +
+                                    "distribution=${result.gpuDistribution()}, forest=${result.gpuForest()}"
+                            }
                             observedFrames++
                             row.put("counts", JSONArray(listOf(result.rawCount(), result.rgbCount(), result.semanticCount())))
                                 .put("pool", JSONArray(pool.masks().map { mask ->
@@ -82,6 +87,8 @@ class ResearchSamReplayTest {
                                     JSONArray(listOf(mask.anchorIndex(), mask.maskLeft(), mask.maskTop(),
                                         mask.maskRightExclusive(), mask.maskBottomExclusive(), mask.area(), hex(mask.copyPackedBits())))
                                 })).put("prototype_backend", if (result.gpuPrototype()) "GLES31" else "CPU")
+                                .put("distribution_backend", if (result.gpuDistribution()) "GLES31" else "CPU")
+                                .put("semantic_rf_backend", if (result.gpuForest()) "GLES31" else "CPU")
                                 .put("timing_ns", JSONObject(mapOf("total" to total, "decode" to result.decodeNs(),
                                     "rgb_head" to result.planeNs(), "context_head" to result.contextNs(), "features" to result.baseNs(),
                                     "prototype" to result.prototypeNs(), "distribution" to result.distributionsNs(), "rf" to result.rankNs(),
@@ -100,7 +107,12 @@ class ResearchSamReplayTest {
             } finally { image.release() }
         }
         check(observedFrames > 0 && (0 until rows.length()).any { rows.getJSONObject(it).getJSONArray("boxes").length() > 0 })
-        val file = if (gpu) "fastsam-temporal-replay-result-gpu.json" else "fastsam-temporal-replay-result.json"
+        val suffix = when (mode) {
+            ResearchSamProcessor.GpuMode.CPU -> ""
+            ResearchSamProcessor.GpuMode.PROTOTYPE -> "-gpu"
+            else -> "-$backend"
+        }
+        val file = "fastsam-temporal-replay-result$suffix.json"
         File(directory, file).writeText(JSONObject()
             .put("device", Build.MODEL).put("abi", Build.SUPPORTED_ABIS.first())
             .put("prototype_renderer", renderer).put("rows", rows).toString())
@@ -114,7 +126,7 @@ class ResearchSamReplayTest {
         val occupancy = FloatArray(cells)
         val actual = Array(19) { FloatArray(64) }
         val expected = Array(19) { FloatArray(64) }
-        ResearchSamPrototypeGpu.open().use { gpu ->
+        ResearchSamPrototypeGpu.open(true).use { gpu ->
             gpu.begin(prototype, cells, 0)
             for (i in actual.indices) {
                 for (p in occupancy.indices) occupancy[p] = when (i) {

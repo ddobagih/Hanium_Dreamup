@@ -19,27 +19,62 @@ final class ResearchSamProcessor implements AutoCloseable {
     private final Mat bgrSource = new Mat(), bgr = new Mat(), gray = new Mat();
     private final Mat graySource = new Mat();
     private byte[] packedBgr = new byte[0];
-    private ResearchSamPrototypeGpu gpu;
+    enum GpuMode {
+        CPU(false, false, false), PROTOTYPE(true, false, false), DISTRIBUTION(false, true, false),
+        FOREST(false, false, true), EXPANDED(true, true, true);
 
-    static ResearchSamProcessor load(AssetManager assets, boolean gpuRequested) throws IOException {
+        final boolean prototype, distribution, forest;
+        GpuMode(boolean prototype, boolean distribution, boolean forest) {
+            this.prototype = prototype;
+            this.distribution = distribution;
+            this.forest = forest;
+        }
+
+        static GpuMode parse(String mode) { return valueOf(mode.toUpperCase(java.util.Locale.ROOT)); }
+    }
+
+    private ResearchSamPrototypeGpu context;
+    private ResearchSamPrototypeGpu prototype;
+    private ResearchSamDistributionGpu distribution;
+    private ResearchSamForestGpu semanticForest;
+
+    static ResearchSamProcessor load(AssetManager assets, GpuMode mode) throws IOException {
         // OpenCV must be loaded before constructing any Mat.
         var processor = new ResearchSamProcessor(ResearchSamAssets.get(assets));
-        if (gpuRequested) {
-            try { processor.gpu = ResearchSamPrototypeGpu.open(); }
-            catch (ResearchSamPrototypeGpu.Unavailable | LinkageError ex) { processor.useCpu(ex); }
+        if (mode != GpuMode.CPU) {
+            try {
+                processor.context = ResearchSamPrototypeGpu.open(mode.prototype);
+                if (mode.prototype) processor.prototype = processor.context;
+                if (mode.distribution) processor.distribution = ResearchSamDistributionGpu.open();
+                if (mode.forest) processor.semanticForest = ResearchSamForestGpu.open(processor.assets.semantic);
+            } catch (ResearchSamPrototypeGpu.Unavailable | LinkageError ex) {
+                processor.useCpu(ex);
+            }
         }
         return processor;
     }
 
-    boolean usesGpuPrototype() { return gpu != null; }
-    String prototypeRenderer() { return gpu == null ? "CPU" : gpu.renderer(); }
+    String gpuRenderer() { return context == null ? "CPU" : context.renderer(); }
+
+    private void closeGpu() {
+        if (semanticForest != null) {
+            semanticForest.close();
+            semanticForest = null;
+        }
+        if (distribution != null) {
+            distribution.close();
+            distribution = null;
+        }
+        prototype = null;
+        if (context != null) {
+            context.close();
+            context = null;
+        }
+    }
 
     private void useCpu(Throwable cause) {
-        if (gpu != null) {
-            gpu.close();
-            gpu = null;
-        }
-        Log.w("WalkSafeSamTemporal", "PROTOTYPE_GPU_UNAVAILABLE backend=CPU reason=" + cause.getMessage());
+        closeGpu();
+        Log.w("WalkSafeSamTemporal", "SHADOW_GPU_UNAVAILABLE backend=CPU reason=" + cause.getMessage());
     }
 
     private ResearchSamProcessor(ResearchSamAssets assets) { this.assets = assets; }
@@ -48,7 +83,7 @@ final class ResearchSamProcessor implements AutoCloseable {
                  int rawCount, int rgbCount, int semanticCount, long inputNs, long decodeNs, long planeNs,
                  long contextNs, long baseNs, long prototypeNs, long distributionsNs, long rankNs,
                  long selectionNs, long rgbPolicyNs, long extensionNs, long partsNs, long flowNs,
-                 boolean gpuPrototype) {}
+                 boolean gpuPrototype, boolean gpuDistribution, boolean gpuForest) {}
 
     Frame observation(long captureNs, int width, int height, int[] argb, float[] detections, float[] prototypes) {
         long start = System.nanoTime();
@@ -87,16 +122,28 @@ final class ResearchSamProcessor implements AutoCloseable {
         ResearchSamFeatures.Rows rows;
         try {
             rows = ResearchSamFeatures.compute(pool.masks(), pool.rgbCount(), image, detections, prototypes,
-                assets.protoMean, assets.protoStd, planes.rgb(), planes.context(), gpu);
+                assets.protoMean, assets.protoStd, planes.rgb(), planes.context(), prototype, distribution);
         } catch (ResearchSamPrototypeGpu.Unavailable | LinkageError ex) {
-            if (gpu == null) throw ex;
+            if (context == null) throw ex;
             useCpu(ex);
             rows = ResearchSamFeatures.compute(pool.masks(), pool.rgbCount(), image, detections, prototypes,
-                assets.protoMean, assets.protoStd, planes.rgb(), planes.context(), null);
+                assets.protoMean, assets.protoStd, planes.rgb(), planes.context(), null, null);
         }
+        boolean nonempty = !pool.masks().isEmpty();
+        boolean gpuPrototype = nonempty && prototype != null;
+        boolean gpuDistribution = nonempty && distribution != null;
         long rankStart = System.nanoTime();
         double[] whole = assets.whole.predict(rows.whole()), surface = assets.surface.predict(rows.whole());
-        double[] semantic = assets.semantic.predict(rows.semantic());
+        boolean gpuForest = nonempty && semanticForest != null;
+        double[] semantic;
+        try {
+            semantic = gpuForest ? semanticForest.predict(rows.semantic()) : assets.semantic.predict(rows.semantic());
+        } catch (ResearchSamPrototypeGpu.Unavailable | LinkageError ex) {
+            if (!gpuForest) throw ex;
+            useCpu(ex);
+            gpuForest = false;
+            semantic = assets.semantic.predict(rows.semantic());
+        }
         long rankEnd = System.nanoTime();
         List<InstanceMask> observations = policy.select(pool.masks(), pool.rawCount(), pool.rgbCount(),
             whole, surface, semantic, planes.rgb(), captureNs);
@@ -107,7 +154,7 @@ final class ResearchSamProcessor implements AutoCloseable {
             inputEnd - start, decodeEnd - inputEnd, planes.rgbNanos(), planes.contextNanos(), rows.baseNanos(),
             rows.prototypeNanos(), rows.distributionNanos(), rankEnd - rankStart, selectionEnd - rankEnd,
             policy.rgbPolicyNanos(), policy.semanticExtensionNanos(), policy.partsNanos(), System.nanoTime() - selectionEnd,
-            gpu != null && !pool.masks().isEmpty());
+            gpuPrototype, gpuDistribution, gpuForest);
     }
 
     List<ResearchSamFlow.Box> intermediate(long captureNs, int width, int height, byte[] luma) {
@@ -128,7 +175,7 @@ final class ResearchSamProcessor implements AutoCloseable {
 
     @Override public void close() {
         reset();
-        if (gpu != null) gpu.close();
+        closeGpu();
         graySource.release(); gray.release(); bgr.release(); bgrSource.release();
     }
 }

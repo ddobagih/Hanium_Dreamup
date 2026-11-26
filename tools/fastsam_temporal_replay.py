@@ -232,9 +232,15 @@ def compare(scratch):
     print(json.dumps(result, indent=2))
 
 
-def compare_backends(scratch):
+GPU_STAGES = ('prototype', 'distribution', 'semantic_rf')
+GPU_MODES = {'prototype': ('prototype',), 'distribution': ('distribution',),
+             'forest': ('semantic_rf',), 'expanded': GPU_STAGES}
+
+
+def compare_backends(scratch, mode):
     cpu = load(scratch / 'fastsam-temporal-replay-result.json')
-    gpu = load(scratch / 'fastsam-temporal-replay-result-gpu.json')
+    suffix = 'gpu' if mode == 'prototype' else mode
+    gpu = load(scratch / f'fastsam-temporal-replay-result-{suffix}.json')
     assert (cpu['device'], cpu['abi']) == (gpu['device'], gpu['abi'])
     assert cpu['prototype_renderer'] == 'CPU' and gpu['prototype_renderer'] != 'CPU'
     observations = gpu_observations = unions = 0
@@ -244,10 +250,13 @@ def compare_backends(scratch):
         assert [c[k] for k in keys] == [g[k] for k in keys]
         if c['observed_input']:
             observations += 1
-            if g['counts'][2] != 0:
-                assert g['prototype_backend'] == 'GLES31'
-                gpu_observations += 1
-            assert c['prototype_backend'] == 'CPU'
+            active = g['counts'][2] != 0
+            for stage in GPU_STAGES:
+                field = f'{stage}_backend'
+                expected = 'GLES31' if active and stage in GPU_MODES[mode] else 'CPU'
+                assert c.get(field, 'CPU') == 'CPU'
+                assert g.get(field, 'CPU') == expected, (mode, field, expected, g.get(field))
+            gpu_observations += active
             assert c['counts'] == g['counts'] and c['pool'] == g['pool']
             unions += len(c['observed_unions'])
             if c['observed_unions'] != g['observed_unions']:
@@ -255,11 +264,12 @@ def compare_backends(scratch):
         if c['boxes'] != g['boxes']:
             diff.append([c['clip'], c['index'], 'boxes'])
     assert gpu_observations > 0
-    result = dict(device=gpu['device'], abi=gpu['abi'], renderer=gpu['prototype_renderer'],
+    result = dict(mode=mode, device=gpu['device'], abi=gpu['abi'], renderer=gpu['prototype_renderer'],
         frames=len(gpu['rows']), observations=observations, gpu_observations=gpu_observations,
         cpu_observed_unions=unions, differences=diff,
         stage_ms_cpu=timings(cpu['rows']), stage_ms_gles=timings(gpu['rows']))
-    save(scratch / 'fastsam-temporal-backend-comparison.json', result)
+    output = 'fastsam-temporal-backend-comparison' if mode == 'prototype' else f'fastsam-temporal-backend-comparison-{mode}'
+    save(scratch / f'{output}.json', result)
     print(json.dumps(result, indent=2))
     if diff:
         raise SystemExit('CPU/GLES replay outputs differ')
@@ -272,11 +282,13 @@ if __name__ == '__main__':
     create.add_argument('research', type=Path)
     create.add_argument('scratch', type=Path)
     sub.add_parser('compare').add_argument('scratch', type=Path)
-    sub.add_parser('compare-backends').add_argument('scratch', type=Path)
+    backends = sub.add_parser('compare-backends')
+    backends.add_argument('scratch', type=Path)
+    backends.add_argument('--mode', choices=GPU_MODES, default='prototype')
     args = parser.parse_args()
     if args.action == 'prepare':
         prepare(args.research.resolve(), args.scratch.resolve())
     elif args.action == 'compare':
         compare(args.scratch.resolve())
     else:
-        compare_backends(args.scratch.resolve())
+        compare_backends(args.scratch.resolve(), args.mode)

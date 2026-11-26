@@ -45,7 +45,11 @@ val developmentReportQueue = providers.gradleProperty("developmentReportQueue").
 val developmentQuickStart = providers.gradleProperty("developmentQuickStart").orNull == "true"
 val developmentTrainingAudioAdvance = providers.gradleProperty("walksafe.trainingAudioAdvance").orNull == "true"
 val fastSamTemporalDiagnostics = providers.gradleProperty("walksafe.fastsamTemporalDiagnostics").orNull == "true"
-val fastSamTemporalGpu = providers.gradleProperty("walksafe.fastsamTemporalGpu").orNull == "true"
+val fastSamTemporalGpuMode = providers.gradleProperty("walksafe.fastsamTemporalGpuMode").orNull
+    ?: if (providers.gradleProperty("walksafe.fastsamTemporalGpu").orNull == "true") "prototype" else "cpu"
+require(fastSamTemporalGpuMode in setOf("cpu", "prototype", "distribution", "forest", "expanded")) {
+    "walksafe.fastsamTemporalGpuMode must be cpu, prototype, distribution, forest or expanded"
+}
 // Server command STT is separate from the local wake-word and device-check requirements.
 val serverSttEnabled = providers.gradleProperty("walksafe.serverSttEnabled")
     .map { it.toBooleanStrict() }
@@ -502,7 +506,7 @@ android {
         buildConfigField("boolean", "WALKSAFE_DEBUG_GATEWAY_ORIGIN_PINNED", "false")
         buildConfigField("boolean", "WALKSAFE_SERVER_STT_ENABLED", serverSttEnabled.get().toString())
         buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
-        buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_GPU", "false")
+        buildConfigField("String", "WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE", "\"cpu\"")
         buildConfigField("String", "WALKSAFE_PRODUCT_ROLE", "\"USER\"")
         buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "$reportQueueEnabled")
         buildConfigField(
@@ -588,8 +592,9 @@ android {
             buildConfigField("boolean", "DEVELOPMENT_QUICK_START", "$developmentQuickStart")
             buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS",
                 "${fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass}")
-            buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_GPU",
-                "${fastSamTemporalGpu && fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass}")
+            buildConfigField("String", "WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE",
+                buildConfigString(if (fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired &&
+                    !debugGuidanceStartBypass) fastSamTemporalGpuMode else "cpu"))
         }
         release {
             // The development report queue is DEBUG-gated at runtime; keep its build-time
@@ -629,7 +634,7 @@ android {
             buildConfigField("String", "WALKSAFE_BUILD_MARKER", "\"walkmate-mobilesam-v1.1\"")
             buildConfigField("boolean", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE", "false")
             buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
-            buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_GPU", "false")
+            buildConfigField("String", "WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE", "\"cpu\"")
         }
     }
 
@@ -970,9 +975,11 @@ tasks.register("verifyReleaseBuildConfigIsolation") {
             val generated = loader.loadClass("kr.co.hanium.dreamup.walksafe.BuildConfig")
             val fields = generated.fields.associateBy { it.name }
             listOf("DEBUG", "DEVELOPMENT_QUICK_START", "WALKSAFE_REPORT_QUEUE_ENABLED",
-                "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE").forEach { name ->
+                "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE",
+                "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS").forEach { name ->
                 check(!fields.getValue(name).getBoolean(null)) { "Release unexpectedly enables $name" }
             }
+            check(fields.getValue("WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE").get(null) == "cpu")
             check("DEVELOPMENT_QUICK_START_EMAIL" !in fields && "DEVELOPMENT_QUICK_START_PASSWORD" !in fields)
             check(fields.getValue("WALKSAFE_BUILD_MARKER").get(null) == "walksafe-release-v1")
             println("Verified compiled release BuildConfig isolation: kr.co.hanium.dreamup.walksafe")

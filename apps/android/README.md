@@ -47,12 +47,22 @@
 worker가 차 있으면 새 관측을 버리고 `busy_skips`에 기록한다. 추적 시각은 원래 촬영 시각이며
 0.65초 유효기간을 추적이나 작업 완료로 연장하지 않는다. 카메라의 원래 센서 픽셀 방향을 사용한다.
 
-비교용으로 `-Pwalksafe.fastsamTemporalGpu=true`도 주면 prototype의 가중 평균·분산만
-OpenGL ES 3.1 compute로 배치 처리한다. CPU의 동일한 `INTER_AREA` 마스크 영역과 분모를
-공유한다. 두 보조 헤드·분포/분위수·RF·부품·광류는 CPU에 유지한다. `prototype_ms`는
-CPU 준비, 전송과 동기 readback을 포함한다. 실제 백엔드는 `prototype_backend`로 확인한다.
-compute 초기화 또는 실행 실패 시 `PROTOTYPE_GPU_UNAVAILABLE`을 남기고 **계측만** CPU로 전환한다.
-이 옵션은 기본 꺼짐이며 GPU 사용이 더 빠르다는 뜻이 아니다.
+`-Pwalksafe.fastsamTemporalGpuMode=` 뒤에 아래 모드 중 하나를 지정한다. OpenGL ES 3.1 compute를
+사용하며 CUDA 의존성은 없다. 기존 `-Pwalksafe.fastsamTemporalGpu=true`는 `prototype`과 같다.
+
+| 모드 | GPU로 보내는 추가 후처리 |
+|---|---|
+| `cpu` (기본) | 없음 |
+| `prototype` | 마스크별 prototype 가중 평균·분산 |
+| `distribution` | RGB·context 평면의 마스크 안 평균·표준편차·분위수·비율 |
+| `forest` | semantic 랜덤 포레스트 트리 순회 |
+| `expanded` | 위 세 단계 모두 |
+
+마스크 리사이즈·ROI 외부 통계·보조 헤드 2개·나머지 포레스트·후보 선택·광류는 CPU에 남는다.
+semantic 포레스트는 GPU에서 고른 leaf의 원래 `double` 확률을 CPU에서 기존 트리 순서로 합산한다.
+`prototype_ms`, `distribution_ms`, `rf_ms`에는 해당 단계의 준비·전송·읽기 대기가 포함된다.
+실제 백엔드는 `prototype_backend`, `distribution_backend`, `semantic_rf_backend`를 확인한다.
+GPU 초기화 또는 실행 실패 시 `SHADOW_GPU_UNAVAILABLE`을 남기고 이후 계측을 CPU로 돌린다.
 
 이 경로는 기존 화면·장애물 경고·기기점검 결과에 출력하지 않는다. 계측 시간은
 `capture_to_shadow_ms`이며 화면 새로고침 시간 또는 실시간 보행 속도가 아니다.
@@ -64,9 +74,10 @@ compute 초기화 또는 실행 실패 시 `PROTOTYPE_GPU_UNAVAILABLE`을 남기
 `ResearchSamReplayTest`를 `-e fastSamTemporalReplay true`로 실행한다. 결과
 `fastsam-temporal-replay-result.json`을 같은 scratch에 복사한 뒤 `compare <scratch>`를 실행한다.
 이 시험은 카메라·로그인·FastSAM 본체 추론·음성을 실행하지 않는다.
-같은 앱/입력에서 `-e fastSamTemporalReplayBackend cpu`와 `gpu`를 순서대로 시험한다.
-GPU 모드는 폴백을 성공으로 세지 않는다. 두 결과(`fastsam-temporal-replay-result[-gpu].json`)를
-scratch에 모으면 `compare-backends <scratch>`가 원시 마스크·관측 union·박스 및 p50/p95를 비교한다.
+같은 앱/입력에서 `-e fastSamTemporalReplayBackend cpu`, `prototype`, `distribution`, `forest`,
+`expanded`를 실행할 수 있다. GPU 모드는 폴백을 성공으로 세지 않는다. 결과를 같은 디렉터리에 모으면
+`compare-backends <scratch> --mode <mode>`가 CPU 기준 원시 마스크·관측 union·박스와 단계별 p50/p95를
+비교한다. `gpu`는 이전 `prototype` 재생 인자다.
 
 ## 2026-10-10 책임과 테스트 경계
 

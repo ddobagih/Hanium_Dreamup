@@ -218,6 +218,14 @@ final class ResearchSamAssets {
             }
         }
 
+        int columns() { return columns; }
+        int treeCount() { return trees.length; }
+        int nodeCount(int tree) { return trees[tree].left.length; }
+        int left(int tree, int node) { return trees[tree].left[node]; }
+        int right(int tree, int node) { return trees[tree].right[node]; }
+        int feature(int tree, int node) { return trees[tree].feature[node]; }
+        double value(int tree, int node) { return trees[tree].value[node]; }
+
         double[] predict(float[][] features) {
             double[] result = new double[features.length];
             for (int i = 0; i < features.length; i++) {
