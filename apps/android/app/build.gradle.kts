@@ -434,23 +434,12 @@ val verifyBundledVoskModelAssetsRegression by tasks.registering {
     }
 }
 
-val verifyMobileSamAssets by tasks.registering {
-    doLast {
-        listOf("mobile_sam_encoder.onnx", "mobile_sam_decoder.onnx", "mobile_sam_manifest.json").forEach {
-            check(file("src/mobileSam/assets/models/mobilesam/$it").isFile) {
-                "MobileSAM asset $it is missing. See src/mobileSam/README.md for the export command."
-            }
-        }
-    }
-}
-
 tasks.configureEach {
     if (name == "preReleaseBuild") dependsOn(validateWalkSafeSourceCommit)
-    if (name == "mergeDebugAssets" || name == "mergeReleaseAssets" || name == "mergeMobileSamAssets") {
+    if (name == "mergeDebugAssets" || name == "mergeReleaseAssets") {
         dependsOn(verifyBundledVoskModelAssets)
         dependsOn(verifyWhisperWakeAssets)
     }
-    if (name == "mergeMobileSamAssets") dependsOn(verifyMobileSamAssets)
 }
 
 // These host regressions use inert Android SDK views/logging, not a real Android runtime.
@@ -626,22 +615,8 @@ android {
                 "proguard-rules.pro"
             )
         }
-        create("mobileSam") {
-            initWith(getByName("debug"))
-            applicationIdSuffix = ".mobilesam"
-            versionNameSuffix = "-mobilesam-v1.1"
-            matchingFallbacks += "debug"
-            buildConfigField("String", "WALKSAFE_BUILD_MARKER", "\"walkmate-mobilesam-v1.1\"")
-            buildConfigField("boolean", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE", "false")
-            buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
-            buildConfigField("String", "WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE", "\"cpu\"")
-        }
     }
 
-    if (providers.gradleProperty("mobileSamDeviceTests").orNull == "true") {
-        testBuildType = "mobileSam"
-    }
-    sourceSets.getByName("mobileSam").kotlin.directories.add("src/debug/java")
     sourceSets.getByName("androidTest").assets.srcDir("../../../contracts/test-vectors")
     if (fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass) {
         sourceSets.getByName("debug").assets.srcDir("src/fastsamTemporal/assets")
@@ -937,7 +912,6 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
 }
 
 dependencies {
-    "mobileSamImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.30.0")
     implementation("com.google.ar:core:1.54.0")
     implementation("androidx.activity:activity:1.7.0")
     implementation("androidx.camera:camera-camera2:1.6.1")
