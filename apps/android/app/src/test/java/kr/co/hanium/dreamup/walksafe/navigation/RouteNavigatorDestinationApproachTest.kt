@@ -341,7 +341,7 @@ class RouteNavigatorDestinationApproachTest {
             val navigator = navigator(guide = WalkingRouteGuidePoint(0, point(195.0), null, 195, 5, turnType = code))
             walk(navigator)
             for (at in 71_000L..76_000L step 1_000L) {
-                val before = sample(navigator, 192.0, at, accuracyM = 3f, heading = 90.0)
+                val before = sample(navigator, 190.0, at, accuracyM = 3f, heading = 90.0)
                 assertFalse("code=$code at=$at", before.arrivalCandidate)
                 assertFalse(navigator.confirmArrival().arrived)
             }

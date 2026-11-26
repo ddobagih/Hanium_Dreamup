@@ -1699,10 +1699,12 @@ class RouteNavigator(
         val remainingRouteM = progressDistanceM?.let { (currentRoute.summary.distanceM - it).coerceAtLeast(0.0) }
         val nearRouteEnd = remainingRouteM != null &&
             remainingRouteM <= maxOf(20.0, config.arrivalRadiusM + location.accuracyM)
+        // Keep the measured point inside the arrival radius, but leave a half-accuracy
+        // margin instead of requiring the entire reported accuracy radius to fit.
         val authoritativeArrivalEvidence = !navigationOnlyPosition && nearRouteEnd &&
             !hasUnpassedProtectedGuide(currentRoute) &&
             location.accuracyM <= config.arrivalMaxAccuracyM &&
-            remainingToDestinationM + location.accuracyM <= config.arrivalRadiusM
+            remainingToDestinationM + location.accuracyM * 0.5 <= config.arrivalRadiusM
         val currentStepProgressM = stepProgressM?.takeIf { it.isFinite() && it >= 0.0 }
         val stepDeltaM = currentStepProgressM?.let { current -> lastStepProgressM?.let { current - it } }
         currentStepProgressM?.let { lastStepProgressM = it }

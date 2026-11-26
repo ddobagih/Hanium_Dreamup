@@ -55,12 +55,17 @@ class RouteNavigatorJourneyScenarioTest {
         journey.confirmAndAssertEnded()
     }
 
-    @Test fun theAccuracyDiskMustFitInsideTheArrivalRadiusForTheWholeDwell() {
-        for ((distanceFromEnd, expected) in listOf(9.01 to false, 8.99 to true)) {
+    @Test fun arrivalAllowsTheHalfAccuracyMarginButStillRejectsCoarseFixes() {
+        val cases = listOf(
+            Triple(3f, 10.51, false), Triple(3f, 10.49, true),
+            Triple(10f, 7.01, false), Triple(10f, 6.99, true),
+            Triple(11f, 0.0, false),
+        )
+        for ((accuracy, distanceFromEnd, expected) in cases) {
             val journey = Journey(listOf(point(0.0), point(100.0)), 11)
             repeat(4) { index ->
-                val update = journey.at(100.0 - distanceFromEnd, afterMs = 1_000L, accuracyM = 3f)
-                assertEquals("distance=$distanceFromEnd sample=$index", expected && index == 3, update.arrivalCandidate)
+                val update = journey.at(100.0 - distanceFromEnd, afterMs = 1_000L, accuracyM = accuracy)
+                assertEquals("accuracy=$accuracy distance=$distanceFromEnd sample=$index", expected && index == 3, update.arrivalCandidate)
                 assertFalse(update.arrived)
                 assertTrue(journey.navigator.hasRoute())
             }
@@ -82,8 +87,8 @@ class RouteNavigatorJourneyScenarioTest {
             assertFalse(duplicate.arrived)
         }
         assertNull(journey.navigator.pendingDecisionToken())
-        // Walk ten metres back and return at 2 m/s; do not inject an impossible position jump.
-        assertFalse(journey.at(90.0, afterMs = 5_000L).arrivalCandidate)
+        // Retreat beyond the relaxed arrival boundary without injecting a position jump.
+        assertFalse(journey.at(89.0, afterMs = 5_000L).arrivalCandidate)
         assertNotNull(journey.navigator.currentAcceptedRouteMatchFor(journey.now))
         assertFalse(journey.at(100.0, afterMs = 5_000L).arrivalCandidate)
         repeat(2) { assertFalse(journey.at(100.0, afterMs = 1_000L).arrivalCandidate) }
