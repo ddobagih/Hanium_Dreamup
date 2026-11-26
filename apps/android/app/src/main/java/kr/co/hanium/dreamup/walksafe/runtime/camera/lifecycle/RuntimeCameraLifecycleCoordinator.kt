@@ -46,9 +46,10 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
         if (pendingSessionStartAfterInstall) pendingSessionStartAfterInstall = false
     }
 
-    fun startDepthSession() {
+    fun startDepthSession(preparedPairEpoch: WalkRuntimeEpoch? = null) {
         if (!admission.firstRunComplete()) return
         if (!admission.runtimeActive()) return
+        if (preparedPairEpoch != null && !walk().isRuntimeEpochCurrent(preparedPairEpoch)) return
         if (!admission.requireStartupConfirmation()) return
         if (arOwner.observe().session != null) {
             presentation.status("ARCore Depth 실행 중", "이미 session이 시작돼 있습니다.")
@@ -62,13 +63,14 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
             requestArCoreAvailabilityRecheck(requestGeneration, lifecycleGeneration)
             return
         }
-        continueDepthSessionStart(availability)
+        continueDepthSessionStart(availability, preparedPairEpoch)
     }
 
     fun requestArCoreAvailabilityRecheck(
         requestGeneration: Int,
         lifecycleGeneration: Int,
     ) {
+        val expectedEpoch = walk().currentRuntimeEpochOrNull() ?: return
         admission.arCoreSupported = false
         arCoreAvailabilityCheckPending = true
         presentation.startAction("ARCore 지원 확인 중", false)
@@ -77,6 +79,7 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
             if (isArCoreAvailabilityCallbackCurrent(requestGeneration, lifecycleGeneration)) {
                 arCoreAvailabilityCheckPending = false
                 when {
+                    !walk().isRuntimeEpochCurrent(expectedEpoch) -> Unit
                     arOwner.observe().session != null || admission.fallbackRequested -> Unit
                     !admission.cameraPermission() -> {
                         presentation.startAction("ARCore Depth 시작", true)
@@ -129,20 +132,56 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
         )
     }
 
-    fun continueDepthSessionStart(availability: ArCoreApk.Availability) {
+    fun continueDepthSessionStart(
+        availability: ArCoreApk.Availability,
+        preparedPairEpoch: WalkRuntimeEpoch? = null,
+    ) {
         if (!admission.firstRunComplete()) return
-        if (!admission.runtimeActive()) return
+        if (!admission.runtimeActive() || admission.finishing() || admission.destroyed()) return
         val runtimeWalkEpoch = walk().currentRuntimeEpochOrNull() ?: return
+        if (preparedPairEpoch != null && preparedPairEpoch != runtimeWalkEpoch) return
         if (
             admission.otherCameraOwnerBlocksStart() ||
             arOwner.observe().session != null ||
             arOwner.observe().purpose != nonePurpose
         ) return
         val gate = resolveArCoreStartGate(availability)
-        if (
+        val forceFallback =
             gate == ArCoreStartGate.READY &&
-            platform.consumeForcedCameraFallback()
+                platform.consumeForcedCameraFallback()
+        val startArCore = gate == ArCoreStartGate.READY && !forceFallback
+        if (
+            startArCore &&
+            (admission.fallbackRequested ||
+                admission.fallbackRunning ||
+                admission.fallbackCleanupPending ||
+                admission.fallbackHasCamera)
         ) {
+            val expectedEpoch = runtimeWalkEpoch
+            val expectedLifecycleGeneration = admission.feedbackGeneration()
+            renderer.stopFallback(
+                updateUi = false,
+                onReleased = {
+                    if (
+                        admission.feedbackGeneration() == expectedLifecycleGeneration &&
+                        walk().isRuntimeEpochCurrent(expectedEpoch) &&
+                        admission.runtimeActive()
+                    ) {
+                        continueDepthSessionStart(availability)
+                    }
+                },
+            )
+            return
+        }
+        // Only a same-stack caller can carry forward a successful check. Both callbacks
+        // reach this boundary without one, after the currentness and camera-owner checks.
+        if (
+            gate != ArCoreStartGate.RETRY_LATER &&
+            (startArCore || !admission.fallbackRequested) &&
+            preparedPairEpoch == null &&
+            !admission.requirePreparedPair(runtimeWalkEpoch)
+        ) return
+        if (forceFallback) {
             admission.arCoreSupported = false
             requestCameraFallbackStart(CameraFallbackStartReason.DEBUG_FORCED_SUPPORTED, availability)
             return
@@ -164,28 +203,6 @@ internal class RuntimeCameraLifecycleCoordinator<S : Any, P : Any, Q>(
                 )
                 return
             }
-        }
-        if (
-            admission.fallbackRequested ||
-            admission.fallbackRunning ||
-            admission.fallbackCleanupPending ||
-            admission.fallbackHasCamera
-        ) {
-            val expectedEpoch = walk().currentRuntimeEpochOrNull() ?: return
-            val expectedLifecycleGeneration = admission.feedbackGeneration()
-            renderer.stopFallback(
-                updateUi = false,
-                onReleased = {
-                    if (
-                        admission.feedbackGeneration() == expectedLifecycleGeneration &&
-                        walk().isRuntimeEpochCurrent(expectedEpoch) &&
-                        admission.runtimeActive()
-                    ) {
-                        continueDepthSessionStart(availability)
-                    }
-                },
-            )
-            return
         }
         admission.arCoreSupported = true
 

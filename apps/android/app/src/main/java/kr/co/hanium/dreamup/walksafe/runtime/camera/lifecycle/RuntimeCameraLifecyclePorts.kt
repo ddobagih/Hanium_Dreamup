@@ -19,6 +19,7 @@ internal interface RuntimeCameraAdmission {
     fun destroyed(): Boolean
     fun feedbackGeneration(): Int
     fun otherCameraOwnerBlocksStart(): Boolean
+    fun requirePreparedPair(epoch: WalkRuntimeEpoch): Boolean
     val fallbackRequested: Boolean
     val fallbackRunning: Boolean
     val fallbackCleanupPending: Boolean

@@ -1198,6 +1198,8 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun destroyed() = isDestroyed
             override fun feedbackGeneration() = feedbackLifecycleGeneration
             override fun otherCameraOwnerBlocksStart() = runtimeCameraStartBlockedByAnotherOwner()
+            override fun requirePreparedPair(epoch: WalkRuntimeEpoch) =
+                walkRuntimeCameraAdmissionController.requirePreparedPair(epoch)
             override val fallbackRequested get() = cameraFallbackRequested
             override val fallbackRunning get() = cameraFallbackRunning
             override val fallbackCleanupPending get() = cameraFallbackCleanupPending
@@ -13738,7 +13740,8 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
     private fun startConfirmedRuntimeAfterCameraPermission() {
         if (!isWalkSessionRuntimeActive()) return
         if (!requireStartupCapabilityConfirmation()) return
-        if (!walkRuntimeCameraAdmissionController.requirePreparedPair()) return
+        val epoch = walkSessionLifecycle.currentRuntimeEpochOrNull() ?: return
+        if (!walkRuntimeCameraAdmissionController.requirePreparedPair(epoch)) return
         if (!cameraAnalysisFeaturesEnabled()) {
             startWalkSessionRuntimeWithoutCamera()
             return
@@ -13759,7 +13762,7 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
             startCameraFallbackSession(CameraFallbackStartReason.CAPABILITY_DISTANCE_UNAVAILABLE, availability)
             return
         }
-        startDepthSession()
+        startDepthSession(epoch)
     }
 
     private fun currentReporterUserId(): String? {
@@ -14047,7 +14050,8 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
             this@MainActivity.postLoginDeviceProbes.cameraCleanupPending ||
             postLoginDeviceProbes.hasCamera
 
-    private fun startDepthSession() = runtimeCameraLifecycle.startDepthSession()
+    private fun startDepthSession(preparedPairEpoch: WalkRuntimeEpoch) =
+        runtimeCameraLifecycle.startDepthSession(preparedPairEpoch)
 
     private fun invalidateArCoreAvailabilityRecheck() = runtimeCameraLifecycle.invalidateArCoreAvailabilityRecheck()
 

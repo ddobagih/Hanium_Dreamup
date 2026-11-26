@@ -27,6 +27,8 @@ import kr.co.hanium.dreamup.walksafe.navigation.WalkingRoute
 import kr.co.hanium.dreamup.walksafe.navigation.WalkingRouteRequest
 import kr.co.hanium.dreamup.walksafe.navigation.classifyNavigationBackendFailure
 import kr.co.hanium.dreamup.walksafe.navigation.formatDestinationDistance
+import kr.co.hanium.dreamup.walksafe.navigation.routeScopeDisclosureKo
+import kr.co.hanium.dreamup.walksafe.navigation.routeStartAnnouncementKo
 import kr.co.hanium.dreamup.walksafe.network.AndroidNavigationCancellation
 import kr.co.hanium.dreamup.walksafe.network.AndroidNavigationRequestCoordinator
 import kr.co.hanium.dreamup.walksafe.network.AndroidNavigationRequestEvent
@@ -2075,8 +2077,9 @@ internal class RouteAcquisitionController(
                                     routeNavigator.currentRouteId() == installedRouteId
                                 if (reason == "off_route") installedStartSpeech.clearPending() else {
                                     installedStartSpeech.install(
-                                        message = kr.co.hanium.dreamup.walksafe.navigation.routeStartAnnouncementKo(
+                                        message = routeStartAnnouncementKo(
                                             requestedDestinationName, route.summary.distanceM, true, route.priority),
+                                        scopeDisclosure = routeScopeDisclosureKo(route.priority),
                                         current = ::startAnnouncementCurrent,
                                     )
                                 }

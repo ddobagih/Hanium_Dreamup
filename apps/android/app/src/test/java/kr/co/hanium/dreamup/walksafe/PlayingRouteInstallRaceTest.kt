@@ -42,7 +42,7 @@ class PlayingRouteInstallRaceTest {
    run.selectDestination(replacement.polyline.last())
    val facts:RouteAcquisitionController.Facts=read(acq,"facts")
    val generation=acq.requestGeneration;val session=facts.gateway.session;val routeId=nav.currentRouteId()
-   intro.install("새 경로 안내 시작",{facts.foreground&&facts.runtimeActive&&facts.gateway.session===session&&facts.environmentOutputsAllowed&&run.active&&acq.requestGeneration==generation&&nav.currentRouteId()==routeId}) // accepted response seam; actual live facts, not a true admission override
+   intro.install("새 경로 안내 시작") { facts.foreground&&facts.runtimeActive&&facts.gateway.session===session&&facts.environmentOutputsAllowed&&run.active&&acq.requestGeneration==generation&&nav.currentRouteId()==routeId } // accepted response seam; actual live facts, not a true admission override
    finish();effects.updateGuidance(fix,requireNotNull(positions.rawRouteLocation))
    call<Unit>(clock,"advanceBy",0L)
    if(!started) call<Unit>(native,"start",read<String>(action,"id"))

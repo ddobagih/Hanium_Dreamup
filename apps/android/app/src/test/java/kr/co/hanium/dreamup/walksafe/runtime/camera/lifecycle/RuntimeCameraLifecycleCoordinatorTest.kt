@@ -35,11 +35,73 @@ class RuntimeCameraLifecycleCoordinatorTest {
         val f=Fixture();f.availability=ArCoreApk.Availability.UNKNOWN_CHECKING;f.coordinator.startDepthSession()
         f.feedback++;f.events.clear();f.callbacks.single()(ArCoreApk.Availability.SUPPORTED_INSTALLED)
         assertTrue(f.events.isEmpty());assertNull(f.owner.observe().session)
+        assertTrue(f.pairChecks.isEmpty())
     }
     @Test fun callbackPermissionRecheckDoesNotStartTheCamera() {
         val f=Fixture();f.availability=ArCoreApk.Availability.UNKNOWN_CHECKING;f.coordinator.startDepthSession()
         f.permission=false;f.callbacks.single()(ArCoreApk.Availability.SUPPORTED_INSTALLED)
         assertEquals("카메라 권한 필요",f.status);assertFalse(f.events.contains("create"))
+    }
+    @Test fun availabilityCallbackRechecksCurrentPairBeforeEitherSuccessorPath() {
+        for (result in listOf(
+            ArCoreApk.Availability.SUPPORTED_INSTALLED,
+            ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE,
+        )) {
+            val f = Fixture()
+            f.availability = ArCoreApk.Availability.UNKNOWN_CHECKING
+            val epoch = f.epoch
+            f.coordinator.startDepthSession(preparedPairEpoch = epoch)
+            assertTrue(f.pairChecks.isEmpty())
+
+            f.pairReady = false
+            f.events.clear()
+            f.callbacks.single()(result)
+
+            assertEquals(listOf(epoch), f.pairChecks)
+            assertTrue(f.events.isEmpty())
+            assertTrue(f.installRequests.isEmpty())
+            assertNull(f.coordinator.pendingFallback())
+            assertNull(f.owner.observe().session)
+        }
+    }
+    @Test fun availabilityCallbackAfterWalkEpochRetirementDoesNotCheckThePair() {
+        val f = Fixture()
+        f.availability = ArCoreApk.Availability.UNKNOWN_CHECKING
+        f.coordinator.startDepthSession(preparedPairEpoch = f.epoch)
+        f.walk.handle(WalkSessionEvent.EnteredBackground)
+        f.pairReady = false
+        f.callbacks.single()(ArCoreApk.Availability.SUPPORTED_INSTALLED)
+
+        assertTrue(f.pairChecks.isEmpty())
+        assertTrue(f.installRequests.isEmpty())
+        assertNull(f.owner.observe().session)
+    }
+    @Test fun availabilityCallbackDoesNotRecheckAnAdmittedOwner() {
+        val f = Fixture()
+        f.availability = ArCoreApk.Availability.UNKNOWN_CHECKING
+        f.coordinator.startDepthSession()
+        f.owner.publish(f.session, f.provider, Purpose.RUNTIME)
+        f.pairReady = false
+        f.callbacks.single()(ArCoreApk.Availability.SUPPORTED_INSTALLED)
+
+        assertTrue(f.pairChecks.isEmpty())
+        assertSame(f.session, f.owner.observe().session)
+    }
+    @Test fun synchronousDepthStartChecksPairBeforeOpeningOrRequestingInstall() {
+        val f = Fixture()
+        f.pairReady = false
+        f.coordinator.startDepthSession()
+
+        assertEquals(listOf(f.epoch), f.pairChecks)
+        assertTrue(f.installRequests.isEmpty())
+        assertNull(f.owner.observe().session)
+    }
+    @Test fun synchronousDepthStartDoesNotRepeatThePermissionContinuationPairCheck() {
+        val f = Fixture()
+        f.coordinator.startDepthSession(preparedPairEpoch = f.epoch)
+
+        assertTrue(f.pairChecks.isEmpty())
+        assertSame(f.session, f.owner.observe().session)
     }
     @Test fun installRequestPreservesTheStoredSnapshotAndDefersNativeSessionCreation() {
         val f=Fixture();f.installStatus=ArCoreApk.InstallStatus.INSTALL_REQUESTED;f.coordinator.startDepthSession()
@@ -164,11 +226,30 @@ class RuntimeCameraLifecycleCoordinatorTest {
         val retired=Fixture();retired.fallbackOwned=true;retired.coordinator.startDepthSession()
         retired.fallbackOwned=false;retired.feedback++;retired.releaseCallbacks.single()()
         assertNull(retired.owner.observe().session);assertFalse(retired.events.contains("create"))
+        assertTrue(retired.pairChecks.isEmpty())
     }
     @Test fun cameraReleaseAcknowledgementAfterWalkEpochRetirementDoesNotStartSdk() {
         val f=Fixture();f.fallbackOwned=true;f.coordinator.startDepthSession()
         f.walk.handle(WalkSessionEvent.EnteredBackground);f.fallbackOwned=false;f.releaseCallbacks.single()()
         assertNull(f.owner.observe().session);assertFalse(f.events.contains("create"))
+        assertTrue(f.pairChecks.isEmpty())
+    }
+    @Test fun cameraReleaseContinuationRechecksThePairOnlyAfterRelease() {
+        val f = Fixture()
+        f.fallbackOwned = true
+        val epoch = f.epoch
+        f.coordinator.startDepthSession(preparedPairEpoch = epoch)
+        assertTrue(f.pairChecks.isEmpty())
+        assertTrue(f.installRequests.isEmpty())
+
+        f.pairReady = false
+        f.fallbackOwned = false
+        f.releaseCallbacks.single()()
+
+        assertEquals(listOf(epoch), f.pairChecks)
+        assertTrue(f.installRequests.isEmpty())
+        assertFalse(f.events.contains("create"))
+        assertNull(f.owner.observe().session)
     }
 
     @Test fun automaticSourceEffectObservesPublishedAndDetachedLeasesOutsideBothLocks() {
@@ -217,6 +298,8 @@ class RuntimeCameraLifecycleCoordinatorTest {
         var onSourceChanged: () -> Unit = {}
         val events=mutableListOf<String>();val callbacks=mutableListOf<(ArCoreApk.Availability)->Unit>();val timers=mutableListOf<()->Unit>()
         var now=100L;var clockReads=0;var firstRun=true;var runtime=true;var confirmed=true;var permission=true;var feedback=1;var detector=true
+        var pairReady = true
+        val pairChecks = mutableListOf<WalkRuntimeEpoch>()
         var availability=ArCoreApk.Availability.SUPPORTED_INSTALLED;var installStatus=ArCoreApk.InstallStatus.INSTALLED
         val releaseCallbacks=mutableListOf<()->Unit>();var fallbackOwned=false
         val installRequests=mutableListOf<Boolean>();val invalidations=mutableListOf<String>();var status=""
@@ -257,6 +340,7 @@ class RuntimeCameraLifecycleCoordinatorTest {
             override fun destroyed()=false
             override fun feedbackGeneration()=feedback
             override fun otherCameraOwnerBlocksStart()=owner.cleanupPending()
+            override fun requirePreparedPair(epoch: WalkRuntimeEpoch) = pairReady.also { pairChecks += epoch }
             override val fallbackRequested get()=fallbackOwned;override val fallbackRunning=false;override val fallbackCleanupPending=false
             override val fallbackHasCamera=false;override val fallbackReleaseBlocked=false
             override var arCoreSupported=false;override var depthSupported=false

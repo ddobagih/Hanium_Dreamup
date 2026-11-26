@@ -46,7 +46,10 @@ internal class GuidanceSpeechPeerAdapter(
         val ownedTerminal = terminal as? InstalledRouteStartSpeechCoordinator.SpeechTerminal
         return output().speakCommandResponse(
             message, statusExplanation = true, additionalCurrent = current,
-            onCompleted = { clearWaitingFailure(current); terminal() },
+            onCompleted = {
+                clearWaitingFailure(current)
+                if (ownedTerminal != null) ownedTerminal.completed() else terminal()
+            },
             onFailed = terminal, onCancelled = terminal, onRetired = terminal,
             registerInstalledStartRetirement = ownedTerminal?.let { it::bindRetirement },
         )

@@ -70,11 +70,25 @@ class RouteGuidanceControllerTest {
         for (turnType in listOf(13, 14, 213)) {
             val f = GuidanceFixture(vicinityEnabled = true)
             f.installTurn(turnType = turnType)
-            f.installedStart.install("Installed route summary") { true }
+            val disclosure = requireNotNull(routeScopeDisclosureKo("STAIR_AVOID"))
+            f.installedStart.install("Installed route summary. $disclosure", disclosure) { true }
             f.controller.updateRouteGuidance(f.fix)
             assertTrue(f.installedSent.isEmpty())
-            assertTrue(f.sent.single().current())
-            assertEquals(turnType == 13, f.sent.single().mappedTurn)
+            val urgent = f.sent.single()
+            assertTrue(urgent.current())
+            assertEquals(turnType == 13, urgent.mappedTurn)
+            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+            assertTrue("The scope notice must not start while the ACTION is reserved", f.installedSent.isEmpty())
+            urgent.done()
+            if (turnType == 14) f.nav.onPositioningEvidenceInterrupted() // No next cue to dispatch.
+            f.runNextSpeechCallback()
+
+            val scope = f.installedSent.single()
+            assertEquals(disclosure, scope.message)
+            assertTrue(scope.current())
+            scope.done()
+            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+            assertEquals("A completed disclosure must not repeat", listOf(scope), f.installedSent)
         }
     }
 
@@ -82,23 +96,79 @@ class RouteGuidanceControllerTest {
         for (turnType in listOf(13, 213)) {
             val f = GuidanceFixture(vicinityEnabled = true)
             f.installTurn(turnType = turnType)
-            f.installedStart.install("Installed route summary") { true }
+            val disclosure = requireNotNull(routeScopeDisclosureKo("STAIR_AVOID"))
+            f.installedStart.install("Installed route summary. $disclosure", disclosure) { true }
             assertTrue(f.controller.holdRouteInstructionsForStartAnnouncement(locationReady = { true }))
             val summary = f.installedSent.single()
             assertTrue(summary.current())
 
-            f.controller.updateRouteGuidance(f.fix)
+            val update = f.nav.update(f.fix, f.now, requestInFlight = false, facingObservation = f.heading.observation)
+            f.controller.tryDispatchRouteInstruction(update, f.epoch)
             assertFalse(summary.current())
             assertEquals(1, f.retiredInstalledStarts)
-            assertTrue(f.sent.single().current())
+            val urgent = f.sent.single()
+            assertTrue(urgent.current())
             assertEquals(listOf("ROUTE_START_SPEECH_REQUESTED", "ROUTE_START_SPEECH_TERMINAL"), f.startStages)
 
-            val replacement = f.installedStart.install("Replacement summary") { true }
+            // A delayed DONE from the retired summary cannot consume the disclosure.
             summary.done()
             summary.failed()
+            urgent.done()
+            f.runNextSpeechCallback()
+            val cancelled = f.installedSent.last()
+            assertEquals(disclosure, cancelled.message)
+            f.externalSpeechBusy = true
+            cancelled.failed()
+            assertFalse(cancelled.current())
+            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+            assertSame("A STOP or other active speech keeps the disclosure pending", cancelled, f.installedSent.last())
+            f.externalSpeechBusy = false
+            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+            val retried = f.installedSent.last()
+            assertNotSame(cancelled, retried)
+            cancelled.done()
+            assertTrue(retried.current())
+
+            val replacement = f.installedStart.install("Replacement summary") { true }
+            assertFalse(retried.current())
+            retried.done()
             assertSame(replacement, f.installedStart.pending)
             assertEquals(2, f.startStages.size)
         }
+    }
+
+    @Test fun completedCombinedAnnouncementDoesNotLeaveAStandaloneDisclosure() {
+        val f = GuidanceFixture(vicinityEnabled = true)
+        f.installTurn()
+        val scope = requireNotNull(routeScopeDisclosureKo("STAIR_AVOID"))
+        val summary = routeStartAnnouncementKo("편의점", 200, true, "STAIR_AVOID")
+        f.installedStart.install(summary, scope) { true }
+        assertTrue(f.controller.holdRouteInstructionsForStartAnnouncement(locationReady = { true }))
+        f.installedSent.single().also { assertEquals(summary, it.message); it.done() }
+        f.controller.updateRouteGuidance(f.fix)
+        f.sent.single().done()
+        f.runNextSpeechCallback()
+        assertEquals(listOf(summary), f.installedSent.map { it.message })
+    }
+
+    @Test fun pendingDisclosureCannotStartAfterWalkExit() {
+        val f = GuidanceFixture(vicinityEnabled = true)
+        f.installTurn()
+        val scope = requireNotNull(routeScopeDisclosureKo("STAIR_AVOID"))
+        val epoch = f.epoch
+        f.installedStart.install("Installed route summary. $scope", scope) {
+            f.lifecycle.isRuntimeEpochCurrent(epoch)
+        }
+        f.controller.updateRouteGuidance(f.fix)
+        f.sent.single().done()
+        f.runNextSpeechCallback()
+        val queuedScope = f.installedSent.single()
+        assertTrue(queuedScope.current())
+        f.lifecycle.handle(WalkSessionEvent.EnteredBackground)
+        assertFalse(queuedScope.current())
+        queuedScope.done()
+        queuedScope.failed()
+        assertEquals(listOf(queuedScope), f.installedSent)
     }
 
     @Test fun nonImminentGuidanceStillWaitsForInstalledSummaryTerminal() {
@@ -448,6 +518,7 @@ internal class GuidanceFixture(
         private set
     private var activeInstalledStart: Submission? = null
     var confidenceLease: RouteGuidanceController.ConfidenceLease? = null
+    var externalSpeechBusy = false
     var captureStatus = false
     var beginArrival: (RouteNavigatorDecisionToken) -> RouteGuidanceController.ArrivalCompletion? = { null }
     var positioningGeneration = 0
@@ -473,6 +544,12 @@ internal class GuidanceFixture(
         val failed: () -> Unit,
         val mappedTurn: Boolean = false,
     )
+
+    fun runNextSpeechCallback() {
+        val (at, task) = pending.removeAt(0)
+        now = maxOf(now, at)
+        task.run()
+    }
     val controller = RouteGuidanceController(run,
         object : RouteGuidanceController.ScopeReader {
             override val lifecycle get() = this@GuidanceFixture.lifecycle.also { scopeReads++ }
@@ -504,8 +581,8 @@ internal class GuidanceFixture(
             override val commandPending get() = activeInstalledStart != null
             override val validatingStarted get() = this@GuidanceFixture.validatingStarted
             override val statusText: String? = null
-            override fun busy() = activeInstalledStart != null
-            override fun outputBusy() = activeInstalledStart != null
+            override fun busy() = externalSpeechBusy || activeInstalledStart != null
+            override fun outputBusy() = externalSpeechBusy || activeInstalledStart != null
             override fun inputActive() = false
             override fun canSpeakNavigation(nowMs: Long) = true
             override fun cancelNavigation() { events += "cancel" }
@@ -529,14 +606,15 @@ internal class GuidanceFixture(
             }
             override fun submitInstalledStart(message: String, current: () -> Boolean, terminal: () -> Unit): Boolean {
                 lateinit var submission: Submission
-                fun finish() {
+                val ownedTerminal = terminal as InstalledRouteStartSpeechCoordinator.SpeechTerminal
+                fun finish(completed: Boolean) {
                     if (activeInstalledStart === submission) activeInstalledStart = null
-                    terminal()
+                    if (completed) ownedTerminal.completed() else terminal()
                 }
-                submission = Submission(message, current, ::finish, ::finish)
+                submission = Submission(message, current, { finish(true) }, { finish(false) })
                 installedSent += submission
                 activeInstalledStart = submission
-                (terminal as InstalledRouteStartSpeechCoordinator.SpeechTerminal).bindRetirement {
+                ownedTerminal.bindRetirement {
                     retiredInstalledStarts++
                     submission.failed()
                 }

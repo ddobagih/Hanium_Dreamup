@@ -570,16 +570,37 @@ internal class RouteGuidanceController(
         locationReady, submitSpeech, resumeInstructions, initialJoinPending, speechBusy,
         deferInstructions, routeUpdate, onStage = effects::preparationStage,
         verifiedTurnApproach = {
-            routeUpdate?.speechCueToken?.isVerifiedTurnApproach == true && routeUpdate.instruction != null &&
-                !routeUpdate.arrived && !routeUpdate.offRoute && !routeUpdate.shouldReroute &&
-                !routeUpdate.userDecisionRequired && !positionGuidancePaused &&
-                directionGuidancePauseReason == null &&
-                scope.lifecycle?.currentRuntimeEpochOrNull()?.let { epoch ->
-                    isRouteSpeechCurrent(epoch, scope.requestGeneration, scope.feedbackGeneration)
-                } == true &&
-                routeNavigator.isInstructionCurrent(routeUpdate, elapsedRealtimeMs(), null)
+            routeUpdate != null && scope.lifecycle?.currentRuntimeEpochOrNull()?.let { epoch ->
+                isVerifiedTurnApproach(routeUpdate, epoch)
+            } == true
         },
     )
+
+    private fun isVerifiedTurnApproach(update: RouteNavigatorUpdate, epoch: WalkRuntimeEpoch): Boolean =
+        update.speechCueToken?.isVerifiedTurnApproach == true && update.instruction != null &&
+            !update.arrived && !update.offRoute && !update.shouldReroute && !update.userDecisionRequired &&
+            !positionGuidancePaused && directionGuidancePauseReason == null &&
+            isRouteSpeechCurrent(epoch, scope.requestGeneration, scope.feedbackGeneration) &&
+            routeNavigator.isInstructionCurrent(update, elapsedRealtimeMs(), null)
+
+    private fun offerDeferredRouteDisclosure(epoch: WalkRuntimeEpoch) {
+        if (!installedRouteStartSpeechCoordinator.hasDeferredDisclosure ||
+            speech.commandPending || speech.busy() || !speech.canSpeakNavigation(elapsedRealtimeMs())) return
+        val requestGeneration = scope.requestGeneration
+        val feedbackGeneration = scope.feedbackGeneration
+        val routeId = routeNavigator.currentRouteId() ?: return
+        val positioningOwnerCurrent = capturePositioningSpeechOwner() ?: return
+        installedRouteStartSpeechCoordinator.offerDeferredDisclosure(
+            canPlay = {
+                scope.foreground && !positionGuidancePaused && directionGuidancePauseReason == null &&
+                    positioningOwnerCurrent() && isRouteSpeechCurrent(epoch, requestGeneration, feedbackGeneration) &&
+                    routeNavigator.currentRouteId() == routeId && routeNavigator.pendingUserDecision() == null &&
+                    !recheckNotices.active && !routeNavigator.hasPendingInstruction() &&
+                    !routeNavigator.hasPendingInformation()
+            },
+            submitSpeech = speech::submitInstalledStart,
+        )
+    }
 
     internal fun submitInstalledRouteStart(message: String, current: () -> Boolean, terminal: () -> Unit): Boolean =
         speech.submitInstalledStart(message, current, terminal)
@@ -708,7 +729,11 @@ internal class RouteGuidanceController(
         val update = (if (firstBadAtMs == null) routeNavigator.retryGuidance(
             snapshotNowMs, facingObservation = compass?.observation,
             facingUnavailableReason = compass?.reason,
-        ) else routeNavigator.retryGuidance(snapshotNowMs, compass?.observation, compass?.reason, firstBadAtMs)) ?: return
+        ) else routeNavigator.retryGuidance(snapshotNowMs, compass?.observation, compass?.reason, firstBadAtMs))
+        if (update == null) {
+            offerDeferredRouteDisclosure(epoch)
+            return
+        }
         if (holdRouteInstructionsForStartAnnouncement(
                 initialJoinPending = routeNavigator.isWaitingForInitialRouteJoin(),
                 routeUpdate = update,
@@ -774,6 +799,10 @@ internal class RouteGuidanceController(
                 return
             }
             offerStandaloneRouteRecovery(update, expectedWalkEpoch)
+            // If a cue failed, let its existing retry have the first idle slot.
+            if (update.reason != "guidance_retry_wait" && !update.offRoute && !update.arrived && !update.shouldReroute) {
+                offerDeferredRouteDisclosure(expectedWalkEpoch)
+            }
             if (update.reason in setOf(
                     "guidance_retry_wait", "guidance_rate_limited", "guidance_already_completed",
                     "guidance_facing_recheck_wait",
@@ -799,6 +828,10 @@ internal class RouteGuidanceController(
         if (positioningOwnerCurrent == null || !positioningOwnerCurrent()) {
             if (routeRelative) recordRouteSpeech(token, "DEFERRED", "position_owner_stale")
             return
+        }
+        // Manual next-direction dispatch does not pass through the location/intro hold above.
+        installedRouteStartSpeechCoordinator.preemptForVerifiedApproach {
+            isVerifiedTurnApproach(update, expectedWalkEpoch)
         }
         if (recheckNotices.active || speech.busy() ||
             !speech.canSpeakNavigation(elapsedRealtimeMs())
@@ -870,6 +903,11 @@ internal class RouteGuidanceController(
             finishInformation = { information ->
                 routeNavigator.finishInformation(information)
                 recheckNotices.resumeAfterRouteTerminal()
+                if (installedRouteStartSpeechCoordinator.hasDeferredDisclosure &&
+                    routeNavigator.currentRouteId() == token?.routeId &&
+                    isRouteSpeechCurrent(expectedWalkEpoch, requestGeneration, lifecycleGeneration)) {
+                    scheduleNavigationSpeechRetry(0L)
+                }
             },
             onActionCompleted = {
                 if (positioningOwnerCurrent() && isRouteSpeechCurrent(expectedWalkEpoch, requestGeneration, lifecycleGeneration) &&
@@ -882,13 +920,19 @@ internal class RouteGuidanceController(
                         isRouteSpeechCurrent(expectedWalkEpoch, requestGeneration, lifecycleGeneration) &&
                             !positionGuidancePaused
                     })
-                    scheduleNavigationSpeechRetry()
+                    // Let any INFO reserved by the action finish before taking an idle slot.
+                    if (installedRouteStartSpeechCoordinator.hasDeferredDisclosure) scheduleNavigationSpeechRetry(0L)
+                    else scheduleNavigationSpeechRetry()
                     effects.showLastResult(instruction)
                     if (diagnostics.debug) diagnostics.log("WalkSafeNavigation", "speech=completed")
                 } else {
                     recordRouteSpeech(update.speechCueToken, "DONE_REVOKED")
                     routeNavigator.releaseInstruction(update, elapsedRealtimeMs())
                     recheckNotices.resumeAfterRouteTerminal()
+                    if (installedRouteStartSpeechCoordinator.hasDeferredDisclosure && positioningOwnerCurrent() &&
+                        isRouteSpeechCurrent(expectedWalkEpoch, requestGeneration, lifecycleGeneration)) {
+                        scheduleNavigationSpeechRetry(0L)
+                    }
                 }
             },
             onActionFailed = {

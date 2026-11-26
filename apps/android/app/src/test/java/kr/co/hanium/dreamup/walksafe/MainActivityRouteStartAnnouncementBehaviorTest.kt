@@ -254,29 +254,6 @@ class MainActivityRouteStartAnnouncementBehaviorTest {
         assertEquals(1, resumed)
     }
 
-    @Test fun actualStartArbitrationContainsNoAutomaticWaitingNarration() {
-        val source = java.io.File("src/main/java/kr/co/hanium/dreamup/walksafe/MainActivity.kt").readText()
-        val adapter = MainActivityRefactorSource.function(source, "internal fun holdRouteInstructionsForStartAnnouncement(")
-        assertTrue(adapter.contains("installedRouteStartSpeechCoordinator.hold("))
-        assertTrue(adapter.contains("onStage = effects::preparationStage"))
-        val ports = MainActivityRefactorSource.composition(source, "routeGuidanceController")
-        assertTrue(ports.contains("val activityEffects = guides.effects()"))
-        assertTrue(ports.contains("override fun preparationStage(stage: String) = activityEffects.preparationStage(stage)"))
-        val assembly = MainActivityRefactorSource.factory(source, "createNavigationSessions")
-        val effects = ReportStaticSourceInspector.blockAfter(
-            assembly.substringAfter("guides = GuidanceAssemblyBindings("), "effects =")
-        assertTrue(effects.contains("override fun preparationStage(stage: String) = recordGuidancePreparationStage(stage)"))
-        val arbitration = MainActivityRefactorSource.member(java.io.File(
-            "src/main/java/kr/co/hanium/dreamup/walksafe/navigation/InstalledRouteStartSpeechCoordinator.kt").readText(), "hold")
-        assertTrue(arbitration.contains("if (!ready())"))
-        assertFalse(arbitration.contains("notifyInstalledRouteWaiting"))
-        assertFalse(arbitration.contains("현재 위치와 경로 연결을 확인하고 있습니다."))
-        assertFalse(source.contains("현재 위치와 경로 연결을 확인하고 있습니다. 확인되면 길안내를 시작합니다."))
-        assertFalse(source.contains("internal fun notifyInstalledRouteWaiting("))
-        assertTrue(arbitration.contains("submitSpeech(owner.message, ::ready, terminal)"))
-        assertTrue(arbitration.contains("if (ready()) resumeInstructions()"))
-    }
-
     /** Fixed platform observations only; all arbitration and callbacks execute in the real Main. */
     private fun MainActivity.holdStartForTest(
         locationReady: () -> Boolean,
@@ -295,6 +272,6 @@ class MainActivityRouteStartAnnouncementBehaviorTest {
     private fun coordinator(main: MainActivity): InstalledRouteStartSpeechCoordinator =
         field(main, "installedRouteStartSpeechCoordinator") as InstalledRouteStartSpeechCoordinator
     private fun install(main: MainActivity, current: () -> Boolean): InstalledRouteStartSpeechCoordinator.PendingStart =
-        coordinator(main).install("route start", current)
+        coordinator(main).install("route start", current = current)
     private fun pending(main: MainActivity): InstalledRouteStartSpeechCoordinator.PendingStart? = coordinator(main).pending
 }

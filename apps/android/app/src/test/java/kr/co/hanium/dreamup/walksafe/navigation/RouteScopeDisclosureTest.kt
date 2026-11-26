@@ -46,6 +46,7 @@ class RouteScopeDisclosureTest {
         assertTrue(ready.contains("""if (reason == "off_route")"""))
         assertTrue(ready.contains("routeStartAnnouncementKo("))
         assertTrue(ready.contains("requestedDestinationName, route.summary.distanceM, true, route.priority"))
+        assertTrue(ready.contains("scopeDisclosure = routeScopeDisclosureKo(route.priority)"))
         assertTrue(ready.contains("routeRequestGeneration == scopeRouteGeneration"))
         assertTrue(ready.contains("currentDestination == destination"))
         assertTrue(ready.contains("isCurrentRouteRequest() && facts.runtimeActive && isRouteActive"))
@@ -62,10 +63,11 @@ class RouteScopeDisclosureTest {
         assertTrue(MainActivityRefactorSource.member(guidance, "installedRouteStartLocationReady")
             .contains("currentAcceptedRouteMatchFor(location.elapsedRealtimeMs)"))
         assertTrue(coordinator.contains("state === pendingState"))
-        assertTrue(coordinator.contains("if (ready()) resumeInstructions()"))
+        assertTrue(coordinator.contains("if (resume) resumeInstructions()"))
         val speechAdapter = File("src/main/java/kr/co/hanium/dreamup/walksafe/voice/composition/GuidanceSpeechPeerAdapter.kt").readText()
         val submit = MainActivityRefactorSource.member(speechAdapter, "submitInstalledStart")
-        assertTrue(submit.contains("onCompleted = { clearWaitingFailure(current); terminal() }"))
+        assertTrue(submit.contains("clearWaitingFailure(current)"))
+        assertTrue(submit.contains("ownedTerminal.completed()"))
         for (callback in listOf("onFailed", "onCancelled", "onRetired")) {
             assertTrue(submit.contains("$callback = terminal"))
         }

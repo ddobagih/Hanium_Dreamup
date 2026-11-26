@@ -24,6 +24,7 @@
 
 - 길안내 표시에 쓰는 나침반 관측은 채취 후 1,000ms, 자기장 상한은 150µT다. 점검·장착·AR/PDR 센서 게이트는 이 완화를 사용하지 않는다. 걸음 위치 예측과 공분산에서 이전 GNSS 속도를 중복 반영하지 않는다. 승인된 재개에 유효한 위치가 없으면 같은 세션·목적지의 새 위치로 한 번만 이어간다.
 - 보행 전에는 점검에서 검증한 **YOLO·FastSAM 두 모델의 현재 연결**을 기다린다. GPU 선호와 CPU 선택은 기존 실제 검증에 따른다. 별도 FastSAM 인스턴스, 미검증 CPU 전환, 점검 점수·수치 검증 완화는 없다. 심각 발열보다 일반 부하만 높을 때는 최근 주 YOLO 결과가 있는 경우에 한해 FastSAM 복구 슬롯을 최소 3초 간격으로 허용한다.
+- ARCore 지원 확인이 비동기로 끝나거나 CameraX의 실제 해제를 기다렸다면 새 카메라 경로를 열기 전에 현재 보행 세션의 검증된 YOLO·FastSAM 쌍을 다시 확인한다. 쌍이 유효하지 않으면 카메라를 열지 않고 기존 안전 정지 경로를 사용한다.
 - 일반 실측 장애물 경고와 해당 박스의 거리 신뢰도 하한은 0.50이다. 긴급 STOP을 별도 판단하며 일반 경고 쿨다운은 3초다. 홈 FastSAM은 모델 점수 `>0.25`, 주황색 표시 유효시간 최대 2초이며, 보행 장애물은 `>0.40`을 쓴다. 기기점검 샘플과 점자 기준은 필터링하지 않는다. 기하와 동일 촬영의 깊이가 유효할 때만 경고한다. 이미 확인된 정밀 거리 문장은 같은 물체와 현재 세션에서 검증될 때만 구조화 경고 뒤에 말한다.
 - 기기점검에서 검증하거나 저장된 점검 선택에서 복원한 FastSAM은 길안내에서 원 촬영 후 2,000ms 이내에 완료된 결과까지 경고 처리로 전달한다. 점검용 샘플의 실행 마감, 기존 추적·점자 판정에 쓰는 신선도와 동일 촬영 실측 조건은 그대로다.
 - 서버 명령은 시작 신호음 종료 뒤 Silero로 발화 말끝을 판단한다. 무음·타임아웃·취소·VAD 실패는 업로드하지 않는다. `-Pwalksafe.serverSttEnabled=false`로 로컬 명령용 빌드를 선택할 수 있으며, 기기점검의 로컬 호출어는 별도다. 번호나 장소 질문은 후보 검색·확인만 열고 별도 사용자 승인 없이는 경로를 시작하지 않는다.
@@ -238,7 +239,7 @@ app/src/main/assets/models/coco_yolo26n_float32.tflite
 - confirmed off-route에서는 재탐색 진행·cooldown·최대 횟수 도달 여부와 관계없이 기존 경로의 회전 안내를 반환하지 않습니다. rate-limit된 `off_route_waiting` 안전 문구만 사용하고 `currentInstruction`도 `null`로 닫힙니다.
 - turn guide와 안내 cooldown은 app navigation TTS의 `onDone` 뒤에만 acknowledge한다. TTS 초기화 중에는 길안내를 queue에 넣지 않고 상태기가 다음 위치 갱신에서 재시도하며, 위험/상호작용이 길안내를 끊으면 callback을 취소한다. 회전 지점은 안내 완료 뒤에도 지점 이후 progress margin 또는 접근 후 거리 증가가 확인돼야 소비한다. TalkBack 상태 중에도 navigation은 중복 accessibility announcement 대신 이 completion-aware app TTS를 사용한다.
 - Android route client는 TMAP provider/schema/`STAIR_AVOID`, 양수 distance·duration, 요청 origin/destination과 polyline 양끝 100m 이내 정합, polyline geometry 대비 summary 비율, guide index·route 투영·거리의 단조 순서를 모두 확인합니다. 하나라도 어긋나면 부분 route를 쓰지 않고 응답 전체를 거부합니다.
-- 새 `STAIR_AVOID` 경로 시작 안내는 계단 회피만 확인했고 보도 상태나 공사는 확인하지 못했다고 한 번 말합니다. 위치 대기 중과 이탈 재탐색에서는 이 고지를 반복하지 않습니다.
+- 새 `STAIR_AVOID` 경로는 계단 회피만 확인했고 보도 상태나 공사는 확인하지 못했다고 한 번 말합니다. 즉시 회전 안내가 시작 음성보다 먼저 나가면 한계 고지만 남겨 뒀다가 현재 경로의 음성이 비었을 때 읽습니다. 위치 대기나 이탈 재탐색 때문에 이 고지를 반복하지 않습니다.
 - POI 응답도 정규화한 요청 query와 일치하고 요청 limit 이내이며 ID가 고유하고 `poi/address/alias` type·좌표·필드가 모두 유효해야 합니다. malformed 후보 하나만 버리고 나머지를 쓰지 않습니다.
 
 axis-aligned bbox만으로 점자블록의 지리 좌표나 실제 연결망을 복원할 수는 없습니다. 현재 Android projection은 camera에 보이는 짧은 구간의 연구형 local steering 관측일 뿐이며 전체 점자블록 연결망·보행 가능성·안전을 보장하지 않습니다.
