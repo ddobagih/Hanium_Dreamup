@@ -6,6 +6,8 @@ import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.TimeUnit
 import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.feedback.*
+import kr.co.hanium.dreamup.walksafe.feedback.delivery.CameraAdvisorySpeech
+import kr.co.hanium.dreamup.walksafe.feedback.delivery.CameraNonMetricAdvisoryDeliveryController
 import kr.co.hanium.dreamup.walksafe.inference.*
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackFrameCapture
 import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackImageAccess
@@ -114,6 +116,20 @@ class PrimaryCameraFallbackWorkerBodyTest {
         assertTrue(f.recognitionCurrent?.invoke() == false)
     }
 
+    @Test fun stableCameraXDetectionCanSpeakWithTheRecognitionPanelClosed() {
+        val f = Fixture()
+        for (at in listOf(100L, 900L)) {
+            f.runAt(at)
+            assertTrue(f.mainTasks.isEmpty())
+        }
+
+        f.runAt(1_700L)
+        f.mainTasks.removeFirst().invoke()
+
+        assertTrue(f.recognition.isEmpty())
+        assertTrue(f.advisoryMessages.single().contains("거리는 확인할 수 없습니다"))
+    }
+
     @Test fun originalTimingFallbackReadsAnExtraClockOnlyWhenReportedInferenceTimingIsAbsent() {
         val withTiming = Fixture(); withTiming.run()
         val absent = Fixture(); absent.detector.result = absent.detector.result.copy(timing = AndroidDetectorTiming())
@@ -211,6 +227,27 @@ class PrimaryCameraFallbackWorkerBodyTest {
         val failures = mutableListOf<RuntimeException>()
         val completions = mutableListOf<Boolean>()
         val mainTasks = ArrayDeque<() -> Unit>()
+        val advisoryMessages = mutableListOf<String>()
+        val advisory = CameraNonMetricAdvisoryDeliveryController(
+            sourceCurrent = { _, _, _, _ -> captureCurrent },
+            outputAllowed = { _, _ -> outputs },
+            speech = {
+                object : CameraAdvisorySpeech {
+                    override fun speak(message: String, validUntilMs: Long, current: () -> Boolean,
+                        registered: (AdvisorySpeechReceipt) -> Unit, completed: () -> Unit,
+                        failed: () -> Unit): Boolean {
+                        if (!current()) return false
+                        registered(AdvisorySpeechReceipt())
+                        advisoryMessages += message
+                        completed()
+                        return true
+                    }
+                    override fun cancel(receipt: AdvisorySpeechReceipt) = Unit
+                }
+            },
+            elapsedRealtimeMs = { now },
+            onUiThread = { mainTasks.addLast(it) },
+        )
         val owner = PrimaryDetectorExecutionOwner(Any(), Lane(), Lane(), ::elapsed,
             object : PrimaryNativeFlightScheduler {
                 override fun postDelayed(task: Runnable, delayMs: Long) = true
@@ -251,6 +288,12 @@ class PrimaryCameraFallbackWorkerBodyTest {
                     observedAtElapsedRealtimeMs: Long) {
                     events += "sample"; sampleObservedAtTimes += observedAtElapsedRealtimeMs; sampleImuFresh += gate.imuFresh
                 }
+                override fun observeAdvisory(epoch: WalkRuntimeEpoch, fallbackGeneration: Int, deliveryOwner: Int,
+                    detectorGeneration: Int, result: AndroidDetectionResult, gate: NonMetricAdvisoryGate,
+                    frameId: Long, observedAtMs: Long) {
+                    advisory.onFrame(epoch, fallbackGeneration, deliveryOwner, detectorGeneration, result.detections,
+                        gate, frameId, observedAtMs)
+                }
                 override fun recognitionDisplayGeneration() = displayGeneration
                 override fun recognition(result: AndroidDetectionResult,
                     projection: kr.co.hanium.dreamup.walksafe.runtime.camera.CameraFallbackBoxProjection?,
@@ -268,6 +311,13 @@ class PrimaryCameraFallbackWorkerBodyTest {
         }
         fun elapsed(): Long { events += "elapsed"; clockReads += 1; return now }
         fun run() = worker.analyze(CameraFallbackFrameCapture(image), epoch, 4)
+        fun runAt(at: Long) {
+            now = at
+            image.timestampNs = at * 1_000_000L
+            lumaObserved = quality.copy(observedAtElapsedRealtimeMs = at)
+            detector.returnedAtMs = at + 30L
+            run()
+        }
         fun runWithNativeImuUpdate(imuAtMs: Long) {
             now = 1_000L
             image.timestampNs = 1_000_000_111L

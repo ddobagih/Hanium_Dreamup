@@ -1,6 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.feedback
 
-/** CameraX diagnostic inputs; none authorize obstacle speech without measured depth. */
+/** CameraX availability and IMU evidence; not permission to claim a measured distance. */
 data class NonMetricAdvisoryGate(
     val cameraPermissionGranted: Boolean,
     val cameraFallbackRunning: Boolean,

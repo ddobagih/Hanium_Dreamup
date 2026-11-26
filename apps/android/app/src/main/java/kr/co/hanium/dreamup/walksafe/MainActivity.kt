@@ -1313,6 +1313,55 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
     private val cameraFallbackCleanupPending get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.cleanupPending else false
     private val cameraFallbackHasCamera get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.hasCamera else false
     private val cameraFallbackAfterReleasePending get() = if (cameraFallbackControllerHolder.isInitialized()) cameraFallbackController.state.afterReleasePending else false
+    private val cameraAdvisoryHolder = lazy {
+        CameraNonMetricAdvisoryDeliveryController(
+            sourceCurrent = { epoch, fallbackGeneration, deliveryGeneration, detectorGeneration ->
+                val walk = walkSessionLifecycle.snapshot()
+                isActivityForeground && !isFinishing && !isDestroyed &&
+                    walk.state == WalkSessionState.ACTIVE && walk.mode == WalkSessionMode.DISTANCE_LIMITED &&
+                    walk.epoch == epoch && deliveryGeneration == feedbackLifecycleGeneration &&
+                    isCameraFallbackLeaseCurrent(epoch, fallbackGeneration, requireRunning = true) &&
+                    isCurrentFrameGeneration(detectorGeneration, epoch)
+            },
+            outputAllowed = ::cameraFallbackAdvisoryOutputAllowed,
+            speech = {
+                val actor = ensureFeedbackActuator()
+                object : CameraAdvisorySpeech {
+                    override fun speak(message: String, validUntilMs: Long, current: () -> Boolean,
+                        registered: (AdvisorySpeechReceipt) -> Unit, completed: () -> Unit,
+                        failed: () -> Unit): Boolean =
+                        actor.speakAdvisoryWithReceipt(message, validUntilMs,
+                            isStillValid = { feedbackActuator === actor && current() },
+                            onRegistered = registered, onCompleted = completed, onFailed = failed)
+
+                    override fun cancel(receipt: AdvisorySpeechReceipt) {
+                        actor.cancelAdvisorySpeech(receipt)
+                    }
+                }
+            },
+            elapsedRealtimeMs = SystemClock::elapsedRealtime,
+            onUiThread = { runOnUiThread(it) },
+        )
+    }
+
+    private fun retireCameraFallbackAdvisory() {
+        if (cameraAdvisoryHolder.isInitialized()) cameraAdvisoryHolder.value.retire()
+    }
+
+    private fun cameraFallbackAdvisoryOutputAllowed(epoch: WalkRuntimeEpoch, nowMs: Long): Boolean {
+        if (permissionRecoveryGate.blocksAutomaticResourceStart ||
+            !cameraEnvironmentOutputsAllowed() || !phoneMountingOutputsAllowed ||
+            !currentRawCameraFrameAllowsNewOutput(nowMs) ||
+            !hasFreshCameraFallbackImu(nowMs) || !runningDetectorVerifiedForOutput() ||
+            arSessionOwner.observe().purpose != ArSessionPurpose.NONE ||
+            !postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.VOICE_GUIDANCE) ||
+            !isStartupCapabilityConfirmed() ||
+            startupCapabilityDecision?.allowsRequirement(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS) != true ||
+            isGuidanceVoiceInputActive()
+        ) return false
+        val safety = evaluateWalkRuntimeSafety(nowMs)
+        return safety.epoch == epoch && safety.safetyOutputsAllowed
+    }
     private val recognitionDiagnostics by lazy { primaryDetectorOwner.recognitionDiagnostics }
     private var obstacleWarningLog: ((String) -> Unit)? = null
 
@@ -4317,6 +4366,12 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             override fun sample(result: AndroidDetectionResult, tier: AndroidLocalTactileTier,
                 gate: NonMetricAdvisoryGate, observedAtElapsedRealtimeMs: Long) {
                 recordCameraFallbackInferenceSample(result, tier, gate, observedAtElapsedRealtimeMs)
+            }
+            override fun observeAdvisory(epoch: WalkRuntimeEpoch, fallbackGeneration: Int, deliveryOwner: Int,
+                detectorGeneration: Int, result: AndroidDetectionResult, gate: NonMetricAdvisoryGate,
+                frameId: Long, observedAtMs: Long) {
+                cameraAdvisoryHolder.value.onFrame(epoch, fallbackGeneration, deliveryOwner, detectorGeneration,
+                    result.detections, gate, frameId, observedAtMs)
             }
             override fun recognitionDisplayGeneration() = recognitionDisplayGeneration.takeIf { recognitionDisplayOpen }
             override fun recognition(result: AndroidDetectionResult, projection: CameraFallbackBoxProjection?,
@@ -8578,6 +8633,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         invalidatePhoneMountingEvidence("app_paused")
         isActivityForeground = false
         feedbackLifecycleGeneration += 1
+        retireCameraFallbackAdvisory()
         if (::surfaceView.isInitialized) {
             syncGlSurfaceRenderMode(forceFrame = true)
             surfaceView.onPause()
@@ -14159,7 +14215,10 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
         cameraFallbackController.bind(expectedWalkEpoch, ::displayRotation)
     }
 
-    private fun handleCameraFallbackSourceEvent(event: CameraFallbackEvent) = runtimeCameraLifecycle.handleCameraFallbackSourceEvent(event)
+    private fun handleCameraFallbackSourceEvent(event: CameraFallbackEvent) {
+        if (event is CameraFallbackEvent.Stopped) retireCameraFallbackAdvisory()
+        runtimeCameraLifecycle.handleCameraFallbackSourceEvent(event)
+    }
 
     private fun isCameraFallbackLeaseCurrent(
         expectedWalkEpoch: WalkRuntimeEpoch,
@@ -16715,6 +16774,7 @@ private fun createWalkSessionCleanupController(): WalkSessionCleanupController =
     feedback = object : WalkCleanupFeedback {
         override fun advanceGenerationAndResetReferences() {
             feedbackLifecycleGeneration += 1
+            retireCameraFallbackAdvisory()
             resetTactileDotReferenceDelivery()
             tactileReferenceDelivery.resetCrosswalk()
         }

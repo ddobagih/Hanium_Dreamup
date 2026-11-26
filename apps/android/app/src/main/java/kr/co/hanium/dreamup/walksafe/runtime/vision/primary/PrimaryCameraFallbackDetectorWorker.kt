@@ -39,6 +39,9 @@ internal interface PrimaryFallbackRecording<R> {
     fun completed(event: PrimaryCompletedInference)
     fun sample(result: AndroidDetectionResult, tier: AndroidLocalTactileTier,
         gate: NonMetricAdvisoryGate, observedAtElapsedRealtimeMs: Long)
+    fun observeAdvisory(epoch: WalkRuntimeEpoch, fallbackGeneration: Int, deliveryOwner: R,
+        detectorGeneration: Int, result: AndroidDetectionResult, gate: NonMetricAdvisoryGate,
+        frameId: Long, observedAtMs: Long)
     fun recognitionDisplayGeneration(): Long? = null
     fun recognition(result: AndroidDetectionResult, projection: CameraFallbackBoxProjection?,
         observedAtMs: Long, displayGeneration: Long, sourceIsCurrent: () -> Boolean) {}
@@ -129,6 +132,8 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
             val tier = authority.tactileTier(gate)
             if (observed.detectorSucceeded) {
                 recording.sample(observed.result, tier, gate, sourceAt)
+                recording.observeAdvisory(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration,
+                    observed.result, gate, timestampNs, sourceAt)
                 if (displayGeneration != null) recording.recognition(observed.result, projection,
                     sourceAt, displayGeneration) {
                     authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)
