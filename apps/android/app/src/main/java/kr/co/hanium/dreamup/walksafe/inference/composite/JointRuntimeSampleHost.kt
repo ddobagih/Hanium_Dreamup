@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import kr.co.hanium.dreamup.walksafe.device.*
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
 import kr.co.hanium.dreamup.walksafe.inference.*
 import kr.co.hanium.dreamup.walksafe.inference.unknown.*
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.*
@@ -267,8 +268,10 @@ class JointRuntimeSampleHost<T> internal constructor(
                 loaded.actualReleasedFuture != null && !loaded.actualReleasedFuture.toCompletableFuture().isDone) { "sample_primary_unavailable_${loaded.reason}" }
             admit()
             lastStep = "auxiliary_open"
+            // The qualified service is reused for live guidance; fixture requests have their own deadline.
             val optionsAux = FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.valueOf(value.auxiliary.backend.name),
-                value.auxiliary.numThreads, false, Math.multiplyExact(budget.deadlineMs, 1_000_000L), 800,
+                value.auxiliary.numThreads, false, Math.multiplyExact(budget.deadlineMs, 1_000_000L),
+                DEMO_MEASURED_WARNING_MAX_AGE_MS,
                 true, false, true, Math.multiplyExact(budget.deadlineMs, 1_000_000L))
             val service = ports.createAuxiliary(epoch, optionsAux, samples)
             auxiliary = service

@@ -12,6 +12,11 @@ import java.util.concurrent.TimeUnit
 import sun.misc.Unsafe
 
 class AndroidJointRuntimePairPreparationTest {
+    @Test fun restoredServiceAcceptsLiveDetectionAtTwoSecondsButNotAfter() = Fixture().use { f ->
+        val pair = f.prepare()
+        assertQualifiedFastSamLiveAge(pair.auxiliary, f.auxiliary, { f.now }) { f.now += it }
+    }
+
     @Test fun exactFinalPairRequiresTwoRealSamplesOnBothInstancesBeforeIssuingAOneUseProof() = Fixture().use { f ->
         val pair = f.prepare()
         assertEquals(1, f.primaryCreates)

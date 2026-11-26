@@ -4,6 +4,7 @@ import kr.co.hanium.dreamup.walksafe.device.DeviceCheckNativeModelRef
 import kr.co.hanium.dreamup.walksafe.device.DeviceCheckAuthorityBinding
 import kr.co.hanium.dreamup.walksafe.device.DeviceCheckNativeSpec
 import kr.co.hanium.dreamup.walksafe.device.DeviceCheckPairProof
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
 import kr.co.hanium.dreamup.walksafe.inference.*
 import kr.co.hanium.dreamup.walksafe.inference.unknown.*
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionPairSnapshot
@@ -303,7 +304,8 @@ internal object JointRuntimePairPreparation {
             admit()
             val auxiliaryOptions = FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.valueOf(choice.candidate.auxiliary.backend.name),
                 choice.candidate.auxiliary.numThreads, false, Math.multiplyExact(absoluteDeadlineMs, 1_000_000L),
-                800, true, false, true, Math.multiplyExact(absoluteDeadlineMs, 1_000_000L))
+                DEMO_MEASURED_WARNING_MAX_AGE_MS, true, false, true,
+                Math.multiplyExact(absoluteDeadlineMs, 1_000_000L))
             val service = ports.createAuxiliary(epoch, auxiliaryOptions, sampleListener)
             auxiliary = service
             if (!onAuxiliaryCreated(service)) throw CancellationException("Auxiliary pair reservation retired")

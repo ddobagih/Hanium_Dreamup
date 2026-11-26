@@ -13,6 +13,27 @@ import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+/** Both qualification paths must deliver a slow live result, then drop one past the original capture TTL. */
+internal fun assertQualifiedFastSamLiveAge(
+    service: FastSamRuntimeService<Unit>, factory: JointPairTestAuxiliaryFactory,
+    nowMs: () -> Long, advanceMs: (Long) -> Unit,
+) {
+    val initial = service.stats()
+    for ((index, workMs) in (1_400L..1_401L).withIndex()) {
+        factory.onLiveInvoke = Runnable { advanceMs(workMs) }
+        val capturedNs = (nowMs() - 600L) * 1_000_000L
+        val token = FastSamFrameToken(FastSamFrameToken.Source.LIVE_CAMERA, service.sessionEpoch,
+            capturedNs, capturedNs, capturedNs, capturedNs, "qualified-live", 2, 1)
+        assertEquals(FastSamRuntimeService.Admission.ACCEPTED, service.submitArgbIfCurrent(
+            2, 1, intArrayOf(1, 2), token, Unit, FastSamRuntimeService.AdmissionFence()))
+        service.consumerIdleFuture().get(3, TimeUnit.SECONDS)
+        val stats = service.stats()
+        assertNull(stats.failure)
+        assertEquals(initial.cpuPostCompleted + 1, stats.cpuPostCompleted)
+        assertEquals(initial.stale + index, stats.stale)
+    }
+}
+
 /** Actual Java sample/decode/consumer service, with only the native and Android SDK effects supplied. */
 internal class JointRuntimeSampleTestFixture(val name: String,
     val ledger: JointRuntimeMemoryLedger = JointRuntimeMemoryLedger(),

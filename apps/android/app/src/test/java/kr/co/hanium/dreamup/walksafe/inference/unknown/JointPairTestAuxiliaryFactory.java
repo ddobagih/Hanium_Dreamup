@@ -13,6 +13,7 @@ public final class JointPairTestAuxiliaryFactory {
     public RuntimeException loadFailure,invokeFailure,closeFailure;
     public int failInvokeAt=2;
     public boolean holdRelease;
+    public Runnable onLiveInvoke;
     public final java.util.List<FastSamExecutionRequest> requests = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public <T> FastSamRuntimeService<T> create(long epoch,FastSamRuntimeOptions options,
@@ -36,6 +37,7 @@ public final class JointPairTestAuxiliaryFactory {
                     }
                     public Output invoke(int[] pixels,int width,int height,FastSamFrameToken token,FastSamExecutionRequest request){
                         requests.add(request);
+                        if(token.source==FastSamFrameToken.Source.LIVE_CAMERA && onLiveInvoke!=null)onLiveInvoke.run();
                         return invoke(pixels,width,height);
                     }
                     public void close(){

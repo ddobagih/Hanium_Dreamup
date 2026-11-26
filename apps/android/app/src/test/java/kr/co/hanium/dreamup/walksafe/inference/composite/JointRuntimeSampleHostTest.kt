@@ -13,6 +13,13 @@ import java.util.concurrent.*
 class JointRuntimeSampleHostTest {
     private val gpuCpu = JointRuntimeCandidate(RuntimeCandidate(RuntimeBackend.GPU, 1), RuntimeCandidate(RuntimeBackend.CPU, 1), 250, 500)
 
+    @Test fun qualifiedServiceAcceptsLiveDetectionAtTwoSecondsButNotAfter() =
+        JointRuntimeSampleTestFixture("checked-live-age").use { f ->
+            f.host().open(gpuCpu, f.budget(JointRuntimeSearchPhase.FINAL), { f.current })
+            assertQualifiedFastSamLiveAge(requireNotNull(f.auxiliary), f.auxiliaryFactory,
+                f.clock::get) { f.clock.addAndGet(it) }
+        }
+
     @Test fun auxiliaryAdmissionReportsThePhaseDeadlineAndPreservesAnEarlierClosedRejection() {
         for (atDeadline in listOf(true, false)) JointRuntimeSampleTestFixture("aux-admission-$atDeadline").use { f ->
             val host = f.host()
