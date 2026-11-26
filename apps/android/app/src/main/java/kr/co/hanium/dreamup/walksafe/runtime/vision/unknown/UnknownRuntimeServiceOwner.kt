@@ -418,7 +418,7 @@ internal class UnknownRuntimeServiceOwner(
         }
     }
 
-    /** A null source retires only automatic preparation; explicit calibration keeps its own authority. */
+    /** The camera owns walking input, not the device-checked pair used to process it. */
     fun startForWalk(source: UnknownWalkingSource?, currentConfig: () -> TwoModelRuntimeConfig?,
         currentCandidate: () -> RuntimeCandidate?) {
         if (detachedPair != null) return // A transferred native model is not a missing independent auxiliary.
@@ -444,10 +444,16 @@ internal class UnknownRuntimeServiceOwner(
             val keepLoading = loadingSource != null && requested != null && loadingSource.source.sameOwner(requested.source)
             if (keepActive) activeWalkingService = WalkingService(active!!.service, requireNotNull(walkingRequest))
             val retired = when {
-                active != null && !keepActive -> active.service.also {
-                    unknownRuntimeService = null
+                active != null && !keepActive -> {
                     activeWalkingService = null
                     invalidate = true
+                    if (profiles.requiresJointChoice && unknownJointChoice != null &&
+                        unknownRuntimeService === active.service && active.service.isReady) {
+                        null
+                    } else {
+                        unknownRuntimeService = null
+                        active.service
+                    }
                 }
                 loading != null && !keepLoading -> {
                     loading.terminal.set(true)

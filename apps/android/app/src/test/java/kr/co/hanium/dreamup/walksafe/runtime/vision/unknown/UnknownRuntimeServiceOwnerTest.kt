@@ -310,6 +310,39 @@ class UnknownRuntimeServiceOwnerTest {
         f.close(service)
     }
 
+    @Test fun walkingSourceStopInvalidatesFramesWithoutClosingTheCheckedPairForTheNextWalk() {
+        val f = Fixture()
+        f.requiresJoint = true
+        val choice = jointChoice(JointRuntimeCandidate(RuntimeCandidate(RuntimeBackend.CPU, 1),
+            RuntimeCandidate(RuntimeBackend.CPU, 1)))
+        val slot = requireNotNull(f.owner.reservePreparedPair { true })
+        val service = f.createPairService(slot)
+        try {
+            assertTrue(f.owner.registerPreparedPair(slot, service))
+            service.start().get(3, TimeUnit.SECONDS)
+            assertTrue(f.owner.adoptPreparedPair(slot, service, choice))
+            f.start()
+            val originalInvalidations = f.invalidations
+            repeat(2) { stop ->
+                f.sourceCurrent = false
+                f.start(null)
+                assertEquals(originalInvalidations + stop + 1, f.invalidations)
+                assertSame(service, f.owner.currentService)
+                assertTrue(service.isReady)
+                assertEquals(0, f.native.nativeCloses.get())
+                f.generation++
+                f.sourceCurrent = true
+                f.start()
+                assertSame(service, f.owner.currentService)
+                assertEquals(1, f.native.creations.get())
+            }
+        } finally {
+            f.owner.abortPreparedPair(slot)
+            f.close(service)
+        }
+        assertEquals(1, f.native.nativeCloses.get()) // Explicit owner teardown still closes it.
+    }
+
     @Test fun missingJointChoiceBlocksProductionWalkingInsteadOfStartingAnUnmeasuredDefault() {
         val f = Fixture()
         f.requiresJoint = true
