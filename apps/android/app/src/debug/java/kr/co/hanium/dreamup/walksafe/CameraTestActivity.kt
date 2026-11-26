@@ -18,6 +18,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
@@ -70,8 +71,6 @@ import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamResult
 import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.depth.unknown.FrozenUnknownDepthCapture
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownObjectDepthPipeline
-import java.util.Locale
-import kr.co.hanium.dreamup.walksafe.depth.DepthPredictionPresentation
 import java.util.concurrent.Executors
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -228,17 +227,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private data class UnknownOverlay(
         val scene: CameraScenePresentation.UnknownSnapshot,
         val trackingScope: CameraUnknownMaterialPointScope,
-        val rawCount: Int,
-        val detail: String,
     ) {
         val capture get() = scene.capture
-        val predictionDeadlinesMs get() = scene.predictionDeadlinesMs
     }
     private val feedbackHandler = Handler(Looper.getMainLooper())
-    private val primaryUiPresentation = CameraUiPresentationCoordinator<List<Int>>(
-        { callback, delayMs -> feedbackHandler.postDelayed(callback, delayMs) },
-        { callback -> feedbackHandler.removeCallbacks(callback) },
-    )
     private val unknownUiPresentation = CameraUiPresentationCoordinator<Pair<Map<Int, Int>, List<Int>>>(
         { callback, delayMs -> feedbackHandler.postDelayed(callback, delayMs) },
         { callback -> feedbackHandler.removeCallbacks(callback) },
@@ -258,6 +250,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private val auxiliaryStartup = CameraAuxiliaryStartupCoordinator()
     private val lastFastSamFrameLogMs = AtomicLong(-5_000L)
     private val lastFastSamResultLogMs = AtomicLong(-5_000L)
+    private val lastFastSamDepthLogMs = AtomicLong(-5_000L)
     private val recognitionLog by lazy {
         if (Log.isLoggable("WalkSafeObstacle", Log.DEBUG)) {
             { message: String -> Log.d("WalkSafeObstacle", message); Unit }
@@ -316,7 +309,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     @Volatile private var primaryCandidate: RuntimeCandidate? = null
     @Volatile private var auxiliaryCandidate: RuntimeCandidate? = null
     @Volatile private var primarySetting = "기기 점검 필요"
-    @Volatile private var auxiliarySetting = "기기 점검 필요"
     @Volatile private var foreground = false
     @Volatile private var generation = 0
     @Volatile private var session: Session? = null
@@ -373,10 +365,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             setEGLContextClientVersion(2)
             setRenderer(this@CameraTestActivity)
         }
-        boxes = DebugBboxOverlayView(this)
-        unknownBoxes = DebugBboxOverlayView(this, samDisplayMaxAgeMs = FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS)
+        boxes = DebugBboxOverlayView.homeCamera(this)
+        unknownBoxes = DebugBboxOverlayView.homeCamera(this, FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS)
         unknownStatus = TextView(this).apply {
-            text = "이름 없는 영역 · FastSAM 준비 중"
+            text = "FastSAM 준비 중"
             textSize = 15f
             setTextColor(Color.YELLOW)
             setBackgroundColor(0xcc000000.toInt())
@@ -396,7 +388,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         }
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(status)
             addView(unknownStatus)
             addView(feedbackStatus)
             addView(Button(this@CameraTestActivity).apply {
@@ -425,6 +416,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 addView(unknownBoxes, FrameLayout.LayoutParams(-1, -1))
             }
             addView(preview, FrameLayout.LayoutParams(-1, -1))
+            addView(status, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
             addView(controls, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         })
     }
@@ -527,7 +519,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         auxiliaryPacing.begin(auxiliaryEpoch, ready.choice.candidate.auxiliaryIntervalMs)
                         preparedCameraGeneration = epoch
                         primarySetting = "샘플 이미지 점검 설정 · ${ready.choice.candidate.primaryIntervalMs}ms 간격"
-                        auxiliarySetting = "샘플 이미지 점검 설정 · ${ready.choice.candidate.auxiliaryIntervalMs}ms 간격"
                     }
                 pairPreparationPending.set(false)
                 if (accepted) {
@@ -653,14 +644,13 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             primaryOverlayCapture = null
             unknownOverlay = null
             objectPresentation.clear()
-            primaryUiPresentation.clear()
             unknownUiPresentation.clear()
             boxes.clear()
             unknownBoxes.clear()
             feedback.clear(CameraTestFeedbackCoordinator.Source.PRIMARY)
             feedback.clear(CameraTestFeedbackCoordinator.Source.UNKNOWN)
             status.text = "기기 점검 필요 · 실행 설정이 달라졌습니다. 홈에서 다시 점검해 주세요."
-            unknownStatus.text = "기기 점검 필요 · 추가 인식을 중지했습니다."
+            setAuxiliaryStatus("")
         }
         Log.w("WalkSafeCameraTest", "Joint runtime retired: $reason")
     }
@@ -668,12 +658,12 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private fun showUnknownRuntimeStatus() {
         if (!foreground || isDestroyed || isFinishing) return
         if (returningPair) {
-            unknownStatus.setTextIfChanged("")
+            setAuxiliaryStatus("")
             return
         }
         val state = unknownRuntime.status
         val choice = jointChoice ?: run {
-            unknownStatus.setTextIfChanged("기기 점검 필요 · 추가 인식을 중지했습니다.")
+            setAuxiliaryStatus("기기 점검 필요 · 추가 인식을 중지했습니다.")
             return
         }
         if (state == CameraUnknownRuntime.Status.READY &&
@@ -687,9 +677,9 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             unknownBoxes.clear()
             feedback.clear(CameraTestFeedbackCoordinator.Source.UNKNOWN)
         }
-        unknownStatus.setTextIfChanged(when (state) {
-            CameraUnknownRuntime.Status.IDLE, CameraUnknownRuntime.Status.LOADING -> "이름 없는 영역 · FastSAM 준비 중"
-            CameraUnknownRuntime.Status.READY -> "이름 없는 영역 · ${unknownRuntime.backendName ?: "FastSAM"} · $auxiliarySetting"
+        setAuxiliaryStatus(when (state) {
+            CameraUnknownRuntime.Status.IDLE, CameraUnknownRuntime.Status.LOADING -> "FastSAM 준비 중"
+            CameraUnknownRuntime.Status.READY -> ""
             CameraUnknownRuntime.Status.FAILED -> "이름 없는 영역 실패 · 카메라 다시 연결을 눌러 재시도하세요"
             CameraUnknownRuntime.Status.WAITING_RELEASE -> "이름 없는 영역 · 이전 모델 종료를 기다리는 중"
             CameraUnknownRuntime.Status.WAITING_AVAILABILITY -> "이름 없는 영역 · 다른 화면의 모델 종료를 기다리는 중"
@@ -791,7 +781,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         unknownFeedbackPolicy = UnknownObjectFeedbackPolicy()
                         primaryDepth = PrimaryDepthState(generation)
                         objectPresentation.clear()
-                        primaryUiPresentation.clear()
                         unknownUiPresentation.clear()
                         primaryOverlayCapture = null
                         unknownOverlay = null
@@ -934,7 +923,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         unknownMaterialPoints.invalidate()
         jointChoice = null
         status.text = "홈으로 돌아가는 중입니다."
-        unknownStatus.text = ""
+        setAuxiliaryStatus("")
         val primaryToken = CompletableFuture<kr.co.hanium.dreamup.walksafe.inference.PrimaryTransferredDetector>()
         val auxiliaryToken = try { unknownRuntime.detachForTransfer() }
         catch (error: Throwable) { CompletableFuture<kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamTransferredModel>().also {
@@ -1011,7 +1000,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         provider = null
         cameraSessionEpoch = null
         objectPresentation.clear()
-        primaryUiPresentation.clear()
         unknownUiPresentation.clear()
         primaryOverlayCapture = null
         unknownOverlay = null
@@ -1324,6 +1312,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 imageQuarterTurns = turns,
                             ) } ?: emptyList()
                         } else { primary.reset(); emptyList() }
+                        val presentationRegions = ArrayList<CameraObjectPresentation.Region>(result.detections.size)
                         val mapped = result.detections.map { item ->
                             val rect = item.bboxNorm
                             val corners = listOf(point(view, rect.x, rect.y),
@@ -1331,37 +1320,15 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 point(view, rect.x, rect.y + rect.height),
                                 point(view, rect.x + rect.width, rect.y + rect.height))
                             val output = outputs.firstOrNull { it.className == item.className && it.bboxNorm == rect }
-                            val label = "분류 ${item.className} ${String.format(Locale.US, "%.0f%%", item.detectionConfidence * 100)} · " +
-                                (output?.riskDistanceM?.let { String.format(Locale.US, "위험 거리 %.2fm", it) }
-                                    ?: output?.prediction?.let { String.format(Locale.US, "예측 %.2fm ±%.2fm · 공백 %dms",
-                                        it.distanceM, it.errorBoundM, it.predictionAgeMs) }
-                                    ?: if (output?.depthAvailability == kr.co.hanium.dreamup.walksafe.depth.DepthAvailability.TEMPORARILY_UNAVAILABLE)
-                                        "깊이 일시 공백" else "거리 미확인")
+                            presentationRegions.add(CameraObjectPresentation.Region(rect, output?.trackId,
+                                output.trustedPresentationDistanceM(), item.detectionConfidence))
+                            val label = HomeCameraCaptions.yolo(item.className, output)
                             DebugBboxOverlayView.DebugOverlayBox(RectF(corners.minOf { it.first },
                                 corners.minOf { it.second }, corners.maxOf { it.first }, corners.maxOf { it.second }),
                                 label, false, item.className)
                         }
                         val presentationCapture = CameraObjectPresentation.Capture(epoch, frameId, capturedMs, geometryId)
-                        val presentationRegions = result.detections.map { detection ->
-                            val output = outputs.firstOrNull {
-                                it.className == detection.className && it.bboxNorm == detection.bboxNorm
-                            }
-                            CameraObjectPresentation.Region(detection.bboxNorm, output?.trackId,
-                                output.trustedPresentationDistanceM(), detection.detectionConfidence)
-                        }
-                        val predictionDeadlines = result.detections.map { item ->
-                            outputs.firstOrNull { it.className == item.className && it.bboxNorm == item.bboxNorm }
-                                ?.prediction?.let { DepthPredictionPresentation.validUntilMs(it, capturedMs) ?: capturedMs - 1L }
-                        }
-                        val depthStatus = when {
-                            capture.depthError != null -> "거리 측정 오류"
-                            tracking != "TRACKING" -> "깊이 추적 대기"
-                            !snapshot.hasMetricRawDepth && !snapshot.hasFullDepth -> "거리 미확인"
-                            else -> "Depth 수신"
-                        }
-                        val message = "테스트 카메라 · ARCore $tracking\n" +
-                            "YOLO ${mapped.size}개 · 추론 ${result.timing.modelInferenceMs}ms · ${runtime.activeDelegate} · " +
-                            if (meanLuma < 25) "영상이 어두움 · $depthStatus" else depthStatus
+                        val message = HomeCameraCaptions.status(tracking == "TRACKING", capturedSnapshot)
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastNoticeMs > 2000) {
                             lastNoticeMs = now
@@ -1369,37 +1336,17 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 "delegate=${runtime.activeDelegate} orientation=${turns * 90} raw=${snapshot.hasMetricRawDepth} full=${snapshot.hasFullDepth} " +
                                 "primaryIntervalMs=${primaryInferencePacing.snapshot().targetIntervalMs} auxiliaryIntervalMs=${auxiliaryPacing.snapshot().targetIntervalMs} thermal=${thermalThrottled()} " +
                                 "${snapshot.fullDepthDiagnostic(capture.fullDepthTiming)} " +
-                                (capture.fullDepthTiming?.let { cameraFullDepthTimingDiagnostic(it) } ?: "Full 요청 없음"))
+                                (capture.fullDepthTiming?.let { cameraFullDepthTimingDiagnostic(it) } ?: "Full 요청 없음") +
+                                " classes=${result.detections.asSequence().take(4).joinToString { "${it.className}:${it.detectionConfidence}" }}" +
+                                " depth=${outputs.depthDiagnostics()}")
                         }
                         runOnUiThread {
                             if (foreground && epoch == generation && trackingGeometryGeneration == unknownGeometryGeneration.get() &&
                                 jointChoice === choice && detector === model) {
                                 if (!objectPresentation.recordPrimary(presentationCapture, presentationRegions)) return@runOnUiThread
-                                if (!primaryUiPresentation.begin(presentationCapture)) return@runOnUiThread
                                 primaryOverlayCapture = presentationCapture
-                                fun renderPrimaryDepth() {
-                                    if (!foreground || epoch != generation || trackingGeometryGeneration != unknownGeometryGeneration.get() ||
-                                        jointChoice !== choice || detector !== model ||
-                                        primaryOverlayCapture != presentationCapture) return
-                                    val displayNow = SystemClock.elapsedRealtime()
-                                    val expiredIndices = predictionDeadlines.indices.filter { index ->
-                                        predictionDeadlines[index]?.let { displayNow > it } == true
-                                    }
-                                    if (primaryUiPresentation.shouldRender(presentationCapture, expiredIndices)) {
-                                        val currentBoxes = mapped.mapIndexed { index, box ->
-                                            if (index in expiredIndices)
-                                                box.copy(label = "분류 ${result.detections[index].className} · 거리 미확인") else box
-                                        }
-                                        boxes.updateMapped(currentBoxes, frameId, capturedMs, sourceComplete = true, animate = false)
-                                        status.setTextIfChanged(message + currentBoxes.take(4).joinToString("\n") { it.label })
-                                    }
-                                    primaryUiPresentation.scheduleExpiry(presentationCapture, predictionDeadlines, displayNow,
-                                        { foreground && epoch == generation && trackingGeometryGeneration == unknownGeometryGeneration.get() &&
-                                            jointChoice === choice && detector === model &&
-                                            primaryOverlayCapture == presentationCapture },
-                                        ::renderPrimaryDepth)
-                                }
-                                renderPrimaryDepth()
+                                boxes.updateMapped(mapped, frameId, capturedMs, sourceComplete = true, animate = false)
+                                status.setTextIfChanged(message)
                                 val displayNow = SystemClock.elapsedRealtime()
                                 renderUnknownObjects(displayNow)
                                 feedback.offer(CameraTestFeedbackCoordinator.Sample(
@@ -1463,7 +1410,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         if (foreground && epoch == generation && jointChoice != null && detector != null) {
             status.text = message
             objectPresentation.clear()
-            primaryUiPresentation.clear()
             primaryOverlayCapture = null
             boxes.clear()
             renderUnknownObjects(SystemClock.elapsedRealtime())
@@ -1578,7 +1524,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             }
         }
         val diagnostic = "$speechReadiness\n${feedback.diagnostic(now)}"
-        feedbackStatus.setTextIfChanged(diagnostic + if (lastFeedbackEvent.isBlank()) "" else "\n$lastFeedbackEvent")
+        feedbackStatus.setTextIfChanged(lastFeedbackEvent.ifBlank { "장애물 알림 대기" })
         if (diagnostic != lastFeedbackLog && now - lastFeedbackLogMs >= 2_000L) {
             lastFeedbackLog = diagnostic
             lastFeedbackLogMs = now
@@ -1630,7 +1576,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             if (geometry != unknownGeometryGeneration.get()) return@runOnUiThread
             primaryOverlayCapture = null
             unknownOverlay = null
-            primaryUiPresentation.clear()
             unknownUiPresentation.clear()
             objectPresentation.clear()
             boxes.clear()
@@ -1665,8 +1610,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 val presentation = CameraObjectPresentation.Capture(capture.epoch, token.frameId,
                     token.capturedElapsedNs / 1_000_000L, token.geometryId)
                 val scene = CameraScenePresentation.prepareHistoricalUnknown(presentation, token, result.masks, capture.view)
-                val overlay = UnknownOverlay(scene, capture.trackingScope, result.masks.size,
-                    "이전 촬영 · 거리·경고 판단 제외")
+                val overlay = UnknownOverlay(scene, capture.trackingScope)
                 runOnUiThread { if (unknownCaptureLive(capture)) publishUnknownOverlay(overlay) }
             }
             return
@@ -1680,6 +1624,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         val completedMs = SystemClock.elapsedRealtime()
         val cameraEpoch = WalkRuntimeEpoch("local-camera-test", capture.epoch.toLong())
         val allOutputs = processed.objects + processed.proximityObjects
+        logFastSamCamera(lastFastSamDepthLogMs) { "fastsam_depth frame=${result.token.frameId} ${allOutputs.depthDiagnostics()}" }
         val admitted = capture.feedbackPolicy.admit(
             outputs = allOutputs,
             sourceFrameId = result.token.frameId,
@@ -1695,12 +1640,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         val presentationCapture = CameraObjectPresentation.Capture(capture.epoch, result.token.frameId,
             result.token.capturedElapsedNs / 1_000_000L, result.token.geometryId)
         val scene = CameraScenePresentation.prepareUnknown(presentationCapture, candidates, allOutputs,
-            admitted?.outputs ?: emptyList(), capture.view)
+            admitted?.outputs ?: emptyList(), capture.view, compactHomeCaptions = true)
         runOnUiThread {
             if (unknownCaptureLive(capture) && capture.trackingFlight.accepts) {
-                val publishedOverlay = UnknownOverlay(scene, capture.trackingScope, result.masks.size,
-                    "거리 확인 ${processed.observations.count { CameraUnknownObservation.distanceM(it) != null }}개 · " +
-                        "${result.runtime.actualBackend} ${result.inferenceMs.toLong()}ms")
+                val publishedOverlay = UnknownOverlay(scene, capture.trackingScope)
                 if (!publishUnknownOverlay(publishedOverlay)) return@runOnUiThread
                 if (!offerCameraUnknownFeedbackAfterRender(capture.trackingScope, capture.trackingFlight,
                         { unknownOverlay === publishedOverlay }, { unknownCaptureLive(capture) }) {
@@ -1741,16 +1684,12 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             unknownBoxes.clear()
             return
         }
-        val rendered = CameraScenePresentation.renderUnknown(objectPresentation, observation.scene, nowMs, unknownBoxes,
+        CameraScenePresentation.renderUnknown(objectPresentation, observation.scene, nowMs, unknownBoxes,
             maxSourceAgeMs = FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS) {
                 merged, visible -> unknownUiPresentation.shouldRender(observation.capture, merged to visible)
         }
-        if (rendered.updated) {
-            unknownStatus.setTextIfChanged("FastSAM ${observation.rawCount}개 · 추가 표시 ${rendered.visibleIndices.size}개\n" +
-                observation.detail)
-        }
         unknownUiPresentation.scheduleExpiry(observation.capture,
-            observation.predictionDeadlinesMs + (observation.capture.capturedAtMs + FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS),
+            listOf(observation.capture.capturedAtMs + FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS),
             nowMs, { unknownOverlay === observation && unknownTrackingLive(observation.trackingScope) }) {
             renderUnknownObjects(SystemClock.elapsedRealtime())
         }
@@ -1763,6 +1702,18 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             unknownBoxes.clear()
             feedback.clear(CameraTestFeedbackCoordinator.Source.UNKNOWN)
         }
+    }
+
+    private fun setAuxiliaryStatus(value: String) {
+        unknownStatus.setTextIfChanged(value)
+        unknownStatus.visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun List<TrackedObjectDepth>.depthDiagnostics(): String = asSequence().take(4).joinToString { output ->
+        val prediction = output.prediction
+        "${output.className}:range_m=${output.riskDistanceM},source=${output.source},confidence=${output.confidence.finalScore}" +
+            if (prediction == null) "" else
+                ",predicted_m=${prediction.distanceM},error_m=${prediction.errorBoundM},gap_ms=${prediction.predictionAgeMs}"
     }
 
     private fun TextView.setTextIfChanged(value: String) {

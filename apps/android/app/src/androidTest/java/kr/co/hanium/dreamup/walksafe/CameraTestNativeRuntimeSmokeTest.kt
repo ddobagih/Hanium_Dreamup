@@ -140,8 +140,7 @@ class CameraTestNativeRuntimeSmokeTest {
                 if (detector == null || timing == null || timing.detectorAvailable != true || first == null ||
                     capture == null || sessionEpoch == null || sessionEpoch <= 0L ||
                     field(activity, "session") == null || field(activity, "provider") == null ||
-                    field(activity, "foreground") != true || activity.isFinishing || activity.isDestroyed ||
-                    !status.startsWith("테스트 카메라 · ARCore ") || !status.contains(" · 추론 ")) null
+                    field(activity, "foreground") != true || activity.isFinishing || activity.isDestroyed) null
                 else {
                     val frameId = field(capture, "frameId") as Long
                     val captureEpoch = field(capture, "epoch") as Int

@@ -25,19 +25,24 @@ internal object CameraScenePresentation {
 
     fun prepareUnknown(capture: CameraObjectPresentation.Capture,
         observations: List<UnknownDepthObservation>, outputs: List<TrackedObjectDepth>,
-        admitted: List<TrackedObjectDepth>, viewBasis: FloatArray): UnknownSnapshot {
+        admitted: List<TrackedObjectDepth>, viewBasis: FloatArray, compactHomeCaptions: Boolean = false): UnknownSnapshot {
         require(viewBasis.size >= 6 && viewBasis.all { it.isFinite() })
         val selected = CameraUnknownObservation.selectForDisplay(observations, outputs, admitted, limit = Int.MAX_VALUE)
-        val mapped = selected.map { candidate -> mappedUnknownBox(viewBasis, candidate.bboxNorm, label(candidate)) }
+        val mapped = selected.map { candidate ->
+            mappedUnknownBox(viewBasis, candidate.bboxNorm,
+                if (compactHomeCaptions) HomeCameraCaptions.fastSam(candidate) else label(candidate))
+        }
         val regions = selected.map { candidate ->
             CameraObjectPresentation.Region(candidate.bboxNorm, candidate.feedbackId,
                 candidate.output.trustedPresentationDistanceM()?.takeIf { distance ->
                     candidate.distanceM?.let { kotlin.math.abs(it - distance) <= 0.30 } == true
                 }, candidate.output?.detectionConfidence ?: 0f)
         }
-        val deadlines = selected.map { candidate -> candidate.output?.prediction?.let {
-            DepthPredictionPresentation.validUntilMs(it, capture.capturedAtMs) ?: capture.capturedAtMs - 1L
-        } }
+        val deadlines = if (compactHomeCaptions) emptyList() else selected.map { candidate ->
+            candidate.output?.prediction?.let {
+                DepthPredictionPresentation.validUntilMs(it, capture.capturedAtMs) ?: capture.capturedAtMs - 1L
+            }
+        }
         return UnknownSnapshot(capture, selected, regions, mapped, deadlines)
     }
 
@@ -51,9 +56,9 @@ internal object CameraScenePresentation {
             val rect = RectNorm(mask.maskLeft().toFloat() / token.width, mask.maskTop().toFloat() / token.height,
                 (mask.maskRightExclusive() - mask.maskLeft()).toFloat() / token.width,
                 (mask.maskBottomExclusive() - mask.maskTop()).toFloat() / token.height)
-            boxes += mappedUnknownBox(viewBasis, rect, "FastSAM 영역 · 거리 미확인")
+            boxes += mappedUnknownBox(viewBasis, rect, HomeCameraCaptions.SAM_AREA)
         }
-        return UnknownSnapshot(capture, emptyList(), emptyList(), boxes, List(boxes.size) { null })
+        return UnknownSnapshot(capture, emptyList(), emptyList(), boxes, emptyList())
     }
 
     private fun mappedUnknownBox(basis: FloatArray, rect: RectNorm, label: String): DebugBboxOverlayView.DebugOverlayBox {
@@ -80,7 +85,7 @@ internal object CameraScenePresentation {
             presentation.mergedUnknownIndices(snapshot.capture, snapshot.regions, nowMs)
         val fresh = nowMs - snapshot.capture.capturedAtMs in 0L..maxSourceAgeMs
         val visible = if (!fresh) emptyList() else snapshot.boxes.indices.filter { index -> index !in merged &&
-            snapshot.predictionDeadlinesMs[index]?.let { nowMs <= it } != false }.take(6)
+            snapshot.predictionDeadlinesMs.getOrNull(index)?.let { nowMs <= it } != false }.take(6)
         val updated = shouldRender(merged, visible)
         if (updated) overlay.updateMapped(visible.map { snapshot.boxes[it] }, snapshot.capture.frameId,
             snapshot.capture.capturedAtMs, sourceComplete = true, animate = false)

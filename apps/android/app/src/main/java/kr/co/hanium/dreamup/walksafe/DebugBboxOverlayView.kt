@@ -20,11 +20,9 @@ class DebugBboxOverlayView private constructor(
     context: Context,
     private val continuity: DebugOverlayContinuity,
     private val homeFastSam: Boolean,
+    private val compactHomeCaptions: Boolean = false,
 ) : View(context) {
     constructor(context: Context) : this(context, DebugOverlayContinuity(), false)
-
-    internal constructor(context: Context, samDisplayMaxAgeMs: Long) :
-        this(context, DebugOverlayContinuity(maxSourceAgeMs = samDisplayMaxAgeMs + 1L), true)
 
     private val detectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xff00e676.toInt()
@@ -165,7 +163,7 @@ class DebugBboxOverlayView private constructor(
             canvas.drawRect(rect, paint)
             canvas.drawCircle(rect.centerX(), rect.centerY(), CENTER_RADIUS, centerPaint)
             val label = when {
-                homeFastSam && presentation.stale -> "${box.label} · 이전 촬영 ${presentation.sourceAgeMs}ms"
+                compactHomeCaptions -> if (presentation.stale) HomeCameraCaptions.withoutDistance(box.label) else box.label
                 presentation.interpolated -> "${box.label} · interp"
                 // A smooth display is not a current observation: show how old its source is.
                 presentation.stale -> "${box.label} · stale ${presentation.sourceAgeMs}ms"
@@ -229,9 +227,15 @@ class DebugBboxOverlayView private constructor(
         }
     }
 
-    private companion object {
-        const val LABEL_MARGIN = 8f
-        const val LABEL_PADDING = 6f
-        const val CENTER_RADIUS = 8f
+    companion object {
+        internal fun homeCamera(context: Context, samDisplayMaxAgeMs: Long? = null): DebugBboxOverlayView {
+            val continuity = if (samDisplayMaxAgeMs == null) DebugOverlayContinuity()
+            else DebugOverlayContinuity(maxSourceAgeMs = samDisplayMaxAgeMs + 1L)
+            return DebugBboxOverlayView(context, continuity, samDisplayMaxAgeMs != null, compactHomeCaptions = true)
+        }
+
+        private const val LABEL_MARGIN = 8f
+        private const val LABEL_PADDING = 6f
+        private const val CENTER_RADIUS = 8f
     }
 }
