@@ -205,6 +205,7 @@ import kr.co.hanium.dreamup.walksafe.ui.AndroidExplicitReportPresentation
 import kr.co.hanium.dreamup.walksafe.report.StationaryReportCapture
 import kr.co.hanium.dreamup.walksafe.report.StationaryReportMetadata
 import kr.co.hanium.dreamup.walksafe.report.StationaryReportPoseWindow
+import kr.co.hanium.dreamup.walksafe.ui.NativeLoadingPanel
 import kr.co.hanium.dreamup.walksafe.ui.NativePreviewPresentationReader
 import kr.co.hanium.dreamup.walksafe.ui.NativePreviewPresentationPolicy
 import kr.co.hanium.dreamup.walksafe.ui.NativePagePresentationController
@@ -4598,6 +4599,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             } })
     }
     private var authorityRefreshIdentity: Pair<DeviceCheckAuthorityBinding, Long>? = null
+    private var automaticDeviceCheckReadPending: Pair<DeviceCheckAuthorityBinding, Long>? = null
 
     private fun deviceAuthorityBinding(result: PostLoginDeviceCheckResultBinding): DeviceCheckAuthorityBinding? {
         val config = reportRuntimeConfig ?: return null // Metadata was read on the startup worker.
@@ -4626,7 +4628,14 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         // before deduplicating this read, or an early stale_session blocks restoration.
         authorityDeviceCheckResults.bindSession(current.actorId, current.sessionGeneration)
         authorityRefreshIdentity = identity
-        authorityDeviceCheckResults.refresh(result)
+        automaticDeviceCheckReadPending = identity
+        observeRuntimeCompletion(authorityDeviceCheckResults.refresh(result)) {
+            if (automaticDeviceCheckReadPending == identity) {
+                automaticDeviceCheckReadPending = null
+                renderMainUi()
+            }
+        }
+        renderMainUi()
     }
 
     private class RuntimeLeasePreparation(val source: MainRuntimeSource, val budget: CameraRuntimeHandoff.Claim,
@@ -8308,6 +8317,10 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         if (guidanceTouchGuardScreen != null) return true
         if (walkExitConfirmationScreen != null) { finishWalkExitConfirmation(false); return true }
         if (nativeGuidanceConfirmationScreen != null) { finishNativeGuidanceConfirmation(false); return true }
+        if (nativeLoadingPanel?.kind == NativeLoadingPanel.Kind.GUIDANCE && walkSessionLifecycle.snapshot().state == WalkSessionState.READY) {
+            cancelNativeGuidanceAndReturnHome()
+            return true
+        }
         if (voiceHelpScreen != null) { closeVoiceHelp(true); return true }
         if (recognitionDisplayOpen) { closeRecognitionDisplay(); return true }
         if (isInWalkInteractionArea()) {
@@ -9293,6 +9306,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         get() = nativeWorkflowController.pendingNativeUiPage
         set(value) { nativeWorkflowController.pendingNativeUiPage = value }
     private var nativeRootOverlay: LinearLayout? = null
+    private var nativeLoadingPanel: NativeLoadingPanel? = null
 
 
     private fun cancelForegroundHomeWakeListening(resetFailure: Boolean = false) = voiceInputController.cancelForegroundHomeWakeListening(resetFailure)
@@ -9577,12 +9591,14 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             .filter { '\t' in it }.associate { it.substringBefore('\t') to it.substringAfter('\t') }
             else emptyMap()
         val wakeProbeActive = postLoginDeviceProbes.wakeActive
+        val verifyingDeviceCheck = preview.deviceRecoveryVisible && deviceCheckVerificationPending()
         val deviceCheckActionEnabled = preview.deviceCheckActionRequired && !checking &&
-            !storedDeviceCheckBindingValidationPending && postLoginDeviceCheckController.currentSessionBinding() != null
+            !verifyingDeviceCheck && postLoginDeviceCheckController.currentSessionBinding() != null
         val needsKoreanVoice = startupCapabilityDecision?.unavailableRequirements
             ?.contains(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS) == true
         val speechGuidance = offlineKoreanSpeechGuidance()
-        nativeScreenPresenter.renderPreviewReadiness(preview, NativeScreenPresenter.ReadinessPreviewFacts(
+        nativeScreenPresenter.renderPreviewReadiness(if (verifyingDeviceCheck) preview.copy(checking = true) else preview,
+            NativeScreenPresenter.ReadinessPreviewFacts(
             phonePostureNotice = phonePostureNotice,
             deviceFailed = deviceState == PostLoginDeviceCheckState.FAIL,
             deviceFailureMessage = failureMessage,
@@ -9612,6 +9628,21 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 accountDeletionStateMachine.durableConfirmationRecoveryRequired(),
             overlay = nativeRootOverlay,
         )
+        val preparingGuidance = preview.guidanceVisible && pendingUiDestination != null &&
+            !startupCapabilityRetryRequiresUserAction &&
+            officialEnvironmentPreflightPhase != OfficialEnvironmentPreflightPhase.FAILED &&
+            officialEnvironmentPreflightPhase != OfficialEnvironmentPreflightPhase.TIMED_OUT &&
+            walkSessionLifecycle.snapshot().let { walk ->
+                walk.state == WalkSessionState.READY && nativePrewalkStartEpoch == walk.epoch
+            }
+        val loading = when {
+            !isActivityForeground || cameraScreenVisible || recognitionDisplayOpen ||
+                permissionRecoveryGate.blocksAutomaticResourceStart -> null
+            verifyingDeviceCheck -> NativeLoadingPanel.Kind.DEVICE_CHECK
+            preparingGuidance -> NativeLoadingPanel.Kind.GUIDANCE
+            else -> null
+        }
+        nativeLoadingPanel?.render(loading, if (loading == NativeLoadingPanel.Kind.GUIDANCE) nativeGuidanceSpeechFailure else null)
     }
 
 
@@ -11366,7 +11397,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         updateFirstRunOnboardingUi()
 
         controlsScroll = runtimeComposer.createControlsScroll(overlay, onLayoutChanged = ::updateNativeHomeGeometry)
-        renderMainUi()
 
         cameraScreenStatus = cameraComposer.createCameraStatus()
         cameraScreenControls = cameraComposer.createCameraControls(cameraScreenStatus, ::closeLiveCameraScreen)
@@ -11374,11 +11404,19 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         recognitionStatus = cameraComposer.createRecognitionStatus()
         recognitionControls = cameraComposer.createRecognitionControls(recognitionStatus) { closeRecognitionDisplay() }
 
-        return contentComposer.composeRootFrame(
+        val content = contentComposer.composeRootFrame(
             NativeContentAssembly.Layers<View>(surfaceView, cameraFallbackPreviewView, debugBboxOverlay,
                 controlsScroll, walkSafetyScroll, cameraScreenControls, recognitionOverlay, recognitionControls),
             accessibilityStatus = ::createAccessibilityStatusView,
         )
+        val loading = NativeLoadingPanel(this, viewStyle, content) {
+            if (nativeLoadingPanel?.kind == NativeLoadingPanel.Kind.GUIDANCE && nativeUiPage == NativeUiPage.GUIDANCE &&
+                walkSessionLifecycle.snapshot().state == WalkSessionState.READY
+            ) cancelNativeGuidanceAndReturnHome()
+        }
+        nativeLoadingPanel = loading
+        renderMainUi()
+        return loading.root
     }
 
     private fun createAccessibilityStatusView(): TextView = TextView(this).apply {
@@ -11818,10 +11856,29 @@ private fun observeWalkRuntimeResourceSafety(
 
     private var explicitDeviceCheckReadPending: Any? = null
 
+    private fun deviceCheckVerificationPending(): Boolean {
+        if (explicitDeviceCheckReadPending != null) return true
+        if (postLoginDeviceCheckSnapshot.state != PostLoginDeviceCheckState.NOT_RUN) return false
+        val session = postLoginDeviceCheckController.currentSessionBinding() ?: return false
+        return automaticDeviceCheckReadPending?.second == session.sessionGeneration ||
+            storedDeviceCheckBindingValidationPending ||
+            runtimeLeasePreparation?.let {
+                it.source.binding.sessionGeneration == session.sessionGeneration && !it.notified.get()
+            } == true ||
+            mainPairPreparation?.let {
+                it.binding.sessionGeneration == session.sessionGeneration && !it.cleanupStarted.get()
+            } == true
+    }
+
     /** A user action retries an initial read, without reviving an older actor's attempt. */
     private fun withExplicitDeviceCheckAuthority(action: () -> Unit) {
         recheckPendingDeviceRuntimeCleanup()
         if (!isActivityForeground || isDestroyed || isFinishing || explicitDeviceCheckReadPending != null) return
+        refreshDeviceAuthorityBinding()
+        if (deviceCheckVerificationPending()) {
+            renderMainUi()
+            return
+        }
         val session = postLoginDeviceCheckController.currentSessionBinding() ?: return
         val snapshot = postLoginDeviceCheckSnapshot
         val result = currentPostLoginDeviceCheckResultBinding(session.actorId) ?: return
@@ -11833,6 +11890,7 @@ private fun observeWalkRuntimeResourceSafety(
             attemptGeneration = session.attemptGeneration)
         trace.emit(event)
         explicitDeviceCheckReadPending = token
+        renderMainUi()
         val stage = authorityDeviceCheckResults.prepareExplicitRetry(result)
         // observeRuntimeCompletion keeps the action here, not in an indefinitely pending I/O future.
         observeRuntimeCompletion(stage, onOwnerGone = {
@@ -11845,6 +11903,7 @@ private fun observeWalkRuntimeResourceSafety(
                 postLoginDeviceCheckSnapshot !== snapshot ||
                 currentPostLoginDeviceCheckResultBinding(session.actorId)?.let(::deviceAuthorityBinding) != authorityBinding) {
                 trace.emit(event.copy(outcome = DeviceCheckTraceOutcome.STALE, reason = DeviceCheckTraceReason.NOT_CURRENT))
+                renderMainUi()
                 return@observeRuntimeCompletion
             }
             val read = stage.toCompletableFuture().getNow(null)
@@ -11855,6 +11914,7 @@ private fun observeWalkRuntimeResourceSafety(
                 trace.emit(event.copy(outcome = DeviceCheckTraceOutcome.BLOCKED))
                 updateStatus("기기 점검 대기", "저장된 점검 상태를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
             }
+            renderMainUi()
         }
     }
 
@@ -15632,8 +15692,15 @@ generation != cameraFallbackGeneration
         val deadline = SystemClock.elapsedRealtime() + POST_LOGIN_DEVICE_CHECK_TIMEOUT_MS
         prepareDeviceRuntimeLease(binding) { leased ->
             val source = mainRuntimeSource?.takeIf { it.binding == binding }
-            if (!leased || source == null || !deviceAuthorityBindingCurrent(binding)) return@prepareDeviceRuntimeLease
-            val budget = CameraRuntimeHandoff.begin() ?: return@prepareDeviceRuntimeLease
+            if (!leased || source == null || !deviceAuthorityBindingCurrent(binding)) {
+                renderMainUi()
+                return@prepareDeviceRuntimeLease
+            }
+            // The lease handoff may have just cleared its loading owner without starting a pair.
+            val budget = CameraRuntimeHandoff.begin() ?: run {
+                renderMainUi()
+                return@prepareDeviceRuntimeLease
+            }
             val guard = { deviceAuthorityBindingCurrent(binding) &&
                 postLoginDeviceCheckSnapshot.state == PostLoginDeviceCheckState.NOT_RUN &&
                 authorityDeviceCheckResults.historical()?.bundleRef === read.bundleRef }
@@ -15650,6 +15717,7 @@ generation != cameraFallbackGeneration
                             isActivityForeground && !isFinishing && !isDestroyed)
                             updateStatus("기기 점검 재확인 필요", "현재 계정과 인식 모델 준비 상태를 다시 확인해 주세요.")
                     }
+                    renderMainUi()
                 }, onFailed = { reason ->
                     val failed = preparation ?: mainPairPreparation?.takeIf { it.source === source }
                     failed?.let { retireMainPairPreparation(it).whenComplete { _, _ -> budget.complete() } }
@@ -15657,8 +15725,11 @@ generation != cameraFallbackGeneration
                     if (deviceAuthorityBindingCurrent(binding) && mainRuntimeSource === source &&
                         isActivityForeground && !isFinishing && !isDestroyed)
                         updateStatus("인식 모델 준비 확인 필요", "두 모델의 준비를 확인하지 못했습니다. 기기 점검을 다시 진행해 주세요. ($reason)")
+                    renderMainUi()
                 })
+            renderMainUi()
         }
+        renderMainUi()
     }
 
     private class DeviceCompositeAttempt(
