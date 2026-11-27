@@ -81,7 +81,7 @@ class DestinationSearchVoiceState(
     results: List<DestinationSearchResult>,
     val pageIndex: Int = 0,
     val moreResultsAvailable: Boolean = false,
-    /** Where this list was measured from; null keeps the default rounding and no direction (S06-31). */
+    /** Where this list was measured from; null keeps the default distance rounding. */
     val origin: DestinationSearchOrigin? = null,
 ) {
     val results: List<DestinationSearchResult> = java.util.Collections.unmodifiableList(results.toList())
@@ -97,13 +97,9 @@ class DestinationSearchVoiceState(
     internal var completedVoicePrompt: VoicePromptAttempt? = null
         private set
 
-    /** Page prompts already started for this exact state; >0 means the page is being re-heard. */
-    private var voicePromptsStarted = 0
-
     internal fun beginVoicePrompt(): VoicePromptAttempt = VoicePromptAttempt().also {
         pendingVoicePrompt = it
         completedVoicePrompt = null
-        voicePromptsStarted += 1
     }
 
     internal fun isPendingVoicePrompt(attempt: VoicePromptAttempt): Boolean = pendingVoicePrompt === attempt
@@ -156,68 +152,29 @@ class DestinationSearchVoiceState(
         origin: DestinationSearchOrigin? = this.origin,
     ): DestinationSearchVoiceState = DestinationSearchVoiceState(query, results, pageIndex, moreResultsAvailable, origin)
 
-    /**
-     * [originAgeNotice] (S06-31, voice-F6) is said next to the distance basis, after the page range, so a
-     * direct answer spoken before the page stays first; the caller passes it once per list.
-     */
-    fun voicePrompt(originAgeNotice: String? = null): String {
-        val safeQuery = query.toVoiceLabel(maxLength = 40, fallback = "요청한")
-        if (results.isEmpty()) return "${safeQuery} 목적지 검색 결과가 없습니다. 다른 장소명으로 다시 말씀해 주세요."
+    fun voicePrompt(): String = voicePromptParts().joinToString(". ")
 
-        // FP-022-DETAIL-01 (S06-37): number, name, kind, rough direction and rough distance. The address
-        // is read only when another candidate in this list has the same name (S06-36 labels keep the
-        // road name / dong for that). Distances are no finer than the search origin (S06-31).
-        val candidates = candidateVoiceParts().joinToString(". ")
-        val firstNumber = pageOffset + 1
-        val lastNumber = pageOffset + currentPageResults.size
-        val pageRange = if (firstNumber == lastNumber) "${firstNumber}번" else "${firstNumber}번부터 ${lastNumber}번까지"
-        val moreInstruction = if (canHearMore) {
-            " 추가 후보가 더 있습니다. 더 들으려면 더 듣기라고 말씀해 주세요."
-        } else {
-            " 현재 결과에서 더 안내할 후보는 없습니다."
+    /** One utterance per numbered candidate, or a single fallback when no results were found. */
+    fun voicePromptParts(): List<String> {
+        if (results.isEmpty()) {
+            val safeQuery = query.toVoiceLabel(maxLength = 40, fallback = "요청한")
+            return listOf("${safeQuery} 목적지 검색 결과가 없습니다. 다른 장소명으로 다시 말씀해 주세요.")
         }
-        // S06-32: a re-heard page keeps its numbers and distances; say they are from the search.
-        val distanceBasis = if (voicePromptsStarted > 0) "거리는 처음 검색한 위치 기준입니다. " else ""
-        val ageNotice = originAgeNotice?.takeIf(String::isNotBlank)?.let { "$it " }.orEmpty()
-        val originNotice = destinationOriginUncertaintyNoticeKo(origin)?.let { "$it " }.orEmpty()
-        return "${safeQuery} 목적지 후보는 현재 ${pageRange}입니다. " + distanceBasis + ageNotice + originNotice +
-            "${candidates}.${moreInstruction} 원하는 번호나 다시 듣기라고 말씀해 주세요."
-    }
-
-    private fun candidateVoiceParts(spokenAddresses: Boolean = false): List<String> {
-        return currentPageResults.mapIndexed { index, result ->
+        val accuracyM = origin?.accuracyM
+        val offset = pageOffset
+        val end = minOf(offset + DESTINATION_VOICE_PAGE_SIZE, results.size)
+        return List(end - offset) { index ->
+            val result = results[offset + index]
             val name = result.name.toVoiceNameLabel(maxLength = 40, fallback = "이름 미상")
-            val address = if (result.sharesNameWith(results)) {
-                val raw = result.displayAddressOrNull()
-                if (spokenAddresses) {
-                    val expansion = raw?.let { spokenDestinationAddressKo(it).length - it.length } ?: 0
-                    spokenDestinationAddressKo(raw.toVoiceAddressLabel(maxLength = (60 - expansion).coerceAtLeast(1), fallback = "주소 미상"))
-                } else raw.toVoiceAddressLabel(maxLength = 60, fallback = "주소 미상")
-            } else {
-                null
+            val distanceM = result.distanceM
+            val approximate = approximateDestinationDistanceKo(distanceM, accuracyM)
+            val distance = if (distanceM == null || distanceM < 0) approximate else when (result.distanceSource) {
+                DestinationDistanceSource.STRAIGHT_LINE -> "직선 $approximate"
+                DestinationDistanceSource.TMAP_RADIUS -> "검색 반경 $approximate"
+                null -> approximate
             }
-            val direction = approximateDestinationDirectionKo(origin, result.point)
-            listOfNotNull(
-                "${pageOffset + index + 1}번 ${name}",
-                destinationCategoryLabelKo(result.category),
-                address,
-                // S06-30: the kind of distance is said with it; never a walking distance.
-                destinationDirectionDistanceKo(direction, result.distanceM, result.distanceSource, origin?.accuracyM),
-            ).joinToString(", ")
+            "${offset + index + 1}번 $name, $distance"
         }
-    }
-
-    /** One native utterance for the page header, each numbered candidate, and the answer hint. */
-    fun voicePromptParts(originAgeNotice: String? = null): List<String> {
-        val prompt = voicePrompt(originAgeNotice)
-        val candidates = candidateVoiceParts()
-        if (candidates.isEmpty()) return listOf(prompt)
-        val joined = candidates.joinToString(". ")
-        val start = prompt.indexOf(joined)
-        if (start < 0) return listOf(prompt)
-        return (listOf(prompt.substring(0, start).trim()) + candidateVoiceParts(spokenAddresses = true) +
-            prompt.substring(start + joined.length).trim().trimStart('.').trim())
-            .filter(String::isNotBlank)
     }
 
     /**
@@ -336,7 +293,7 @@ fun selectAndroidVoiceAction(
     return parseAndroidVoiceCommand(topPhrase, allowBareDestinationIndex)?.toAction()
 }
 
-/** Reads enough context for a voice-only user to choose a numbered TMAP result safely. */
+/** Reads the numbered candidates on the first result page. */
 fun formatDestinationSearchVoicePrompt(
     query: String,
     results: List<DestinationSearchResult>,
@@ -716,8 +673,7 @@ private fun graphemeCutBefore(text: String, maxLength: Int): Int? {
 }
 
 /**
- * S06-36: a long place name keeps its last word (the branch, e.g. "역삼점") and drops the middle,
- * because the branch is what tells same-name candidates apart (FP-022-DETAIL-01).
+ * A long place name keeps its last word (the branch, e.g. "역삼점") and drops the middle.
  */
 private fun String?.toVoiceNameLabel(maxLength: Int, fallback: String): String {
     val normalized = this?.replace(WHITESPACE, " ")?.trim().orEmpty()
@@ -732,33 +688,6 @@ private fun String?.toVoiceNameLabel(maxLength: Int, fallback: String): String {
     return head.substring(0, end).trimEnd() + "… " + tail
 }
 
-/**
- * S06-36: a long address keeps the road name with its building number (or the dong with its lot
- * number) instead of the leading region, which rarely separates nearby candidates.
- */
-private fun String?.toVoiceAddressLabel(maxLength: Int, fallback: String): String {
-    val normalized = this?.replace(WHITESPACE, " ")?.trim().orEmpty()
-    if (normalized.length <= maxLength) return normalized.ifEmpty { fallback }
-    val core = (ROAD_ADDRESS_CORE.find(normalized) ?: LOT_ADDRESS_CORE.find(normalized))
-        ?: return normalized.toVoiceLabel(maxLength, fallback)
-    var start = core.range.first
-    val end = core.range.last + 1
-    val suffix = if (end < normalized.length) "…" else ""
-    // Add preceding words (gu, dong) while the label still fits.
-    while (start > 0) {
-        val previousSpace = normalized.lastIndexOf(' ', start - 2)
-        val candidateStart = previousSpace + 1
-        val prefix = if (candidateStart > 0) "…" else ""
-        if (prefix.length + (end - candidateStart) + suffix.length > maxLength) break
-        start = candidateStart
-    }
-    val prefix = if (start > 0) "…" else ""
-    val label = prefix + normalized.substring(start, end) + suffix
-    return if (label.length <= maxLength) label else normalized.toVoiceLabel(maxLength, fallback)
-}
-
-private val ROAD_ADDRESS_CORE = Regex("[^\\s()]+(?:로|길)\\s?\\d+(?:-\\d+)?")
-private val LOT_ADDRESS_CORE = Regex("[^\\s()]+(?:동|읍|면|리|가)\\s?(?:산\\s?)?\\d+(?:-\\d+)?")
 private val DESTINATION_CANCEL_COMMANDS = setOf(
     "목적지취소해줘", "목적지취소해주세요",
     "목적지취소",

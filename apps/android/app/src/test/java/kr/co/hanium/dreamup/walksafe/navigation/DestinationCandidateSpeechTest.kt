@@ -9,11 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * S06-37 / S06-31 (FP-022-DETAIL-01): each candidate is read as number, name, kind, rough direction and
- * rough distance; the address only separates same-name places; distances are never finer than the
- * search origin's accuracy.
- */
+/** Candidate pages read compact rows without losing search-origin-aware distance rounding. */
 class DestinationCandidateSpeechTest {
     private val origin = DestinationSearchOrigin(RoutePoint(37.5, 127.0), accuracyM = 10f)
     private val coarseOrigin = DestinationSearchOrigin(RoutePoint(37.5, 127.0), accuracyM = 80f)
@@ -40,59 +36,26 @@ class DestinationCandidateSpeechTest {
         assertNull(destinationOriginUncertaintyNoticeKo(null))
     }
 
-    @Test fun directionIsAnEightPointCompassOnlyOutsideTheOriginUncertainty() {
-        val north = RoutePoint(37.5 + 300.0 / 111_320.0, 127.0)
-        val east = RoutePoint(37.5, 127.0 + 300.0 / (111_320.0 * Math.cos(Math.toRadians(37.5))))
-        val southWest = RoutePoint(37.5 - 0.002, 127.0 - 0.0025)
-        assertEquals("북쪽", approximateDestinationDirectionKo(origin, north))
-        assertEquals("동쪽", approximateDestinationDirectionKo(origin, east))
-        assertEquals("남서쪽", approximateDestinationDirectionKo(origin, southWest))
-        // Too close for any direction, or inside twice the origin error: not said.
-        assertNull(approximateDestinationDirectionKo(origin, RoutePoint(37.5 + 20.0 / 111_320.0, 127.0)))
-        assertNull(approximateDestinationDirectionKo(coarseOrigin, RoutePoint(37.5 + 150.0 / 111_320.0, 127.0)))
-        assertEquals("북쪽", approximateDestinationDirectionKo(coarseOrigin, north))
-        assertNull(approximateDestinationDirectionKo(null, north))
-        assertNull(approximateDestinationDirectionKo(origin.copy(accuracyM = null), north))
-    }
-
-    @Test fun pageReadsNameKindDirectionAndDistanceWithoutTheFullAddress() {
+    @Test fun pageReadsOnlyNumberNameAndRoundedDistance() {
         val results = listOf(
             candidate("1", "서울역", category = "교통편의>기차역", road = "서울 중구 한강대로 405", north = 320.0, distanceM = 320),
             candidate("2", "남대문시장", category = "시장", road = "서울 중구 남대문시장4길 21", north = -610.0, distanceM = 612),
             candidate("3", "숭례문", category = null, road = "서울 중구 세종대로 40", north = 5.0, distanceM = 5),
         )
-        val prompt = DestinationSearchVoiceState("서울", results, origin = origin).voicePrompt()
-        assertTrue(prompt, prompt.contains("1번 서울역, 기차역, 북쪽 약 300미터"))
-        assertTrue(prompt, prompt.contains("2번 남대문시장, 시장, 남쪽 약 600미터"))
-        assertTrue(prompt, prompt.contains("3번 숭례문, 약 10미터 이내"))
-        listOf("한강대로 405", "남대문시장4길", "세종대로 40", "320m", "612m", "5m").forEach { exact ->
-            assertFalse(exact, prompt.contains(exact))
-        }
-        assertFalse(prompt.contains("오차가 커서"))
-    }
-
-    @Test fun sameNamePlacesAreToldApartByTheirRoadAddressOnly() {
-        val results = listOf(
-            candidate("1", "스타벅스", category = "카페", road = "서울 강남구 테헤란로 152", north = 200.0, distanceM = 200),
-            candidate("2", "스타 벅스", category = "카페", road = "서울 강남구 역삼로 180", north = 450.0, distanceM = 450),
-            candidate("3", "투썸플레이스", category = "카페", road = "서울 강남구 논현로 508", north = 700.0, distanceM = 700),
+        val parts = DestinationSearchVoiceState("서울", results, origin = origin).voicePromptParts()
+        assertEquals(
+            listOf("1번 서울역, 약 300미터", "2번 남대문시장, 약 600미터", "3번 숭례문, 약 10미터 이내"),
+            parts,
         )
-        val prompt = DestinationSearchVoiceState("카페", results, origin = origin).voicePrompt()
-        assertTrue(prompt, prompt.contains("1번 스타벅스, 카페, 서울 강남구 테헤란로 152, 북쪽 약 200미터"))
-        assertTrue(prompt, prompt.contains("2번 스타 벅스, 카페, 서울 강남구 역삼로 180, 북쪽 약 450미터"))
-        assertTrue(prompt, prompt.contains("3번 투썸플레이스, 카페, 북쪽 약 700미터"))
-        assertFalse(prompt.contains("논현로"))
     }
 
-    @Test fun coarseOriginPageSaysOnceThatDistancesAreRough() {
+    @Test fun coarseOriginKeepsWiderRoundingWithoutAddingAnUtterance() {
         val results = listOf(
             candidate("1", "도서관", category = "도서관", road = null, north = 149.0, distanceM = 149),
             candidate("2", "공원", category = "공원", road = null, north = 420.0, distanceM = 420),
         )
-        val prompt = DestinationSearchVoiceState("도서관", results, origin = coarseOrigin).voicePrompt()
-        assertEquals(1, prompt.windowed(9).count { it == "오차가 커서 거리" })
-        assertTrue(prompt, prompt.contains("1번 도서관, 도서관, 약 100미터"))
-        assertTrue(prompt, prompt.contains("2번 공원, 공원, 북쪽 약 400미터"))
+        val parts = DestinationSearchVoiceState("도서관", results, origin = coarseOrigin).voicePromptParts()
+        assertEquals(listOf("1번 도서관, 약 100미터", "2번 공원, 약 400미터"), parts)
     }
 
     @Test fun kindLabelUsesTheLastProviderLevelAndSkipsLongValues() {

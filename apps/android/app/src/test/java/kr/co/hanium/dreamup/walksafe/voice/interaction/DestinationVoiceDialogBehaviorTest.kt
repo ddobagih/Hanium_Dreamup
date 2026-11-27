@@ -16,9 +16,10 @@ class DestinationVoiceDialogBehaviorTest {
             f.responses.last().done!!.invoke()
             f.gatewayCommand("1번", confidence, f.controllers.destinations.heardDestinationPage())
             assertEquals(result, f.pendingDestination)
-            assertTrue(f.spoken.last().contains("1번 ${result.name}"))
-            assertTrue(f.spoken.last().contains("한강대로"))
-            assertTrue(f.spoken.last().contains("후보입니다"))
+            val confirmation = f.responses.last().message
+            assertTrue(confirmation.contains("1번 ${result.name}"))
+            assertTrue(confirmation.contains("한강대로"))
+            assertTrue(confirmation.contains("길안내 시작이라고 말씀해 주세요"))
             assertFalse(f.events.contains("startGuidance"))
         }
     }
@@ -167,16 +168,16 @@ class DestinationVoiceDialogBehaviorTest {
         assertEquals(0,f.microphoneStarts)
     }
 
-    @Test fun ageNoticeIsConsumedOnlyByActualSuccessfulCompletion() {
-        val f=InteractionFixture();f.now=200_000
-        val origin=DestinationSearchOrigin(RoutePoint(37.0,127.0),10f,0)
-        val page=f.showPage(origin);val notice=destinationOriginAgeNoticeKo(origin,f.now)!!
-        f.controllers.destinations.speakHomeDestinationVoicePrompt(page)
-        assertTrue(f.responses.last().message.contains(notice));f.responses.last().failed!!.invoke()
-        f.controllers.destinations.speakHomeDestinationVoicePrompt(page)
-        assertTrue(f.responses.last().message.contains(notice));f.responses.last().done!!.invoke()
+    @Test fun oldDistanceIsDisclosedForTheSelectedPlaceButNotEveryCandidate() {
+        val f = InteractionFixture(); f.now = 200_000
+        val origin = DestinationSearchOrigin(RoutePoint(37.0, 127.0), 10f, 0)
+        val page = f.showPage(origin)
+        val notice = requireNotNull(destinationOriginAgeNoticeKo(origin, f.now))
         f.controllers.destinations.speakHomeDestinationVoicePrompt(page)
         assertFalse(f.responses.last().message.contains(notice))
+        f.responses.last().done!!.invoke()
+        f.controllers.destinations.selectVoiceDestinationCandidate(1)
+        assertTrue(f.responses.last().message.contains(notice))
     }
 
     @Test fun nextAndPreviousUseSameSearchOriginAndOrderWithoutNetwork() {

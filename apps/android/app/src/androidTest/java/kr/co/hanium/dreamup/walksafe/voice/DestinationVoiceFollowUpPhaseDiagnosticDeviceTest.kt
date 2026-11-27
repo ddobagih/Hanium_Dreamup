@@ -26,7 +26,6 @@ import kr.co.hanium.dreamup.walksafe.feedback.SpeechOutputEvent
 import kr.co.hanium.dreamup.walksafe.feedback.SpeechOutputKind
 import kr.co.hanium.dreamup.walksafe.feedback.SpeechOutputOutcome
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionProcessCoordinator
-import kr.co.hanium.dreamup.walksafe.navigation.destinationOriginAgeNoticeKo
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceCommand
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchVoiceState
 import kr.co.hanium.dreamup.walksafe.session.DeviceTestAccountUiLogin
@@ -645,9 +644,7 @@ class DestinationVoiceFollowUpPhaseDiagnosticDeviceTest {
                 w.searchGeneration = mainField(activity, "destinationSearchGeneration")
                 w.responseGeneration = generation
                 w.engineGeneration = actuatorField("ttsEngineGeneration")
-                // The existing DTO permits the once-per-list age notice in the exact page header.
-                val ageNotice = destinationOriginAgeNoticeKo(state.origin, event.atElapsedRealtimeMs)
-                w.expectedPages = listOf(state.voicePromptParts(), state.voicePromptParts(ageNotice)).distinct()
+                w.expectedPages = listOf(state.voicePromptParts())
             }
             when (event.outcome) {
                 SpeechOutputOutcome.REQUESTED -> {

@@ -452,7 +452,7 @@ internal class VoiceInputSessionController(
         if (
             !snapshot.isForeground ||
             (snapshot.state !in setOf(WalkSessionState.ACTIVE, WalkSessionState.PAUSED) &&
-                !(environment.page().voiceInteraction && homeVoiceCommandAvailable()) && !environment.walkAreaCommandAvailable())
+                !(environment.page().homeCommandInteraction && homeVoiceCommandAvailable()) && !environment.walkAreaCommandAvailable())
         ) {
             presentation.voiceStatus("화면 음성 명령은 초기 설정과 기기 점검을 완료한 뒤 앱 화면에서 사용할 수 있습니다.")
             return
@@ -512,7 +512,7 @@ internal class VoiceInputSessionController(
                         WalkSessionState.ACTIVE -> applicationEffects.requireStartupCapabilityConfirmation()
                         WalkSessionState.PAUSED -> voiceResumeConfirmationAvailable()
                         WalkSessionState.READY, WalkSessionState.SAFE_STOP, WalkSessionState.ENDED ->
-                            (environment.page().voiceInteraction && homeVoiceCommandAvailable()) ||
+                            (environment.page().homeCommandInteraction && homeVoiceCommandAvailable()) ||
                                 environment.walkAreaCommandAvailable()
                         else -> false
                     }
@@ -1005,7 +1005,7 @@ internal class VoiceInputSessionController(
                     snapshot.epoch == expectedWalkEpoch &&
                         snapshot.isForeground &&
                         (snapshot.state in setOf(WalkSessionState.ACTIVE, WalkSessionState.PAUSED) ||
-                            (environment.page().voiceInteraction && homeVoiceCommandAvailable()))
+                            (environment.page().homeCommandInteraction && homeVoiceCommandAvailable()))
                 }
             VoiceRecognitionPurpose.WALK_SESSION_RESUME -> {
                 val snapshot = requireNotNull(environment.walkOrNull())

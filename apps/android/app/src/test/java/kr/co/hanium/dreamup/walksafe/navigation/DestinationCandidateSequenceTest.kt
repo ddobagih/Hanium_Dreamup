@@ -10,11 +10,10 @@ class DestinationCandidateSequenceTest {
     }, pageIndex = 1)
 
     @Test fun actualPageSequenceWaitsForAllCandidatesAndFailureKeepsSelectionBlocked() {
-        for (failPart in listOf(-1, 0, 1, 2, 3, 4)) {
+        for (failPart in -1..2) {
             val state = page(); val attempt = state.beginVoicePrompt()
             val parts = state.voicePromptParts()
-            assertEquals(5, parts.size)
-            for (n in 4..6) assertTrue(parts[n - 3].startsWith("${n}번"))
+            assertEquals((4..6).map { "${it}번 약국 $it, 약 100미터" }, parts)
             val callbacks = mutableListOf<Pair<() -> Unit, () -> Unit>>()
             CommandSpeechSequence(parts, { true }, { _, done, fail ->
                 callbacks += done to fail; true

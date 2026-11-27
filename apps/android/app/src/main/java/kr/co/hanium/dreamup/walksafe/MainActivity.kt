@@ -1052,7 +1052,7 @@ open class MainActivity @JvmOverloads constructor(
                     if (nativeUiPage == NativeUiPage.GUIDANCE && arrivalEndingOwner?.isCurrent() == true) {
                         routeGuidanceController.retireArrivalForExit()
                     }
-                    if (wasVoicePage) {
+                    if (wasVoicePage || nativeUiPage == NativeUiPage.DESTINATION_CONFIRM) {
                         this@MainActivity.stopHandsFreeVoiceService()
                         this@MainActivity.cancelVoiceCommandRecognition()
                     } else this@MainActivity.cancelCommandSpeechResponse()
@@ -2074,7 +2074,8 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
                     nativeUiPage == NativeUiPage.VOICE_COMMAND, nativeUiPage == NativeUiPage.GUIDANCE,
                     nativeUiPage == NativeUiPage.DESTINATION_SEARCH, pendingNativeUiPage == NativeUiPage.VOICE_COMMAND,
                     (pendingNativeUiPage == null || nativeUiPage == NativeUiPage.GUIDANCE) && voiceHelpScreen == null && !isInWalkInteractionArea(),
-                    voiceHelpGeneration = voiceHelpGeneration.takeIf { voiceHelpScreen != null })
+                    voiceHelpGeneration = voiceHelpGeneration.takeIf { voiceHelpScreen != null },
+                    destinationConfirmation = nativeUiPage == NativeUiPage.DESTINATION_CONFIRM && pendingUiDestination != null)
                 override fun walkOrNull() = if (::walkSessionLifecycle.isInitialized) walkSessionLifecycle.snapshot() else null
                 override fun foreground() = isActivityForeground
                 override fun feedbackLifetimeGeneration() = feedbackLifecycleGeneration

@@ -213,6 +213,70 @@ class VoiceCompositionBehaviorTest {
         }
     }
 
+    @Test fun selectedDestinationFinishesSpeakingBeforeStartingOrdinaryCommandRecognition() {
+        val f = Fixture(recordRecognition = true)
+        val selected = f.selectCandidateForConfirmation()
+        val generation = f.voiceInput.state.recognitionGeneration
+        val firstPart = f.runtime.spoken.lastIndex
+        f.runtime.start(f.runtime.spoken.last().id)
+        assertTrue(f.voiceInput.state.promptPending)
+        assertTrue(f.recognitionTrace.isEmpty())
+        assertTrue(f.routeStarts.isEmpty())
+
+        f.finishCurrentPrompt()
+        f.runtime.done(f.runtime.spoken.last().id)
+
+        val prompt = f.runtime.spoken.drop(firstPart).joinToString(" ") { it.message }
+        assertTrue(prompt, prompt.contains("봄길 12"))
+        assertTrue(prompt, prompt.contains("길안내 시작"))
+        assertEquals(listOf("complete:$generation", "start:$generation"), f.recognitionTrace)
+        assertTrue(f.routeStarts.isEmpty())
+
+        f.interactions.commands.handleVoiceCommandPhrases(listOf("길안내 시작"), floatArrayOf(0.99f), null)
+        assertEquals(listOf(selected), f.routeStarts)
+    }
+
+    @Test fun cancelledOrFailedSelectedDestinationSpeechNeverStartsRecognition() {
+        for (terminal in listOf("cancelled", "failed")) {
+            val f = Fixture(recordRecognition = true)
+            f.selectCandidateForConfirmation()
+            val utterance = f.runtime.spoken.last()
+            f.runtime.start(utterance.id)
+            if (terminal == "cancelled") f.inputSpeechPeer().cancelCommandResponse()
+            else f.runtime.failUtterance(utterance.id)
+            f.runtime.done(utterance.id)
+            f.clock.advanceBy(1_000L)
+
+            assertFalse(terminal, f.recognitionTrace.any { it.startsWith("start:") })
+            assertFalse(terminal, f.voiceInput.state.promptPending)
+            assertNull(terminal, f.voiceInput.state.promptReadyGeneration)
+            assertTrue(terminal, f.routeStarts.isEmpty())
+        }
+    }
+
+    @Test fun staleSelectedDestinationSpeechNeverStartsRecognition() {
+        for (retirement in listOf("page_exit", "replacement", "actor", "process", "recognition")) {
+            val f = Fixture(recordRecognition = true)
+            val selected = f.selectCandidateForConfirmation()
+            val utterance = f.runtime.spoken.last()
+            f.runtime.start(utterance.id)
+            when (retirement) {
+                "page_exit" -> f.onDestinationConfirmation = false
+                "replacement" -> f.pendingDestination = selected.copy(id = "replacement")
+                "actor" -> f.context = f.context.copy(actorId = "replacement")
+                "process" -> f.processGeneration++
+                "recognition" -> f.voiceInput.cancelVoiceCommandRecognition()
+            }
+            f.runtime.done(utterance.id)
+            f.finishCurrentPrompt()
+            f.clock.advanceBy(1_000L)
+
+            assertFalse(retirement, f.recognitionTrace.any { it.startsWith("start:") })
+            assertNull(retirement, f.voiceInput.state.promptReadyGeneration)
+            assertTrue(retirement, f.routeStarts.isEmpty())
+        }
+    }
+
     @Test fun actualDoneCompletesOriginalInteractionCallbackOnlyOnce() {
         val f = Fixture(); val peer = InteractionSpeechPeerAdapter({ f.controller }, { error("route not used") }, {})
         var completed = 0
@@ -521,7 +585,7 @@ class VoiceCompositionBehaviorTest {
 
     private enum class Page { HOME, VOICE, SETTINGS }
 
-    private class Fixture {
+    private class Fixture(private val recordRecognition: Boolean = false) {
         val clock = Clock()
         var lifetime = SpeechOutputLifetime(7, true)
         var context = CommandSpeechContext(3, "actor", 11L, WalkRuntimeEpoch("walk", 0L),
@@ -550,7 +614,24 @@ class VoiceCompositionBehaviorTest {
         val search = DestinationSearchController(noop(), noop(), noop(), AndroidNavigationRequestCoordinator(), Executor { }, {}, { null })
         var processGeneration = 2L
         var candidateRange: DestinationSearchVoiceState? = null
-        val interactions = VoiceInteractionControllers({ search }, { error("route not needed") }, noop(), noop(),
+        var onDestinationConfirmation = false
+        var pendingDestination: DestinationSearchResult? = null
+        val recognitionTrace = mutableListOf<String>()
+        val routeStarts = mutableListOf<DestinationSearchResult>()
+        private val interactionInput = InteractionInputPeerAdapter { voiceInput }
+        val interactions = VoiceInteractionControllers({ search }, { error("route not needed") },
+            noop { name, _ -> when (name) {
+                "requireReporterUserId" -> true
+                "snapshot" -> WalkSessionSnapshot(requireNotNull(context.walkEpoch),
+                    WalkSessionState.READY, WalkSessionMode.FULL, null, true, null)
+                else -> null
+            } },
+            noop { name, _ -> when (name) {
+                "destinationSearchAllowsWork" -> true
+                "startNativeDestinationGuidance" -> { routeStarts += requireNotNull(pendingDestination); null }
+                "requestRoute" -> error("Expected route start through native destination guidance")
+                else -> null
+            } },
             noop { name, _ -> when (name) {
                 "actorId" -> context.actorId
                 "processGeneration" -> processGeneration
@@ -560,15 +641,35 @@ class VoiceCompositionBehaviorTest {
             noop { name, args -> when (name) {
                 "homeContextAvailable" -> lifetime.foreground
                 "voiceInteractionPage" -> context.voiceInteractionPage
+                "pendingDestination" -> pendingDestination
+                "openDestinationConfirmation" -> {
+                    // The page transition retires the candidate turn before confirmation speech.
+                    voiceInput.cancelVoiceCommandRecognition()
+                    pendingDestination = args[0] as DestinationSearchResult
+                    onDestinationConfirmation = true
+                    null
+                }
+                "destinationConfirmationCurrent" -> onDestinationConfirmation && pendingDestination === args[0]
                 "destinationRangeState" -> candidateRange
                 "refreshDestinationRange" -> { candidateRange = args[0] as DestinationSearchVoiceState?; null }
                 else -> null
             } },
-            InteractionInputPeerAdapter { voiceInput },
+            object : VoiceInteractionInput by interactionInput {
+                override fun completePreparedPrompt(generation: Int?) {
+                    if (recordRecognition) recognitionTrace += "complete:$generation"
+                    interactionInput.completePreparedPrompt(generation)
+                }
+                override fun startVoiceCommandRecognition(): Boolean {
+                    if (!recordRecognition) return interactionInput.startVoiceCommandRecognition()
+                    recognitionTrace += "start:${voiceInput.state.promptReadyGeneration}"
+                    return true
+                }
+            },
             InteractionSpeechPeerAdapter({ controller }, { error("route not needed") }, {}),
             noop { name, args -> when (name) {
                 "nowMs" -> clock.now
                 "postDialogExpiry" -> { clock.post(this, Runnable { (args[0] as () -> Unit).invoke() }, args[1] as Long); null }
+                "runOnUiThread" -> { (args[0] as () -> Unit).invoke(); null }
                 else -> null
             } }, noop())
         val callbacks = AndroidVoiceCallbacks(noop(), object : VoiceCallbackQueue {
@@ -630,18 +731,36 @@ class VoiceCompositionBehaviorTest {
             scheduler = callbacks,
         )
         fun inputSpeechPeer() = VoiceInputSpeechPeerAdapter({ controller }, { error("risk not used") }, { clock.now }, { false })
-        fun showCandidatePage(): DestinationSearchVoiceState {
+        fun showCandidatePage(roadAddress: String? = null): DestinationSearchVoiceState {
             val results = (1..3).map { number ->
                 DestinationSearchResult("candidate-$number", "후보 $number", RoutePoint(37.0, 127.0 + number * 0.001),
-                    null, null, null, number * 100)
+                    null, roadAddress, null, number * 100)
             }
             return DestinationSearchVoiceState("", results).also(search::showVoicePage)
         }
+        fun selectCandidateForConfirmation(): DestinationSearchResult {
+            val page = showCandidatePage(roadAddress = "봄길 12")
+            assertTrue(interactions.destinations.speakHomeDestinationVoicePrompt(page))
+            completeCandidatePrompt()
+            recognitionTrace.clear()
+            val selected = requireNotNull(page.onCommand(DestinationSearchVoiceCommand.SelectCandidate(1)).selectedResult)
+            val partsBeforeSelection = runtime.spoken.size
+            interactions.destinations.selectVoiceDestinationCandidate(1)
+            assertSame(selected, pendingDestination)
+            assertTrue(onDestinationConfirmation)
+            assertTrue(voiceInput.state.promptPending)
+            assertTrue(runtime.spoken.size > partsBeforeSelection)
+            assertTrue(recognitionTrace.isEmpty())
+            return selected
+        }
         fun completeCandidatePrompt() {
             runtime.ready()
+            finishCurrentPrompt()
+        }
+        fun finishCurrentPrompt() {
             var parts = 0
             while (controller.hasPendingCommandResponse()) {
-                assertTrue("후보 안내가 종료되지 않았습니다.", ++parts <= 20)
+                assertTrue("음성 안내가 종료되지 않았습니다.", ++parts <= 20)
                 runtime.done(runtime.spoken.last().id)
             }
         }

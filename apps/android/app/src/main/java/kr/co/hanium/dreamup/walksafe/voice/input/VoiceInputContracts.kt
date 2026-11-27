@@ -23,7 +23,10 @@ internal data class VoiceInputPage(
     val noPendingPageOrGuidance: Boolean,
     /** The current help listening turn, or null outside VoiceHelp. */
     val voiceHelpGeneration: Long? = null,
-)
+    val destinationConfirmation: Boolean = false,
+) {
+    val homeCommandInteraction: Boolean get() = voiceInteraction || destinationConfirmation
+}
 internal data class VoiceInputConfirmation(
     val resumePromptPending: Boolean,
     val resumeToken: WalkSessionConfirmationToken?,

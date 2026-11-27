@@ -26,6 +26,7 @@ internal interface VoiceInteractionPresentation {
     fun clearCoordinateText()
     fun renderSearch()
     fun openDestinationConfirmation(result: DestinationSearchResult)
+    fun destinationConfirmationCurrent(result: DestinationSearchResult): Boolean
 }
 
 /** Original actor and process queries remain independent: no eager snapshot expires a lease. */

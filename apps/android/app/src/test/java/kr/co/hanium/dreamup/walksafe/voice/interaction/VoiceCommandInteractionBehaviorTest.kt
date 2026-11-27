@@ -288,6 +288,7 @@ internal class InteractionFixture {
             "homeContextAvailable" -> {events+="home";home}; "voiceInteractionPage" -> true
             "pendingDestination" -> pendingDestination; "clearPendingDestination" -> {pendingDestination=null;null}
             "showDestinationConfirmation" -> {events+="destination-confirm";null}
+            "destinationConfirmationCurrent" -> home && pendingDestination === args[0]
             "showCommandPage" -> {events+="page:${args[0]}";null}
             "navigationStatus" -> {events+="navigation:${args[0]}";null}; "voiceStatus" -> {events+="voice:${args[0]}";null}
             "status" -> {events+="status:${args[0]}";null}

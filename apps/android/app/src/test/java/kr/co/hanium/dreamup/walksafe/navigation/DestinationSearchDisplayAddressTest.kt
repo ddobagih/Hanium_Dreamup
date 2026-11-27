@@ -28,13 +28,10 @@ class DestinationSearchDisplayAddressTest {
         assertNull(result(" ", null).displayAddressOrNull())
     }
 
-    @Test fun roadAddressOnlyCandidateIsSpokenWithThatAddress() {
-        // FP-022-DETAIL-01 (S06-37): the address is spoken to tell same-name candidates apart.
+    @Test fun sameNameCandidatesDoNotSpeakTheirAddresses() {
         val twin = result("Fixture Dong 10", null).copy(id = "twin", distanceM = 400)
         val prompt = formatDestinationSearchVoicePrompt("Fixture", listOf(result(null, "Fixture Road 15"), twin))
-        assertTrue(prompt, prompt.contains("1번 Fixture Mart, Fixture Road 15, 약 100미터"))
-        assertTrue(prompt, prompt.contains("2번 Fixture Mart, Fixture Dong 10, 약 400미터"))
-        assertFalse(prompt.contains("주소 미상"))
+        assertEquals("1번 Fixture Mart, 약 100미터. 2번 Fixture Mart, 약 400미터", prompt)
     }
 
     @Test fun screenListUsesTheSameAddressSelection() {

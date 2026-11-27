@@ -91,7 +91,7 @@ internal class GatewayVoiceCaptureController(
         if (
             !walk.isForeground ||
             (walk.state !in setOf(WalkSessionState.ACTIVE, WalkSessionState.PAUSED) &&
-                !(environment.page().voiceInteraction && environment.homeFeatureContextAvailable()) &&
+                !(environment.page().homeCommandInteraction && environment.homeFeatureContextAvailable()) &&
                 !environment.walkAreaCommandAvailable())
         ) return false
         if (!output.canSpeakNavigation(scheduler.nowMs())) return false
@@ -393,7 +393,7 @@ internal class GatewayVoiceCaptureController(
                 page.owner == active.expectedPage &&
                 page.voiceHelpGeneration == active.expectedVoiceHelpGeneration &&
                 (walk.state in setOf(WalkSessionState.ACTIVE, WalkSessionState.PAUSED) ||
-                    (page.voiceInteraction && environment.homeFeatureContextAvailable()) ||
+                    (page.homeCommandInteraction && environment.homeFeatureContextAvailable()) ||
                     environment.walkAreaCommandAvailable()) &&
                 isGatewaySpeechCallbackCurrent(
                     expected = active.fence,

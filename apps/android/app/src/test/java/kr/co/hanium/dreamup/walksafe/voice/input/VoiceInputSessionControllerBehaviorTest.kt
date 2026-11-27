@@ -48,6 +48,33 @@ class VoiceInputSessionControllerBehaviorTest {
         assertEquals(1, f.platform.recognizer.starts)
     }
 
+    @Test fun confirmationPageAcceptsLocalResultsInReadyStateAfterItsListeningCue() {
+        val f = Fixture()
+        f.environment.page = VoiceInputPage(Page.CONFIRMATION, false, false, false, false, false, true,
+            destinationConfirmation = true)
+        f.core.completePreparedPrompt(f.core.state.recognitionGeneration)
+        assertTrue(f.core.startVoiceCommandRecognition())
+        assertEquals(0, f.platform.recognizer.starts)
+        f.platform.ack.finish(WakeAcknowledgementResult.COMPLETED)
+        assertEquals(1, f.platform.recognizer.starts)
+        f.platform.recognizer.listener!!.onResults(null)
+        assertEquals(1, f.commands.results.size)
+    }
+
+    @Test fun confirmationPageOwnsGatewayCaptureAndLeavingDiscardsTheTranscript() {
+        val f = GatewayFixture()
+        f.environment.walk = f.environment.walk.copy(state = WalkSessionState.READY, recoveryStage = null)
+        f.environment.page = VoiceInputPage(Page.CONFIRMATION, false, false, false, false, false, true,
+            destinationConfirmation = true)
+        assertTrue(f.controller.startGatewayVoiceCapture())
+        f.controller.stopGatewayVoiceCapture()
+        f.environment.page = f.environment.page.copy(owner = Page.OTHER, destinationConfirmation = false)
+        f.platform.work.single().invoke()
+        assertTrue(f.input.results.isEmpty())
+        assertFalse(f.controller.hasInteraction())
+        assertFalse(f.controller.startGatewayVoiceCapture())
+    }
+
     @Test fun failedOrCancelledPromptCannotOpenMicrophoneAndLateOldDoneCannotReleaseNewPrompt() {
         val f = Fixture()
         f.core.startVoiceCommandRecognition()
@@ -700,7 +727,7 @@ class VoiceInputSessionControllerBehaviorTest {
         override fun serviceInfo(message: String) = Unit
         override fun serviceWarning(message: String, error: Throwable?) = Unit
     }
-    private enum class Page { COMMAND, OTHER }
+    private enum class Page { COMMAND, CONFIRMATION, OTHER }
     private class Environment : VoiceInputEnvironment {
         var serverCommands = false
         override fun serverCommandRecognitionEnabled() = serverCommands

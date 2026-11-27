@@ -50,7 +50,7 @@ class DestinationPreviousPageTest {
         back.state.completeVoicePrompt(back.state.beginVoicePrompt())
         assertEquals("장소 1", back.state.onCommand(DestinationSearchVoiceCommand.SelectCandidate(1)).selectedResult?.name)
         assertFalse(back.state.onCommand(DestinationSearchVoiceCommand.SelectCandidate(4)).accepted)
-        assertTrue(back.state.voicePrompt().contains("1번부터 3번까지"))
+        assertEquals(first.voicePromptParts(), back.state.voicePromptParts())
     }
 
     @Test fun theFirstPageHasNoPreviousPage() {

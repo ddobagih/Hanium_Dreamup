@@ -20,7 +20,7 @@ class TeammateVoiceDestinationTest {
         val result = DestinationSearchResult("id", "장소", RoutePoint(37.0,127.0), "서울동 12-3", null, null, 1200)
         assertEquals("서울동 12-3", result.displayAddressOrNull()); assertEquals("서울동 12의 3",result.speechAddressOrNull())
         val state = DestinationSearchVoiceState("장소",listOf(result))
-        assertTrue(state.voicePromptParts().size >= 3)
+        assertEquals(listOf("1번 장소, 약 1.2킬로미터"), state.voicePromptParts())
         assertFalse(state.onCommand(DestinationSearchVoiceCommand.SelectCandidate(1)).accepted)
         val attempt = state.beginVoicePrompt(); assertTrue(state.completeVoicePrompt(attempt))
         assertTrue(state.onCommand(DestinationSearchVoiceCommand.SelectCandidate(1)).accepted)
@@ -29,9 +29,7 @@ class TeammateVoiceDestinationTest {
     @Test fun longLotCoreIsPreservedBeforeNativePronunciationChangesItsHyphen() {
         val address="경상북도 울릉군 울릉읍 섬 일주도로 해안 산책로 입구 공영 주차장 옆 매표소 건물 뒤편 공터 도동리 123-45 일원"
         val first=DestinationSearchResult("first","동일 이름",RoutePoint(37.0,127.0),address,null,null,100)
-        val state=DestinationSearchVoiceState("매표소",listOf(first,first.copy(id="second",address="다른동 8-9")))
-        assertTrue(state.voicePrompt().contains("도동리 123-45"))
-        assertTrue(state.voicePromptParts().any { it.contains("도동리 123의 45") })
+        assertTrue(first.speechAddressOrNull()!!.contains("도동리 123의 45"))
         assertEquals(address,first.displayAddressOrNull())
     }
 

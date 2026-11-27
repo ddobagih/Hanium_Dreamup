@@ -24,9 +24,6 @@ internal class DestinationVoiceDialogController(
 ) {
     private var homeDestinationVoiceDialogLease: HomeDestinationVoiceDialogLease? = null
 
-    /** voice-F6: the candidate list's age notice is said once per searched list. */
-    private val destinationOriginAgeNoticeOnce = kr.co.hanium.dreamup.walksafe.navigation.DestinationOriginAgeNoticeOnce()
-
     // S06-40: a candidate chosen by voice while walking waits here for a separate "길안내 시작".
     private val walkingDestinationChange =
         kr.co.hanium.dreamup.walksafe.navigation.WalkingDestinationChangeConfirmation<Triple<String, Long, WalkRuntimeEpoch>>()
@@ -138,11 +135,8 @@ internal class DestinationVoiceDialogController(
             pageIndex = dialogForDiagnostic?.pageIndex,
         )
         // Retry hints cannot authorize a page whose candidate list was never fully spoken.
-        val candidatePrompt = state.voicePrompt()
-        // S06-31: a list measured long ago says that its distances may have changed; the numbers, order
-        // and distances stay as searched (S06-32). voice-F6: once per list, after the direct answer,
-        // next to the page's distance basis.
-        val originAgeNotice = destinationOriginAgeNoticeOnce.noticeOrNull(state.origin, scheduler.nowMs())
+        val pageParts = state.voicePromptParts()
+        val candidatePrompt = pageParts.joinToString(". ")
         val attempt = state.beginVoicePrompt()
         val preparationGeneration = input.generation()
         val responseGeneration = output.responseGeneration() + 1L
@@ -153,7 +147,6 @@ internal class DestinationVoiceDialogController(
                 state.isPendingVoicePrompt(attempt) &&
                 (!homeFollowUp || (homeDestinationVoiceDialogLease === lease &&
                     currentVoiceDestinationDialogState() === state))
-        val pageParts = state.voicePromptParts(originAgeNotice)
         val prefix = if (message.contains(candidatePrompt)) message.substringBefore(candidatePrompt).trim() else message.trim()
         val suffix = if (message.contains(candidatePrompt)) message.substringAfter(candidatePrompt).trim() else ""
         val parts = (listOf(prefix) + pageParts + suffix).filter(String::isNotBlank)
@@ -166,7 +159,6 @@ internal class DestinationVoiceDialogController(
                 val current = pageCurrent() && input.generation() == preparationGeneration &&
                     state.completeVoicePrompt(attempt)
                 if (!current) state.failVoicePrompt(attempt)
-                if (current && originAgeNotice != null) destinationOriginAgeNoticeOnce.markDelivered(state.origin)
                 // The answer time is measured from here, not from the start of a long page prompt.
                 if (current) lease?.openAnswerWindow()
                 if (current && lease != null) {
@@ -496,10 +488,10 @@ internal class DestinationVoiceDialogController(
         heardPage: DestinationSearchVoiceState.VoicePromptAttempt,
     ): Boolean {
         if (heardDestinationPage() !== heardPage) return false
-        val selected = activeVoiceCandidateDialogOrNull()
-            ?.onCommand(DestinationSearchVoiceCommand.SelectCandidate(oneBasedIndex))?.selectedResult ?: return false
+        val state = activeVoiceCandidateDialogOrNull() ?: return false
+        val selected = state.onCommand(DestinationSearchVoiceCommand.SelectCandidate(oneBasedIndex)).selectedResult ?: return false
         if (!walk.requireReporterUserId("login_required_voice_destination_select")) return false
-        return offerDestinationCandidateConfirmation(selected, oneBasedIndex, lowConfidence = true)
+        return offerDestinationCandidateConfirmation(selected, oneBasedIndex, state.origin, lowConfidence = true)
     }
 
     fun selectVoiceDestinationCandidate(oneBasedIndex: Int) {
@@ -534,24 +526,22 @@ internal class DestinationVoiceDialogController(
             }
             return
         }
-        offerDestinationCandidateConfirmation(selected, oneBasedIndex)
+        offerDestinationCandidateConfirmation(selected, oneBasedIndex, state?.origin)
     }
 
     private fun offerDestinationCandidateConfirmation(
         selected: DestinationSearchResult,
         oneBasedIndex: Int,
+        origin: DestinationSearchOrigin?,
         lowConfidence: Boolean = false,
     ): Boolean {
         val status = if (lowConfidence) "destination_candidate_confirmation" else "destination_candidate_selected"
-        val spokenSelection = selectedDestinationSpeechKo(selected, oneBasedIndex.takeIf { lowConfidence })
+        val spokenSelection = selectedDestinationSpeechKo(selected, oneBasedIndex.takeIf { lowConfidence }, origin)
         if (ui.homeContextAvailable()) {
             search().clearVoiceSelection()
             ui.openDestinationConfirmation(selected)
             ui.navigationStatus("voice=$status index=$oneBasedIndex")
-            output.speakInteraction(
-                spokenSelection + if (lowConfidence) " 맞으면 길안내 시작을 선택해 주세요."
-                else " 길안내 시작을 선택하면 현재 상태를 확인한 뒤 안내를 시작합니다.",
-            )
+            speakDestinationConfirmation(selected, "$spokenSelection 맞으면 길안내 시작이라고 말씀해 주세요.")
             return true
         }
         // S06-40 (FP-026-DETAIL-01): while walking the number only selects the place, as at home; the
@@ -568,6 +558,32 @@ internal class DestinationVoiceDialogController(
             },
         )
         return true
+    }
+
+    private fun speakDestinationConfirmation(destination: DestinationSearchResult, message: String) {
+        val actorId = identity.actorId() ?: return
+        val sessionGeneration = identity.processGeneration()
+        // Opening this page retires the candidate turn; capture the successor's input generation.
+        val inputGeneration = input.generation()
+        fun current() = ui.destinationConfirmationCurrent(destination) && identity.actorId() == actorId &&
+            identity.processGeneration() == sessionGeneration && input.generation() == inputGeneration
+        var terminal = false
+        fun finish(completed: Boolean) {
+            if (terminal) return
+            terminal = true
+            if (!current() || !input.promptPending()) return
+            input.completePreparedPrompt(inputGeneration.takeIf { completed })
+            if (completed && !input.startVoiceCommandRecognition()) {
+                input.clearPromptReady()
+                ui.refreshVoiceControls(active = false)
+            }
+        }
+        val accepted = output.speakCommandParts(
+            parts = kr.co.hanium.dreamup.walksafe.feedback.trainingSpeechChunks(message),
+            preparingInput = true, isCurrent = ::current,
+            onCompleted = { finish(true) }, onFailed = { finish(false) }, onCancelled = { finish(false) },
+        )
+        if (!accepted) finish(false)
     }
 
     private fun walkingDestinationChangeOwnerOrNull(): Triple<String, Long, WalkRuntimeEpoch>? {
@@ -627,11 +643,14 @@ internal class DestinationVoiceDialogController(
     }
 
     /**
-     * Same-name places stay distinguishable: repeat the address the candidate was read with.
-     * S06-7: the chosen candidate is also said with its search-time distance basis, in the HOME and
-     * the walking branch alike (the walking branch has no confirmation screen before "길안내 시작").
+     * Read the selected address here (not in the compact candidate list) to distinguish same-name
+     * places. The distance retains its search-time basis.
      */
-    private fun selectedDestinationSpeechKo(selected: DestinationSearchResult, proposedIndex: Int? = null): String {
+    private fun selectedDestinationSpeechKo(
+        selected: DestinationSearchResult,
+        proposedIndex: Int? = null,
+        origin: DestinationSearchOrigin? = search().state.origin,
+    ): String {
         val address = selected.speechAddressOrNull()
         val place = if (address == null) selected.name else "${selected.name}, ${address}에 있는 장소"
         return listOfNotNull(
@@ -642,7 +661,7 @@ internal class DestinationVoiceDialogController(
             },
             kr.co.hanium.dreamup.walksafe.navigation.selectedDestinationDistanceSentenceKo(
                 selected,
-                search().state.origin,
+                origin,
                 scheduler.nowMs(),
             ),
         ).joinToString(" ")

@@ -344,7 +344,6 @@ internal object MainActivityControllerTestFixture {
         "walkSessionVoiceControlPolicy",
     )
     private val dialogFields = setOf(
-        "destinationOriginAgeNoticeOnce",
         "homeDestinationVoiceDialogLease",
         "walkingDestinationChange",
     )

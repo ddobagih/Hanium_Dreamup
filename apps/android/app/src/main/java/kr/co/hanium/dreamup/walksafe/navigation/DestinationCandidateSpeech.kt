@@ -1,13 +1,5 @@
 package kr.co.hanium.dreamup.walksafe.navigation
 
-import java.util.Locale
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.sin
-import kotlin.math.sqrt
-
 /**
  * The origin one candidate list was measured from (S06-31): the point and the accuracy of the fix
  * that centered the search. A search fix may be up to [DestinationSearchLocationPolicy.MAX_ACCURACY_M]
@@ -20,13 +12,12 @@ data class DestinationSearchOrigin(
     val observedAtElapsedRealtimeMs: Long? = null,
 )
 
-/** S06-31: after this long since the origin fix, the list says its distances may have changed. */
+/** Age threshold for distance disclosures on the selected destination. */
 internal const val DESTINATION_ORIGIN_STALE_AFTER_MS = 120_000L
 
 /**
- * S06-31: said once with a re-heard page, the confirmation and the selection when the list was
- * measured more than [DESTINATION_ORIGIN_STALE_AFTER_MS] ago. Distances, numbers and order stay
- * as searched (S06-32); nothing is re-measured or re-sorted. Null without a known fix time.
+ * S06-31: a selected destination discloses when its search fix is over two minutes old.
+ * Distances, numbers and order stay as searched. Null without a known fix time.
  */
 fun destinationOriginAgeNoticeKo(origin: DestinationSearchOrigin?, nowElapsedRealtimeMs: Long?): String? {
     val observedAt = origin?.observedAtElapsedRealtimeMs ?: return null
@@ -39,30 +30,8 @@ fun destinationOriginAgeNoticeKo(origin: DestinationSearchOrigin?, nowElapsedRea
     }
 }
 
-/**
- * voice-F6 (S06-31; 06.txt:237 ㊲ shorter prompts): the age notice of a candidate list is said once per
- * searched list - one origin shared by its pages, repeats and previous pages - not with every page.
- * A new search has a new origin and may say it again.
- */
-internal class DestinationOriginAgeNoticeOnce {
-    private var spokenFor: DestinationSearchOrigin? = null
-
-    fun noticeOrNull(origin: DestinationSearchOrigin?, nowElapsedRealtimeMs: Long): String? {
-        if (origin == null || origin === spokenFor) return null
-        return destinationOriginAgeNoticeKo(origin, nowElapsedRealtimeMs)
-    }
-
-    /** A queued or interrupted page has not said the notice; commit only after TTS completion. */
-    fun markDelivered(origin: DestinationSearchOrigin?) {
-        if (origin != null) spokenFor = origin
-    }
-}
-
-/** Above this origin accuracy distances are read in 100 m steps and the page says they are rough. */
+/** Above this origin accuracy distances are read in 100 m steps. */
 internal const val DESTINATION_ORIGIN_COARSE_ACCURACY_M = 50f
-
-/** A direction is only said when the candidate is clearly outside the origin's uncertainty. */
-private const val DESTINATION_DIRECTION_MIN_SEPARATION_M = 30.0
 
 /**
  * FP-022-DETAIL-01 '대략적 거리': 10 m steps under 100 m, 50 m steps under 1 km, 0.1 km above.
@@ -143,30 +112,6 @@ fun destinationDistanceKindKo(source: DestinationDistanceSource?): String? = whe
     null -> null
 }
 
-/**
- * FP-022-DETAIL-01 '대략적 방향': one of eight compass directions from the search origin to the
- * candidate. Null (not spoken) without an origin, without a known accuracy, or when the candidate is
- * so close that the origin's own uncertainty could flip the direction.
- */
-fun approximateDestinationDirectionKo(origin: DestinationSearchOrigin?, target: RoutePoint): String? {
-    if (origin == null) return null
-    val accuracy = origin.accuracyM?.takeIf { it.isFinite() && it >= 0f } ?: return null
-    val from = origin.point
-    if (!from.isFiniteCoordinate() || !target.isFiniteCoordinate()) return null
-    val separation = greatCircleDistanceM(from, target)
-    if (!separation.isFinite() || separation < max(DESTINATION_DIRECTION_MIN_SEPARATION_M, 2.0 * accuracy)) {
-        return null
-    }
-    val startLat = Math.toRadians(from.latitude)
-    val endLat = Math.toRadians(target.latitude)
-    val deltaLng = Math.toRadians(target.longitude - from.longitude)
-    val y = sin(deltaLng) * cos(endLat)
-    val x = cos(startLat) * sin(endLat) - sin(startLat) * cos(endLat) * cos(deltaLng)
-    val bearing = (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
-    if (!bearing.isFinite()) return null
-    return COMPASS_DIRECTIONS_KO[((bearing + 22.5) / 45.0).toInt() % COMPASS_DIRECTIONS_KO.size]
-}
-
 /** The provider kind ("카페", "음식점>한식" → "한식"); omitted rather than cut when it is not short. */
 fun destinationCategoryLabelKo(category: String?): String? {
     val last = category?.replace(WHITESPACE_RUN, " ")
@@ -177,7 +122,7 @@ fun destinationCategoryLabelKo(category: String?): String? {
     return last.takeIf { it.codePointCount(0, it.length) <= MAX_CATEGORY_LABEL_CODE_POINTS }
 }
 
-/** Said once per page when the search origin is coarse (S06-31). */
+/** A coarse search fix remains disclosed in the selected destination summary. */
 fun destinationOriginUncertaintyNoticeKo(origin: DestinationSearchOrigin?): String? {
     val accuracy = origin?.accuracyM ?: return null
     return if (accuracy.isFinite() && accuracy > DESTINATION_ORIGIN_COARSE_ACCURACY_M) {
@@ -187,28 +132,5 @@ fun destinationOriginUncertaintyNoticeKo(origin: DestinationSearchOrigin?): Stri
     }
 }
 
-/** FP-022-DETAIL-01: an address is read only to tell same-name places in one list apart. */
-fun DestinationSearchResult.sharesNameWith(results: List<DestinationSearchResult>): Boolean {
-    val key = name.destinationNameKey()
-    return results.any { other -> other.id != id && other.name.destinationNameKey() == key }
-}
-
-private fun String.destinationNameKey(): String = replace(WHITESPACE_RUN, "").lowercase(Locale.KOREAN)
-
-private fun RoutePoint.isFiniteCoordinate(): Boolean =
-    latitude.isFinite() && longitude.isFinite() && latitude in -90.0..90.0 && longitude in -180.0..180.0
-
-private fun greatCircleDistanceM(start: RoutePoint, end: RoutePoint): Double {
-    val startLat = Math.toRadians(start.latitude)
-    val endLat = Math.toRadians(end.latitude)
-    val deltaLat = endLat - startLat
-    val deltaLng = Math.toRadians(end.longitude - start.longitude)
-    val value = sin(deltaLat / 2.0) * sin(deltaLat / 2.0) +
-        cos(startLat) * cos(endLat) * sin(deltaLng / 2.0) * sin(deltaLng / 2.0)
-    val bounded = min(1.0, max(0.0, value))
-    return 6_371_000.0 * 2.0 * atan2(sqrt(bounded), sqrt(1.0 - bounded))
-}
-
-private val COMPASS_DIRECTIONS_KO = listOf("북쪽", "북동쪽", "동쪽", "남동쪽", "남쪽", "남서쪽", "서쪽", "북서쪽")
 private val WHITESPACE_RUN = Regex("\\s+")
 private const val MAX_CATEGORY_LABEL_CODE_POINTS = 20

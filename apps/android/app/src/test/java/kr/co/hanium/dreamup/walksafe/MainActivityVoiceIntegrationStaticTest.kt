@@ -235,8 +235,6 @@ class MainActivityVoiceIntegrationStaticTest {
         val peers = File("src/main/java/kr/co/hanium/dreamup/walksafe/voice/composition/VoiceControllerPeerAdapters.kt").readText()
         assertTrue(MainActivityRefactorSource.member(peers, "handleDestinationPromptIfPresent").contains("interaction().destinations.speakHomeDestinationVoicePrompt(dialog, listenAfterPrompt = true)"))
         val prompt = method("speakHomeDestinationVoicePrompt")
-        assertTrue(prompt.contains("val candidatePrompt = state.voicePrompt()"))
-        assertTrue(prompt.contains("val pageParts = state.voicePromptParts(originAgeNotice)"))
         assertTrue(prompt.contains("val parts = (listOf(prefix) + pageParts + suffix).filter(String::isNotBlank)"))
         assertTrue(prompt.contains("output.speakCommandParts("))
         assertTrue(prompt.contains("parts = parts,"))

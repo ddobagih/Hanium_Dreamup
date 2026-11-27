@@ -62,21 +62,26 @@ class DestinationDistanceBasisTest {
 
     @Test
     fun theCandidatePageSaysTheKind() {
-        val prompt = DestinationSearchVoiceState(
+        val parts = DestinationSearchVoiceState(
             query = "서울역",
             results = listOf(
                 result("a", "서울역", 320, DestinationDistanceSource.STRAIGHT_LINE),
                 result("b", "서울역 버스환승센터", 480, DestinationDistanceSource.TMAP_RADIUS),
                 result("c", "서울역 광장", 90, null),
             ),
-        ).voicePrompt()
-        assertTrue(prompt, prompt.contains("1번 서울역, 직선으로 약 300미터."))
-        assertTrue(prompt, prompt.contains("2번 서울역 버스환승센터, 검색 위치 기준 반경 약 500미터, 도보 거리는 아닙니다."))
-        assertTrue(prompt, prompt.contains("3번 서울역 광장, 약 90미터."))
+        ).voicePromptParts()
+        assertEquals(
+            listOf(
+                "1번 서울역, 직선 약 300미터",
+                "2번 서울역 버스환승센터, 검색 반경 약 500미터",
+                "3번 서울역 광장, 약 90미터",
+            ),
+            parts,
+        )
     }
 
     @Test
-    fun anOldSearchOriginSaysOnceThatDistancesMayHaveChanged() {
+    fun anOldSearchOriginHasAnAgeNotice() {
         val origin = DestinationSearchOrigin(RoutePoint(37.5, 127.0), 10f, observedAtElapsedRealtimeMs = 10_000L)
         assertNull(destinationOriginAgeNoticeKo(origin, 10_000L + DESTINATION_ORIGIN_STALE_AFTER_MS))
         assertEquals(

@@ -234,18 +234,14 @@ class AndroidVoiceCommandTest {
     }
 
     @Test
-    fun destinationSearchPromptReadsNumberedNamesAddressesAndDistances() {
+    fun destinationSearchPromptReadsNumberedNamesAndDistances() {
         val results = listOf(
             destinationResult("서울역", roadAddress = "서울 중구 한강대로 405", distanceM = 320),
             destinationResult("서울역 버스환승센터", address = "서울 중구 봉래동", distanceM = 480),
         )
 
         assertEquals(
-            // FP-022-DETAIL-01 (S06-37/S06-31): distinct names without the address, rough distances.
-            "서울역 목적지 후보는 현재 1번부터 2번까지입니다. " +
-                "1번 서울역, 약 300미터. " +
-                "2번 서울역 버스환승센터, 약 500미터. " +
-                "현재 결과에서 더 안내할 후보는 없습니다. 원하는 번호나 다시 듣기라고 말씀해 주세요.",
+            "1번 서울역, 약 300미터. 2번 서울역 버스환승센터, 약 500미터",
             formatDestinationSearchVoicePrompt("서울역", results),
         )
     }
@@ -259,7 +255,6 @@ class AndroidVoiceCommandTest {
         assertTrue(prompt.contains("1번 후보 1"))
         assertTrue(prompt.contains("3번 후보 3"))
         assertTrue(!prompt.contains("후보 4,"))
-        assertTrue(prompt.contains("더 들으려면 더 듣기라고 말씀해 주세요."))
     }
 
     @Test
@@ -282,12 +277,7 @@ class AndroidVoiceCommandTest {
         assertTrue(secondPage.accepted)
         assertEquals(listOf("도서관 4", "도서관 5", "도서관 6"), secondPage.state.currentPageResults.map { it.name })
         assertEquals(
-            "도서관 목적지 후보는 현재 4번부터 6번까지입니다. " +
-                "4번 도서관 4, 약 400미터. " +
-                "5번 도서관 5, 약 500미터. " +
-                "6번 도서관 6, 약 600미터. " +
-                "추가 후보가 더 있습니다. 더 들으려면 더 듣기라고 말씀해 주세요. " +
-                "원하는 번호나 다시 듣기라고 말씀해 주세요.",
+            "4번 도서관 4, 약 400미터. 5번 도서관 5, 약 500미터. 6번 도서관 6, 약 600미터",
             secondPage.state.voicePrompt(),
         )
 
@@ -299,22 +289,14 @@ class AndroidVoiceCommandTest {
     }
 
     @Test
-    fun fullRemotePageOffersHearMoreBeforeTheNextPageIsLoaded() {
+    fun fullRemotePageCanHearMoreBeforeTheNextPageIsLoaded() {
         val state = DestinationSearchVoiceState(
             query = "도서관",
             results = (1..3).map { destinationResult("도서관 ${it}") },
             moreResultsAvailable = true,
         )
 
-        assertEquals(
-            "도서관 목적지 후보는 현재 1번부터 3번까지입니다. " +
-                "1번 도서관 1, 거리 미상. " +
-                "2번 도서관 2, 거리 미상. " +
-                "3번 도서관 3, 거리 미상. " +
-                "추가 후보가 더 있습니다. 더 들으려면 더 듣기라고 말씀해 주세요. " +
-                "원하는 번호나 다시 듣기라고 말씀해 주세요.",
-            state.voicePrompt(),
-        )
+        assertTrue(state.canHearMore)
         assertFalse(state.onCommand(DestinationSearchVoiceCommand.HearMore).accepted)
     }
 
@@ -387,13 +369,12 @@ class AndroidVoiceCommandTest {
 
     @Test
     fun destinationSearchPromptHandlesEmptyAndMissingMetadata() {
+        val fallback = "병원 목적지 검색 결과가 없습니다. 다른 장소명으로 다시 말씀해 주세요."
+        assertEquals(fallback, formatDestinationSearchVoicePrompt("병원", emptyList()))
+        assertEquals(listOf(fallback), DestinationSearchVoiceState("병원", emptyList()).voicePromptParts())
         assertEquals(
-            "병원 목적지 검색 결과가 없습니다. 다른 장소명으로 다시 말씀해 주세요.",
-            formatDestinationSearchVoicePrompt("병원", emptyList()),
-        )
-        assertTrue(
-            formatDestinationSearchVoicePrompt("병원", listOf(destinationResult("병원")))
-                .contains("1번 병원, 거리 미상"),
+            "1번 병원, 거리 미상",
+            formatDestinationSearchVoicePrompt("병원", listOf(destinationResult("병원"))),
         )
     }
 
