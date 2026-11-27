@@ -168,12 +168,6 @@ internal class MeasuredInputGuidanceFixture(
                 it.speechOutputListener = { event ->
                     synchronized(nativeEvents) { nativeEvents += event }
                     report("NATIVE", "kind=${event.kind} outcome=${event.outcome} original_at_ms=${event.atElapsedRealtimeMs}")
-                    if (event.kind == SpeechOutputKind.NAVIGATION && event.outcome == SpeechOutputOutcome.CANCELLED_STALE_NAVIGATION) {
-                        scheduler.runOnMain {
-                            speech.lastOrNull { attempt -> attempt.cancelObservation != null && attempt.nativeCancelledAtMs == null }
-                                ?.let { attempt -> attempt.nativeCancelledAtMs = event.atElapsedRealtimeMs }
-                        }
-                    }
                     if (event.kind == SpeechOutputKind.NAVIGATION && event.outcome == SpeechOutputOutcome.STARTED) {
                         scheduler.runOnMain {
                             speech.firstOrNull { attempt -> attempt.startedAtMs == null && attempt.terminalCount() == 0 }
@@ -335,14 +329,8 @@ internal class MeasuredInputGuidanceFixture(
         val disposition: GnssObservationDisposition?, val rejection: GnssHardRejectReason?,
         val gateWeight: Double?, val filteredDistanceFromBaselineM: Double?, val rawDistanceFromBaselineM: Double,
         val filteredUncertaintyM: Double?)
-    data class CancelObservation(val atMs: Long, val pending: RouteSpeechCueToken?, val offered: RouteSpeechCueToken?,
-        val routeId: String?, val routeVersion: Long?, val rawOriginalMs: Long?, val straightDistanceM: Double?)
-    class SpeechAttempt(val message: String, val submittedAtMs: Long,
-        val initialJoin: Boolean, val cue: RouteSpeechCueToken?, val routeId: String?, val routeVersion: Long?,
-        val originalRawMs: Long?, val originalStraightDistanceM: Double?) {
+    class SpeechAttempt(val message: String, val submittedAtMs: Long, val cue: RouteSpeechCueToken?) {
         var startedAtMs: Long? = null
-        var cancelObservation: CancelObservation? = null
-        var nativeCancelledAtMs: Long? = null
         val started = CountDownLatch(1)
         val terminal = CountDownLatch(1)
         val completed = AtomicInteger()
@@ -508,18 +496,23 @@ internal class MeasuredInputGuidanceFixture(
             }
         }
     }
+    fun awaitUnverifiedJoin() {
+        await("fresh off-route GPS exposes an explicit recovery decision", 15_000L) {
+            graph.run.navigator.isWaitingForInitialRouteJoin() &&
+                graph.run.navigator.pendingUserDecision() == RouteNavigatorUserDecision.REROUTE
+        }
+        onMain {
+            assertFalse(graph.run.onRoute)
+            assertTrue("Unverified join must not submit a navigation ACTION", speech.isEmpty())
+            assertEquals(0, acknowledged)
+        }
+    }
     fun awaitJoined(): Long {
         await("new GPS makes actual navigator join route", 45_000L) {
             approachStartedMs != null && rawGps.any { it.atMs > requireNotNull(approachStartedMs) && it.northM < 1.0 } &&
                 !graph.run.navigator.isWaitingForInitialRouteJoin() && graph.run.onRoute
         }
         return onMain { requireNotNull(graph.positioning.value.rawRouteLocation).elapsedRealtimeMs }
-    }
-    fun awaitNormalSpeechAfter(earlier: SpeechAttempt): SpeechAttempt {
-        await("native normal route instruction after join", 25_000L) {
-            speech.any { it !== earlier && !it.message.contains("가장 가까운 경로") && it.startedAtMs != null }
-        }
-        return onMain { speech.first { it !== earlier && !it.message.contains("가장 가까운 경로") && it.startedAtMs != null } }
     }
     fun assertHealthyCompleted(attempt: SpeechAttempt) = onMain {
         attempt.assertCompletedOnce()
@@ -540,8 +533,7 @@ internal class MeasuredInputGuidanceFixture(
         report("ASSERT", "native_action_done_once=true ack=$acknowledged lifecycle=ACTIVE gate=${evidence.gpsEvidence?.status} direction_pause=null")
     }
 
-    fun assertApproachCompleted(first: SpeechAttempt, normal: SpeechAttempt) = onMain {
-        first.assertCompletedOnce()
+    fun assertJoinedGuidanceCompleted(normal: SpeechAttempt) = onMain {
         normal.assertCompletedOnce()
         assertEquals(normal.message, lastResult)
         assertEquals(WalkSessionState.ACTIVE, lifecycle.snapshot().state)
@@ -550,36 +542,10 @@ internal class MeasuredInputGuidanceFixture(
         assertNull(graph.run.navigator.pendingDecisionToken())
         assertEquals("PASS", evidence.gpsEvidence?.status?.name)
         assertEquals("Each completed action must be acknowledged exactly once", speech.count { it.completed.get() == 1 }, acknowledged)
-        val retired = speech.filter { it.failed.get() > 0 }
-        retired.forEach { attempt ->
-            assertTrue("Only an intermediate initial-join reference can retire", attempt !== first && attempt !== normal && attempt.initialJoin)
-            assertTrue(attempt.message.contains("가장 가까운 경로") && attempt.message.contains("직선거리 약"))
-            assertEquals("Retired owner has no completion", 0, attempt.completed.get())
-            assertEquals("Retired owner terminates once", 1, attempt.failed.get())
-            val cancellation = requireNotNull(attempt.cancelObservation) { "Missing actual production cancel-port observation" }
-            val nativeAt = requireNotNull(attempt.nativeCancelledAtMs) { "Missing actual native CANCELLED_STALE_NAVIGATION" }
-            assertNotNull("Capture the actual reserved cue token", attempt.cue)
-            assertNull("Expected boundary is an already retired pending cue", cancellation.pending)
-            assertNotEquals(attempt.cue, cancellation.pending)
-            assertEquals(attempt.routeId, cancellation.routeId)
-            assertEquals(attempt.routeVersion, cancellation.routeVersion)
-            assertTrue("Cancellation must follow its native START", requireNotNull(attempt.startedAtMs) <= cancellation.atMs)
-            assertTrue("Native cancellation must belong to that forwarding call", nativeAt >= cancellation.atMs)
-            assertTrue("Only references after the first completed utterance retire", attempt.submittedAtMs > first.submittedAtMs)
-            assertTrue("Retirement precedes normal route speech", nativeAt < requireNotNull(normal.startedAtMs))
-            assertTrue("A distinct fresh GPS owns the changed geometry", requireNotNull(cancellation.rawOriginalMs) > requireNotNull(attempt.originalRawMs))
-            assertTrue("Actual current coordinate is closer to the same route", requireNotNull(cancellation.straightDistanceM) < requireNotNull(attempt.originalStraightDistanceM))
-            report("APPROACH_REFERENCE_RETIRED", "actual_token=${attempt.cue} observed=$cancellation native_cancel_ms=$nativeAt explicit_cancel_predicate_false=NOT_OBSERVED extra_predicate_calls=0")
-        }
-        synchronized(nativeEvents) {
-            assertFalse("Healthy approach must not emit a location/sensor warning", nativeEvents.any { it.kind == SpeechOutputKind.INTERACTION && it.outcome == SpeechOutputOutcome.REQUESTED })
-            assertEquals("Every stale cancellation must match a bounded retired approach owner", retired.size,
-                nativeEvents.count { it.kind == SpeechOutputKind.NAVIGATION && it.outcome == SpeechOutputOutcome.CANCELLED_STALE_NAVIGATION })
-            assertFalse("Unexpected priority interruption or native failure", nativeEvents.any { it.outcome in setOf(
-                SpeechOutputOutcome.CANCELLED_BY_PRIORITY, SpeechOutputOutcome.INTERRUPTED, SpeechOutputOutcome.STOPPED,
-                SpeechOutputOutcome.ENGINE_ERROR, SpeechOutputOutcome.TERMINAL_TIMEOUT, SpeechOutputOutcome.FOCUS_DENIED, SpeechOutputOutcome.FOCUS_LOST) })
-        }
-        report("APPROACH_ASSERT", "first_native_done=1 final_normal_native_done=1 intermediate_reference_retirements=${retired.size} warning_requests=0 extra_predicate_calls=0")
+        assertTrue("A joined route must offer ordinary clock and walking-distance guidance",
+            Regex("(?:[1-9]|1[0-2])시.*[0-9]+(?:미터|m)").containsMatchIn(normal.message))
+        assertFalse(normal.message.contains("직선거리"))
+        report("INITIAL_JOIN_ASSERT", "normal_native_done=1 pre_join_navigation_actions=0")
     }
 
     private val gpsTick = object : Runnable {
@@ -671,25 +637,13 @@ internal class MeasuredInputGuidanceFixture(
         override fun outputBusy() = actuator?.isAppSpeechActive() == true
         override fun inputActive() = false
         override fun canSpeakNavigation(nowMs: Long) = !busy()
-        override fun cancelNavigation() {
-            speech.lastOrNull { it.startedAtMs != null && it.terminalCount() == 0 }?.let { attempt ->
-                val raw = graph.positioning.value.rawRouteLocation
-                attempt.cancelObservation = CancelObservation(now(), navigatorCue("pendingSpeechCue"), navigatorCue("offeredSpeechCue"),
-                    graph.run.navigator.currentRouteId(), graph.run.navigator.currentTactileRouteProgress().routeVersion,
-                    raw?.elapsedRealtimeMs, raw?.let(::straightDistanceToControlledRoute))
-                report("PRODUCTION_CANCEL_PORT", "original_token=${attempt.cue} observed=${attempt.cancelObservation} predicate_false=NOT_OBSERVED extra_predicate_calls=0")
-            }
-            actuator?.cancelNavigationSpeech()
-        }
+        override fun cancelNavigation() { actuator?.cancelNavigationSpeech() }
         override fun cancelCommand() = output.cancelCommandSpeechResponse()
         override fun failCommand(generation: Long) = output.failRegisteredCommandResponse(CommandResponseToken("command-response-$generation", generation))
         override fun submitNavigation(message: String, isInstructionStillCurrent: () -> Boolean,
             onCompleted: () -> Unit, onFailed: () -> Unit): Boolean {
-            val raw = graph.positioning.value.rawRouteLocation
-            val attempt = SpeechAttempt(message, now(), graph.run.navigator.isWaitingForInitialRouteJoin(),
-                navigatorCue("pendingSpeechCue"), graph.run.navigator.currentRouteId(),
-                graph.run.navigator.currentTactileRouteProgress().routeVersion, raw?.elapsedRealtimeMs,
-                raw?.let(::straightDistanceToControlledRoute))
+            assertFalse("No navigation ACTION may be submitted while route join is unverified", graph.run.navigator.isWaitingForInitialRouteJoin())
+            val attempt = SpeechAttempt(message, now(), navigatorCue("pendingSpeechCue"))
             speech += attempt
             report("GUIDANCE_SUBMIT", "ordinal=${speech.size} text=$message")
             return output.dispatchNavigationSpeech(message, {
@@ -715,10 +669,6 @@ internal class MeasuredInputGuidanceFixture(
     /** Read-only metadata on this fixture-owned Navigator; no setter or policy invocation. */
     private fun navigatorCue(name: String): RouteSpeechCueToken? =
         RouteNavigator::class.java.getDeclaredField(name).apply { isAccessible = true }.get(graph.run.navigator) as? RouteSpeechCueToken
-    private fun straightDistanceToControlledRoute(location: TrustedLocation): Double {
-        val closest = point(50.0, 0.0)
-        return haversineMeters(location.latitude, location.longitude, closest.latitude, closest.longitude)
-    }
     private fun owner() = LocationCollectionOwner(actor, session, 1L).takeIf { foreground && permission && active() }
     private fun active() = lifecycle.snapshot().state == WalkSessionState.ACTIVE
     private fun allowed() = foreground && permission && active()

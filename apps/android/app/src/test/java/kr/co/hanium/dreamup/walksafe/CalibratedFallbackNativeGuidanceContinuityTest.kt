@@ -92,23 +92,12 @@ class CalibratedFallbackNativeGuidanceContinuityTest {
         assertNull(read<RouteSpeechCueToken?>(h.nav, "completedSpeechCue"))
     }
 
-    @Test fun initialJoinClockGivesTheCurrentClosestDistanceWithoutAcceptingAConnector() = withHarness(offRoute = true) { h ->
+    @Test fun freshOffRouteFixDoesNotSubmitNativeNavigationAction() = withHarness(offRoute = true) { h ->
         assertTrue(h.nav.isWaitingForInitialRouteJoin())
-        assertTrue(h.spoken.isEmpty())
         h.advance(100L); h.sample(); h.publish()
-        val action = h.spoken.single()
-        assertTrue(h.message(action), h.message(action).contains("시 방향"))
-        assertFalse(h.message(action), h.message(action).contains("시 사이"))
-        assertTrue(h.message(action), h.message(action).contains("직선거리 약 22미터"))
-        assertFalse(h.message(action), h.message(action).contains("이동하세요"))
-        assertNull(h.nav.currentAcceptedRouteMatchFor(h.fix.elapsedRealtimeMs))
-        val target = h.nav.currentRouteApproachTarget(h.now)!!
-        assertTrue(target.distanceM in 20.0..24.0)
-        assertEquals(h.fix.elapsedRealtimeMs, target.observedAtElapsedRealtimeMs)
-        val cue = read<RouteSpeechCueToken>(h.nav, "pendingSpeechCue")
-        h.advance(100L); h.sample(); h.native("start", action); h.native("done", action)
-        assertEquals(cue, read<RouteSpeechCueToken>(h.nav, "completedSpeechCue"))
-        assertTrue(h.nav.isWaitingForInitialRouteJoin())
+        assertTrue(h.spoken.all { h.message(it) == UNVERIFIED_ROUTE_JOIN_MESSAGE })
+        assertFalse(h.nav.hasPendingInstruction())
+        assertEquals(RouteNavigatorUserDecision.REROUTE, h.nav.pendingUserDecision())
         assertNull(h.nav.currentAcceptedRouteMatchFor(h.fix.elapsedRealtimeMs))
     }
 

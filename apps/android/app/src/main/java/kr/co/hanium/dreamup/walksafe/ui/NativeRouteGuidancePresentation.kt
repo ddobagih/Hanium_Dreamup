@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.ui
 
 import kr.co.hanium.dreamup.walksafe.navigation.NavigationBackendErrorKind
 import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorUserDecision
+import kr.co.hanium.dreamup.walksafe.navigation.UNVERIFIED_ROUTE_JOIN_MESSAGE
 
 /** Display reasons only. Navigation authority and the live collection/location checks stay outside. */
 internal object NativeRouteGuidancePresentation {
@@ -30,6 +31,8 @@ internal object NativeRouteGuidancePresentation {
     ): String? = when {
         !locationPermissionReady() -> "경로 안내에 필요한 정확한 위치 권한이 없습니다."
         !locationServiceEnabled() -> "Android 위치 서비스를 켜야 현재 위치를 확인할 수 있습니다."
+        !routeRequestPending && initialJoinPending && pendingDecision == RouteNavigatorUserDecision.REROUTE ->
+            UNVERIFIED_ROUTE_JOIN_MESSAGE
         !routeRequestPending && pendingDecision == RouteNavigatorUserDecision.REROUTE -> when {
             positionGuidancePaused() -> "현재 위치를 확인하지 못해 방향 안내가 잠시 멈춰 있습니다."
             !trustedLocationReady -> "경로 안내에 필요한 정확한 현재 위치를 기다리고 있습니다."
@@ -43,7 +46,7 @@ internal object NativeRouteGuidancePresentation {
         routeRequestPending -> null
         routeActive() && directionGuidancePauseReason() == "tmap_unavailable" -> "새 경로를 찾지 못해 방향 안내가 멈춰 있습니다."
         backendReason != null -> backendReason
-        initialJoinPending -> "현재 위치와 경로 연결을 확인하고 있습니다."
+        initialJoinPending -> "현재 위치와 보행 경로의 연결을 확인 중입니다. 안전한 곳에서 기다려 주세요."
         !runtimeActive -> startupReadinessBlock()
         else -> null
     }

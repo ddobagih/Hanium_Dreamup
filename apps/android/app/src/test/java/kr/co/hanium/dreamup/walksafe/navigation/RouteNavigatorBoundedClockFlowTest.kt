@@ -206,29 +206,6 @@ class RouteNavigatorBoundedClockFlowTest {
         assertNotNull(periodic.instruction)
     }
 
-    @Test fun closestPointNominalClockKeepsDistanceAndNoAcceptedWalkableConnection() {
-        val origin = fix(1_000L, join = true)
-        val nav = navigator(origin)
-        val facing = rv(1_000L, 12f)
-        nav.update(origin.copy(elapsedRealtimeMs = 999L), 999L, false,
-            filteredPosition = FilteredRoutePosition(RoutePoint(origin.latitude, origin.longitude), 1.0, 999L),
-            facingObservation = rv(999L, 12f))
-        val cue = nav.update(origin, 1_000L, false,
-            filteredPosition = FilteredRoutePosition(RoutePoint(origin.latitude, origin.longitude), 1.0, 1_000L),
-            facingObservation = facing)
-        assertNominal(cue, 9)
-        val text = requireNotNull(cue.instruction)
-        assertTrue(text, text.contains("직선거리 약 22미터"))
-        assertFalse(text, text.contains("연결 통로는 확인되지 않았"))
-        assertTrue(cue.directionOnly)
-        assertTrue(nav.isWaitingForInitialRouteJoin())
-        assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
-        assertFalse(cue.arrived)
-        assertFalse(cue.shouldReroute)
-        assertTrue(nav.reserveInstruction(cue))
-        assertTrue(nav.isInstructionCurrent(cue, 1_000L, facing))
-    }
-
     @Test fun aNewRouteRetiresTheOldNominalClockOwnership() {
         val nav = navigator()
         val facing = rv(1_000L, 12f)
@@ -362,14 +339,14 @@ class RouteNavigatorBoundedClockFlowTest {
         assertEquals(at, earlier.observedAtElapsedRealtimeMs)
         assertEquals(facing.reportedHeadingAccuracyDegrees, earlier.reportedHeadingAccuracyDegrees)
     }
-    private fun navigator(origin: TrustedLocation? = null) = RouteNavigator().apply {
-        setRoute(route(), origin = origin, waitForInitialRouteJoin = origin != null)
+    private fun navigator() = RouteNavigator().apply {
+        setRoute(route())
     }
     private fun update(nav: RouteNavigator, at: Long, facing: RouteFacingObservation?): RouteNavigatorUpdate =
         nav.update(fix(at), at, false, filteredPosition = FilteredRoutePosition(point(50.0), 6.0, at),
             facingObservation = facing)
-    private fun fix(at: Long, join: Boolean = false) = point(50.0, if (join) 22.0 else 0.0).let {
-        TrustedLocation(it.latitude, it.longitude, if (join) 1f else 8f, at)
+    private fun fix(at: Long) = point(50.0).let {
+        TrustedLocation(it.latitude, it.longitude, 8f, at)
     }
     private fun route() = WalkingRoute("RANGE", WalkingRouteSummary(200, 200),
         listOf(point(0.0), point(100.0), point(100.0, 100.0)),

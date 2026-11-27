@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /** Actual response policy/Navigator, original fix times, and geometric inputs; no SDK or TTS. */
-class CurrentRouteClosestApproachBehaviorTest {
+class InitialRouteJoinBehaviorTest {
     @Test fun accurateEighteenAndTwentyTwoMeterOffsetsKeepTheValidProviderRoute() {
         for (offset in listOf(18.0, 22.0)) {
             val current = fix(50.0, offset)
@@ -15,7 +15,7 @@ class CurrentRouteClosestApproachBehaviorTest {
         }
     }
 
-    @Test fun fiftyMeterCurrentOriginDriftUsesTheCurrentClosestPoint() {
+    @Test fun fiftyMeterCurrentOriginDriftKeepsProviderRoutePendingJoin() {
         val requested = fix(0.0, 0.0)
         val current = fix(50.0, 22.0, 2_000L)
         assertEquals("APPROACH_REQUIRED", routeResponseInstallLocationStatus(
@@ -24,43 +24,15 @@ class CurrentRouteClosestApproachBehaviorTest {
             route(), requested, fix(50.0, 0.0, 2_000L), 2_000L, allowInitialStartConnector = false))
     }
 
-    @Test fun fiftyMeterProviderSnapKeepsTheBoundedApproachInsteadOfRejectingGeometry() {
+    @Test fun fiftyMeterProviderSnapKeepsProviderRoutePendingJoin() {
         val current = fix(0.0, 50.0)
         assertEquals("APPROACH_REQUIRED", routeResponseInstallLocationStatus(
             route(), current, current, 1_000L, allowInitialStartConnector = false).name)
     }
 
-    @Test fun closestReferencePointsToTheSegmentInteriorWithoutReturningToTheFirstPoint() {
+    @Test fun actualOnRouteFixEndsSafePauseAndProducesOrdinaryGuidance() {
         val nav = navigator()
-        val update = nav.update(fix(50.0, 22.0), 1_000L, false, facingObservation = facing(180.0))
-        assertClosestReference(update)
-        assertTrue(nav.isWaitingForInitialRouteJoin())
-        assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
-        assertFalse(update.arrived)
-        assertFalse(update.userDecisionRequired)
-    }
-
-    @Test fun releasedBusyReferenceRetriesAndOnlyDoneSuppressesTheSameCue() {
-        val nav = navigator()
-        val first = nav.update(fix(50.0, 22.0), 1_000L, false, facingObservation = facing(180.0))
-        assertClosestReference(first)
-        assertTrue(nav.reserveInstruction(first))
-        nav.releaseInstruction(first, 1_000L)
-        val retry = requireNotNull(nav.retryGuidance(3_000L, facing(180.0, 3_000L)))
-        assertClosestReference(retry)
-        assertTrue(nav.reserveInstruction(retry))
-        nav.acknowledgeInstruction(retry, 3_000L)
-        assertNull(nav.retryGuidance(3_001L, facing(180.0, 3_001L))?.instruction)
-        val repeated = nav.update(fix(50.0, 22.0, 4_000L), 4_000L, false,
-            facingObservation = facing(180.0, 4_000L))
-        assertNull("A new fix at the same target must not repeat the connection notice", repeated.instruction)
-        assertTrue(nav.isWaitingForInitialRouteJoin())
-        assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
-    }
-
-    @Test fun actualOnRouteFixEndsApproachAndProducesOrdinaryGuidance() {
-        val nav = navigator()
-        assertClosestReference(nav.update(fix(50.0, 22.0), 1_000L, false, facingObservation = facing(180.0)))
+        assertSafePause(nav, nav.update(fix(50.0, 22.0), 1_000L, false, facingObservation = facing(180.0)))
         val current = fix(50.0, 0.0, 2_000L)
         val update = nav.update(current, 2_000L, false, facingObservation = facing(90.0, 2_000L),
             filteredPosition = FilteredRoutePosition(RoutePoint(current.latitude, current.longitude),
@@ -74,53 +46,16 @@ class CurrentRouteClosestApproachBehaviorTest {
         assertFalse(update.arrived)
     }
 
-    @Test fun laterSegmentInteriorIsTheClosestTargetAndTheObservationDoesNotAdvanceProgress() {
+    @Test fun proximityToLaterSegmentDoesNotAuthorizeMovementOrAdvanceProgress() {
         val corner = WalkingRoute("STAIR_AVOID", WalkingRouteSummary(200, 200),
             listOf(point(0.0), point(100.0), point(100.0, 100.0)), emptyList())
         val nav = RouteNavigator().apply {
             setRoute(corner, origin = fix(0.0, 0.0), waitForInitialRouteJoin = true, announceStartSummary = false)
         }
         val update = nav.update(fix(122.0, 50.0), 1_000L, false, facingObservation = facing(270.0))
-        val target = requireNotNull(nav.currentRouteApproachTarget(1_000L))
-        assertEquals(point(100.0, 50.0).latitude, target.point.latitude, 1e-8)
-        assertEquals(point(100.0, 50.0).longitude, target.point.longitude, 1e-8)
-        assertEquals(22.0, target.distanceM, 0.1)
-        assertEquals(1_000L, target.observedAtElapsedRealtimeMs)
-        assertEquals(target, nav.currentRouteApproachTarget(1_000L))
-        assertTrue(requireNotNull(update.instruction).contains("약 12시"))
-        assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
+        assertSafePause(nav, update)
         assertNull(nav.currentProjection(fix(122.0, 50.0)))
         assertFalse(update.arrived)
-    }
-
-    @Test fun futureStaleAndClearedRouteCannotExposeAnApproachTarget() {
-        val nav = navigator()
-        nav.update(fix(50.0, 22.0), 1_000L, false, facingObservation = facing(180.0))
-        val target = requireNotNull(nav.currentRouteApproachTarget(1_000L))
-        assertNull(nav.currentRouteApproachTarget(999L))
-        assertNull(nav.currentRouteApproachTarget(11_001L))
-        assertEquals("Observation reads do not renew or retire the original evidence", target,
-            nav.currentRouteApproachTarget(1_000L))
-        nav.clear()
-        assertNull(nav.currentRouteApproachTarget(1_000L))
-    }
-
-    @Test fun oppositeParallelTargetsAndNearTiesDoNotInventAPreciseClockDirection() {
-        val parallel = WalkingRoute("STAIR_AVOID", WalkingRouteSummary(440, 440),
-            listOf(point(0.0, -20.0), point(200.0, -20.0), point(200.0, 20.0), point(0.0, 20.0)), emptyList())
-        for (north in listOf(0.0, 1.0, -1.0)) {
-            val nav = RouteNavigator().apply {
-                setRoute(parallel, origin = fix(0.0, 0.0), waitForInitialRouteJoin = true, announceStartSummary = false)
-            }
-            nav.update(fix(50.0, north), 1_000L, false, facingObservation = facing(180.0))
-            val retry = requireNotNull(nav.retryGuidance(2_500L, facing(180.0, 2_500L)))
-            val text = requireNotNull(retry.instruction)
-            assertFalse(text, Regex("약 \\d+시").containsMatchIn(text))
-            assertTrue(text, text.contains("방향을 확정하기 어렵습니다"))
-            assertTrue(retry.directionOnly)
-            assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
-            assertFalse(retry.arrived)
-        }
     }
 
     @Test fun hundredMeterBoundProvenanceAndOriginalMeasurementRejectionsRemainHardLimits() {
@@ -146,18 +81,18 @@ class CurrentRouteClosestApproachBehaviorTest {
         assertEquals(RouteResponseInstallLocationStatus.LOCATION_UNAVAILABLE, status(mock))
     }
 
-    @Test fun invalidShapeAndStaleFacingCannotAuthorizeTheApproachAction() {
+    @Test fun invalidShapeIsRejectedAndStaleFacingCannotAuthorizeMovement() {
         val current = fix(50.0, 22.0)
         val invalid = route().copy(polyline = listOf(RoutePoint(Double.NaN, 127.0), point(200.0)))
         assertEquals(RouteResponseInstallLocationStatus.ROUTE_DISCONNECTED,
             routeResponseInstallLocationStatus(invalid, current, current, 1_000L, false))
         val nav = navigator()
         val first = nav.update(current, 1_000L, false, facingObservation = facing(180.0))
-        assertClosestReference(first)
+        assertSafePause(nav, first)
         assertFalse(nav.isInstructionCurrent(first, 2_100L, facing(180.0)))
     }
 
-    @Test fun actualMainInstallAndInstalledStartGateAllowApproachBeforeTheOrdinaryStart() {
+    @Test fun actualMainInstallHoldsOrdinaryStartUntilQualifiedJoin() {
         val main = MainActivity()
         val origin = fix(50.0, 22.0)
         assertEquals("APPROACH_REQUIRED", main.routeResponseLocationStatus(route(), origin, origin, 1_000L).name)
@@ -166,20 +101,18 @@ class CurrentRouteClosestApproachBehaviorTest {
         val start = MainActivityControllerTestFixture.field("installedRouteStartSpeechCoordinator").get(main)
             as InstalledRouteStartSpeechCoordinator
         start.install("본 경로 안내 시작") { true }
-        val approach = nav.update(origin, 1_000L, false, facingObservation = facing(180.0))
-        assertClosestReference(approach)
+        val unjoined = nav.update(origin, 1_000L, false, facingObservation = facing(180.0))
+        assertSafePause(nav, unjoined)
         assertFalse(main.holdRouteInstructionsForStartAnnouncement(locationReady = { false },
-            submitSpeech = { _, _, _ -> fail("Approach must not dispatch the ordinary start"); false },
+            submitSpeech = { _, _, _ -> fail("Unverified join must not dispatch the ordinary start"); false },
             speechBusy = { false },
             initialJoinPending = nav.isWaitingForInitialRouteJoin()))
-        assertTrue(nav.reserveInstruction(approach))
-        nav.acknowledgeInstruction(approach, 1_000L)
         val current = fix(50.0, 0.0, 2_000L)
         nav.update(current, 2_000L, false, filteredPosition = FilteredRoutePosition(
             RoutePoint(current.latitude, current.longitude), 3.0, 2_000L, heading = RouteHeadingEstimate(90.0, 8.0)),
             facingObservation = facing(90.0, 2_000L))
         assertFalse(nav.isWaitingForInitialRouteJoin())
-        assertNull(nav.currentRouteApproachTarget(2_000L))
+        assertNull(nav.pendingDecisionToken())
         var started = 0
         var done: (() -> Unit)? = null
         assertTrue(main.holdRouteInstructionsForStartAnnouncement(
@@ -192,13 +125,13 @@ class CurrentRouteClosestApproachBehaviorTest {
         assertNull(start.pending)
     }
 
-    private fun assertClosestReference(update: RouteNavigatorUpdate) {
-        val text = requireNotNull(update.instruction)
-        assertTrue(text, text.contains("가장 가까운 경로"))
-        assertTrue(text, text.contains("약 12시"))
-        assertTrue(text, text.contains("약 22미터"))
-        assertFalse(text, text.contains("시작점"))
-        assertTrue(update.directionOnly)
+    private fun assertSafePause(nav: RouteNavigator, update: RouteNavigatorUpdate) {
+        assertEquals("route_join_unverified", update.reason)
+        assertEquals(UNVERIFIED_ROUTE_JOIN_MESSAGE, update.instruction)
+        assertNull(update.speechCueToken)
+        assertFalse(update.shouldReroute)
+        assertEquals(RouteNavigatorUserDecision.REROUTE, nav.pendingUserDecision())
+        assertTrue(nav.isWaitingForInitialRouteJoin())
     }
 
     private fun navigator() = RouteNavigator().apply {

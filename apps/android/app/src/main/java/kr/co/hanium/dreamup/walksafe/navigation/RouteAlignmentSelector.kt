@@ -177,11 +177,10 @@ internal class RouteAlignmentSelector(private val routeGuideVicinityEnabled: Boo
         }
 
         if (origin != null && (accepted == null || accepted.index == first.index)) {
-            // A provider snap can leave the user beside the first leg. Reference its closest
-            // point, never send the user backwards to the provider's original start point.
+            // A provider snap can leave the user on the other side of a road. The gap has no
+            // provider-verified pedestrian geometry, so do not project a target or a bearing.
             if (first.projection.distanceM > maxOf(8.0, 2.0 * hypot(origin.accuracyM.toDouble(), position.horizontalAccuracyM))) {
-                return selected(first, RouteAlignmentReason.DEPARTURE_CONNECTOR, position.point,
-                    first.pointAt(first.projection.fraction))
+                return RouteAlignmentSelection(RouteAlignmentDiagnostic(RouteAlignmentReason.DEPARTURE_CONNECTOR, first.index))
             }
             // A request anchor preserves the departure role, not a walkway onto the selected leg.
             val lateralOffset = first.projection.distanceM > maxOf(8.0, position.horizontalAccuracyM)

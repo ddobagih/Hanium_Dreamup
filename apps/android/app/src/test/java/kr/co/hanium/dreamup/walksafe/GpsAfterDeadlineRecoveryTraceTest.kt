@@ -82,7 +82,7 @@ class GpsAfterDeadlineRecoveryTraceTest {
             assertSame(originalBinding,f.position.binding);assertSame(originalCallback,f.position.callback)
             var furtherGoodSamples=0
             fun currentDirection():Any?=read<List<Any>>(f.newestNative(),"spoken").lastOrNull {
-                read<String>(it,"message").contains("가장 가까운 경로 지점")
+                Regex("(?:[1-9]|1[0-2])시.*[0-9]+(?:미터|m)").containsMatchIn(read<String>(it,"message"))
             }
             while(currentDirection()==null && furtherGoodSamples<30) {
                 f.step(300);f.location(15f);furtherGoodSamples++
@@ -135,8 +135,7 @@ class GpsAfterDeadlineRecoveryTraceTest {
         } finally {f.output.closeActuator()}
     }
     private class Fixture(private val cameraHealthy:Boolean) {
-        private val type=Class.forName(ClosestPointSpeechReviewTest::class.java.name+"\$Fixture")
-        private val fixture=type.declaredConstructors.single{it.parameterCount==4}.apply{isAccessible=true}.newInstance(15.0,12.0,90.0,60.4)
+        private val fixture=NativeRouteActionFixture()
         val base=read<MainActivityContinuousLocationStartBehaviorTest.Fixture>(fixture,"base")
         val guide=read<RouteGuidanceController>(fixture,"guide")
         val position=read<PositioningSessionController>(fixture,"positions")
@@ -220,7 +219,7 @@ class GpsAfterDeadlineRecoveryTraceTest {
             })
         }
         fun start() {
-            val spoken=call<Any>(fixture,"startClosestPoint")
+            val spoken=fixture.startRouteAction()
             native=read(fixture,"native")
             call<Unit>(fixture,"connectCompassEvents")
             step(100);call<Unit>(native,"start",read<String>(spoken,"id"));startedAt=base.now

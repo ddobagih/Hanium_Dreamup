@@ -47,7 +47,7 @@ internal fun routeResponseHasRecoverableCurrentConnection(
     return currentDistanceM.isFinite() && currentDistanceM > MAXIMUM_ROUTE_APPROACH_DISTANCE_M
 }
 
-/** A fresh fix can follow the route or approach its nearest point without inventing route progress. */
+/** Retain valid geometry in a wait state when the current fix is not connected to it. */
 @Suppress("UNUSED_PARAMETER") // Retain the old caller signature; neither value restores a first-point connector.
 internal fun routeResponseInstallLocationStatus(
     route: WalkingRoute,
@@ -80,7 +80,7 @@ internal fun routeResponseInstallLocationStatus(
         }
     ) return RouteResponseInstallLocationStatus.ROUTE_DISCONNECTED
     // The request origin remains provider provenance, not a bound on subsequent pedestrian drift.
-    // Match the backend's endpoint acceptance; the approach target is always the CURRENT closest point.
+    // Match the backend's endpoint bound for retaining a disconnected route while waiting for a fix.
     val start = route.polyline.first()
     val originToStartM = haversineMeters(requestOrigin.latitude, requestOrigin.longitude,
         start.latitude, start.longitude)

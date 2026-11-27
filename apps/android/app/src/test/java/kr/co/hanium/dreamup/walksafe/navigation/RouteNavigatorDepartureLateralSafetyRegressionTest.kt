@@ -85,19 +85,19 @@ class RouteNavigatorDepartureLateralSafetyRegressionTest {
     }
 
     @Test
-    fun aClearProviderStartOffsetOutsideTheCorridorRequestsLocationRecheckImmediately() {
+    fun aClearProviderStartOffsetOutsideTheCorridorOffersExplicitJoinRecovery() {
         // Normal guidance does not turn a geometric connector into an accepted path to the route.
         // Keep the original 30 m offset / 3 m accuracy and the production 1.5-second default.
         val origin = fix(30.0, accuracyM = 3f)
         val navigator = navigator(origin)
         val update = sample(navigator, origin)
-        assertEquals("route_match_untrusted", update.reason)
+        assertEquals("route_join_unverified", update.reason)
         assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, update.routeAlignmentDiagnostic?.reason)
-        assertEquals(RouteNavigatorUserDecision.LOCATION_RECHECK, update.pendingUserDecision)
+        assertEquals(RouteNavigatorUserDecision.REROUTE, update.pendingUserDecision)
         assertTrue(update.cancelStaleNavigationSpeech)
         assertNull(navigator.currentAcceptedRouteMatchFor(1_000L))
         val instruction = requireNotNull(update.instruction)
-        assertTrue(instruction, instruction.contains("위치 다시 확인이라고 말씀해 주세요."))
+        assertTrue(instruction, instruction.contains("위치를 다시 확인하거나 새 경로를 요청해 주세요."))
         assertNoMovementCommand(instruction)
         assertFalse(Regex("""약 (?:1[0-2]|[1-9])시(?: 방향|에서 (?:1[0-2]|[1-9])시 사이 방향)""").containsMatchIn(instruction))
         assertFalse(update.arrivalCandidate)

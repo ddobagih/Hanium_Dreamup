@@ -695,6 +695,8 @@ internal class VoiceCommandInteractionController(
     ): String = when {
         !routeRun().active -> "길안내 중이 아닙니다."
         routeRun().directionPauseReason == "tmap_unavailable" -> "새 경로를 찾지 못해 방향 안내가 멈춰 있습니다."
+        routeRun().navigator.isWaitingForInitialRouteJoin() ->
+            "아직 안전한 보행 연결을 확인하지 못했습니다. 안전한 곳에서 기다려 주세요."
         routeRun().navigator.pendingUserDecision() == RouteNavigatorUserDecision.LOCATION_RECHECK ->
             "위치 다시 확인만 할 수 있습니다."
         routeRun().navigator.pendingUserDecision() == RouteNavigatorUserDecision.ARRIVAL_CONFIRMATION ->
@@ -733,7 +735,8 @@ internal class VoiceCommandInteractionController(
             return
         }
         route.updateRouteDeviationActions(decision.pendingUserDecision)
-        ui.navigationStatus("navigation=off_route_reroute_user_confirmed")
+        val confirmedStatus = if (decision.offRoute) "off_route_reroute_user_confirmed" else decision.reason
+        ui.navigationStatus("navigation=$confirmedStatus")
         output.speakInteraction(requireNotNull(decision.instruction))
         route.requestRoute(
             destination,
@@ -814,7 +817,8 @@ internal class VoiceCommandInteractionController(
             }
             val message = when (token.decision) {
                 RouteNavigatorUserDecision.REROUTE ->
-                    "경로를 벗어났습니다. 새 경로 요청, 위치 다시 확인, 길안내 종료 중에서 선택해 주세요."
+                    if (routeRun().navigator.isWaitingForInitialRouteJoin()) UNVERIFIED_ROUTE_JOIN_MESSAGE
+                    else "경로를 벗어났습니다. 새 경로 요청, 위치 다시 확인, 길안내 종료 중에서 선택해 주세요."
                 RouteNavigatorUserDecision.LOCATION_RECHECK ->
                     "현재 위치와 경로를 확인해야 합니다. 위치 다시 확인을 선택해 주세요."
                 RouteNavigatorUserDecision.ARRIVAL_CONFIRMATION ->

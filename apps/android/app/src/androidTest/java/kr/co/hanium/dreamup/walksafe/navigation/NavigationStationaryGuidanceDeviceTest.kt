@@ -130,7 +130,6 @@ class NavigationStationaryGuidanceDeviceTest {
                     onMain {
                         observation.sample(activity)
                         val navigator = field(activity, "routeNavigator") as RouteNavigator
-                        // A real initial approach ACTION is supported while onRoute remains false.
                         // run.active alone is insufficient: it becomes true before the server responds.
                         val active = walkState(activity) == "ACTIVE" &&
                             field(activity, "isRouteActive") == true &&
@@ -501,7 +500,7 @@ class NavigationStationaryGuidanceDeviceTest {
                 "route_active=$routeActive route_installed=${navigator.hasRoute()} route_on_route=$onRoute " +
                 "initial_join_pending=$initialJoinPending route_request_pending=$routeRequestPending destination_matches=$destinationMatches " +
                 "route_action_pending=${navigator.hasPendingInstruction()} route_action_completed=${hasCompletedRouteAction(navigator)} " +
-                "initial_join_action_completed=${rawField(navigator, "lastCompletedInitialJoinReference") != null} " +
+                "route_decision=${navigator.pendingUserDecision()} " +
                 "start_announcement_pending=${installedStart.pending != null} prewalk_stage=${field(activity, "prewalkGuidanceStage")} " +
                 "preflight_phase=${field(activity, "officialEnvironmentPreflightPhase")} " +
                 "enabled_measured=$enabledMeasured unavailable=$factors mounting_outputs=$mounting camera_outputs=$cameraOutputs " +
@@ -542,11 +541,8 @@ class NavigationStationaryGuidanceDeviceTest {
             .apply { isAccessible = true }.get(target)
         private fun call(target: Any, name: String): Any? = target.javaClass.getDeclaredMethod(name)
             .apply { isAccessible = true }.invoke(target)
-        // Both markers require an acknowledged real ACTION and reset with the installed route.
-        // The initial reference survives later cue invalidation; a start summary sets neither marker.
         private fun hasCompletedRouteAction(navigator: RouteNavigator): Boolean =
-            rawField(navigator, "completedSpeechCue") != null ||
-                rawField(navigator, "lastCompletedInitialJoinReference") != null
+            rawField(navigator, "completedSpeechCue") != null
         private fun walkState(activity: MainActivity): String =
             call(requireNotNull(call(requireNotNull(field(activity, "walkSessionLifecycle")), "snapshot")), "getState").toString()
         private fun descendants(view: View): List<View> = listOf(view) +

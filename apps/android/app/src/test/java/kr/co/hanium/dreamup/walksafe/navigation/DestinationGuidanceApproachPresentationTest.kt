@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DestinationGuidanceApproachPresentationTest {
-    private val approach = "가장 가까운 경로 지점의 방향과 거리를 안내하고 있습니다."
+    private val approach = "현재 위치에서 경로까지 안전하게 연결되는 보행로를 확인하지 못했습니다."
 
     @Test fun anAvailableApproachDoesNotRemainInPreparationBecauseCameraIsStillStarting() {
         val result = DestinationGuidancePresentationPolicy.present(

@@ -61,7 +61,7 @@ class RouteNavigatorInitialRouteJoinTest {
         assertNoProgress(navigator)
 
         val recovering = sample(navigator, onRoute(2_000L).copy(longitude = 127.0005))
-        assertEquals("route_geometry_recheck_wait", recovering.reason)
+        assertUnverified(recovering)
         assertNull(navigator.currentAcceptedRouteMatchFor(2_000L))
         val joined = sample(navigator, onRoute(2_100L).copy(longitude = 127.0005))
         assertEquals("route_guidance", joined.reason)
@@ -94,8 +94,13 @@ class RouteNavigatorInitialRouteJoinTest {
     @Test fun duplicateOlderFutureAndExpiredFixesCannotJoinOrAdvance() {
         val navigator = navigator()
         val outside = outside(1_000L)
-        assertWaiting(sample(navigator, outside))
-        assertWaiting(sample(navigator, outside, 1_200L))
+        assertUnverified(sample(navigator, outside))
+        val token = navigator.pendingDecisionToken()
+        val duplicate = sample(navigator, outside, 1_200L)
+        assertEquals("location_sample_duplicate", duplicate.reason)
+        assertNull(duplicate.speechCueToken)
+        assertFalse(duplicate.shouldReroute)
+        assertEquals(token, navigator.pendingDecisionToken())
         assertEquals("location_sample_not_newer", sample(navigator, onRoute(900L), 2_100L).reason)
         assertEquals("location_sample_not_newer", sample(navigator, onRoute(1_000L), 2_100L).reason)
         assertEquals("location_sample_invalid_or_stale", sample(navigator, onRoute(3_000L), 2_100L).reason)
@@ -103,9 +108,8 @@ class RouteNavigatorInitialRouteJoinTest {
         assertTrue(navigator.isWaitingForInitialRouteJoin())
         assertNoProgress(navigator)
         assertWaitingOutputs(navigator, outside, 20_100L)
-        assertEquals("route_geometry_recheck_wait", sample(navigator, onRoute(21_000L)).reason)
-        assertNull(navigator.currentAcceptedRouteMatchFor(21_000L))
-        assertEquals("route_guidance", sample(navigator, onRoute(21_100L)).reason)
+        assertEquals("route_guidance", sample(navigator, onRoute(21_000L)).reason)
+        assertNotNull(navigator.currentAcceptedRouteMatchFor(21_000L))
         assertFalse(navigator.isWaitingForInitialRouteJoin())
     }
 
@@ -122,7 +126,7 @@ class RouteNavigatorInitialRouteJoinTest {
         assertFalse(navigator.isWaitingForInitialRouteJoin())
     }
 
-    @Test fun lowConfidenceCanReferenceTheStartButCannotCreateDegradedProgressBeforeJoin() {
+    @Test fun lowConfidenceCannotCreateDegradedProgressBeforeJoin() {
         val navigator = navigator(degraded = true)
         val low = TrustedLocation(37.00008, 127.0003, 1f, 1_000L)
         assertWaiting(sample(navigator, low))
@@ -137,11 +141,9 @@ class RouteNavigatorInitialRouteJoinTest {
         val navigator = navigator()
         assertWaiting(sample(navigator, outside(1_000L)))
         assertWaiting(requireNotNull(navigator.onUntrustedLocation()))
-        assertNull(navigator.pendingDecisionToken())
         assertTrue(navigator.isWaitingForInitialRouteJoin())
-        assertEquals("route_geometry_recheck_wait", sample(navigator, onRoute(2_000L)).reason)
-        assertNull(navigator.currentAcceptedRouteMatchFor(2_000L))
-        assertEquals("route_guidance", sample(navigator, onRoute(2_100L)).reason)
+        assertEquals("route_guidance", sample(navigator, onRoute(2_000L)).reason)
+        assertNotNull(navigator.currentAcceptedRouteMatchFor(2_000L))
         assertFalse(navigator.isWaitingForInitialRouteJoin())
         assertNull(navigator.pendingDecisionToken())
     }
@@ -177,83 +179,88 @@ class RouteNavigatorInitialRouteJoinTest {
         assertNull(update.speechCueToken)
     }
 
-    @Test fun departureConnectorDescribesTheStartPointClockAndDistanceWithoutMovementCommands() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val update = reference(navigator, point, 1_100L, heading = 90.0)
-        assertWaiting(update)
-        assertTrue(navigator.isWaitingForInitialRouteJoin())
-        assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, update.routeAlignmentDiagnostic?.reason)
-        assertTrue(requireNotNull(update.instruction).contains("3시 방향"))
-        assertTrue(update.instruction!!.contains("약 22미터"))
-        assertFalse(update.instruction!!.contains("연결 통로는 확인되지 않았습니다"))
-        assertTrue(navigator.reserveInstruction(update))
-        assertTrue(navigator.isInstructionCurrent(update, 1_100L, facing(90.0, 1_100L)))
-        navigator.acknowledgeInstruction(update, 1_200L)
+    @Test fun oppositeSideRouteRequiresExplicitChoiceAndFreshGpsBeforeGuidanceCanResume() {
+        val oppositeSide = northOfStart(1_000L)
+        val navigator = navigatorWithOrigin(oppositeSide)
+        assertWaiting(navigator.requestArrivalConfirmation(1_000L))
+        assertNull(navigator.pendingDecisionToken())
+        assertFalse(navigator.selectDeviationChoice(RouteDeviationChoice.NEW_ROUTE).shouldReroute)
+
+        val unverified = observe(navigator, oppositeSide, 1_100L, 90.0)
+        assertUnverified(unverified)
+        val originalDecision = requireNotNull(navigator.pendingDecisionToken())
+        assertEquals(RouteNavigatorUserDecision.REROUTE, originalDecision.decision)
+        assertWaitingOutputs(navigator, oppositeSide, 1_100L)
         assertNoProgress(navigator)
-        assertNull(navigator.currentInstruction(point))
-        assertNull(navigator.currentProjection(point))
+
+        val recheck = navigator.selectDeviationChoice(RouteDeviationChoice.RECHECK_LOCATION, originalDecision)
+        assertEquals("initial_join_location_recheck_requested", recheck.reason)
+        assertFalse(recheck.shouldReroute)
+        assertNull(navigator.pendingDecisionToken())
+        val reprojected = navigator.update(oppositeSide, 1_200L, false,
+            filteredPosition = filtered(onRoute(1_150L)), facingObservation = facing(270.0, 1_200L))
+        assertWaiting(reprojected)
+        assertFalse(reprojected.userDecisionRequired)
+        assertNull(navigator.pendingDecisionToken())
+        assertNoProgress(navigator)
+
+        val freshButAcrossTheRoad = oppositeSide.copy(elapsedRealtimeMs = 1_500L)
+        assertUnverified(navigator.update(freshButAcrossTheRoad, 1_600L, false,
+            filteredPosition = filtered(onRoute(1_500L)), facingObservation = facing(90.0, 1_600L)))
+        assertNull(navigator.currentAcceptedRouteMatchFor(1_500L))
+        assertNoProgress(navigator)
+
+        assertUnverified(observe(navigator, oppositeSide.copy(elapsedRealtimeMs = 2_000L), 2_100L, 270.0))
+        val currentDecision = requireNotNull(navigator.pendingDecisionToken())
+        assertNotEquals(originalDecision, currentDecision)
+        val stale = navigator.selectDeviationChoice(RouteDeviationChoice.NEW_ROUTE, originalDecision)
+        assertEquals("route_decision_stale", stale.reason)
+        assertFalse(stale.shouldReroute)
+        assertEquals(currentDecision, navigator.pendingDecisionToken())
+        assertFalse(navigator.selectDeviationChoice(RouteDeviationChoice.RECHECK_LOCATION, currentDecision).shouldReroute)
+
+        val sameSide = onRoute(3_000L)
+        val joined = observe(navigator, sameSide, 3_100L, 90.0)
+        assertEquals("route_guidance", joined.reason)
+        assertNotNull(joined.speechCueToken)
+        assertFalse(joined.shouldReroute)
+        assertFalse(navigator.isWaitingForInitialRouteJoin())
+        assertNotNull(navigator.currentAcceptedRouteMatchFor(sameSide.elapsedRealtimeMs))
+        assertNull(navigator.pendingDecisionToken())
     }
 
-    @Test fun unavailableFacingKeepsDistanceAndExplainsTheActualSensorReason() {
+    @Test fun onlyTheCurrentExplicitNewRouteChoiceApprovesInitialRerouting() {
         val point = northOfStart(1_000L)
         val navigator = navigatorWithOrigin(point)
-        val update = navigator.update(point, 1_100L, false, filteredPosition = filtered(point),
-            facingUnavailableReason = RouteCompassHeadingReason.SENSOR_STALLED)
-        val text = requireNotNull(update.instruction)
-        assertTrue(text.contains("약 22미터"))
-        assertTrue(text.contains("센서 값이 들어오지 않고 있습니다"))
-        assertTrue(text.contains("잠시 멈춰 방향을 기다려 주세요"))
-        assertFalse(text.contains("앞으로 향하게 해 주세요"))
-        assertFalse(Regex("[0-9]+시 방향").containsMatchIn(text))
+        assertUnverified(observe(navigator, point, 1_100L, 90.0))
+        val token = requireNotNull(navigator.pendingDecisionToken())
+        val approved = navigator.selectDeviationChoice(RouteDeviationChoice.NEW_ROUTE, token)
+        assertEquals("initial_join_reroute_approved", approved.reason)
+        assertTrue(approved.shouldReroute)
+        assertNull(navigator.pendingDecisionToken())
+        assertFalse(navigator.selectDeviationChoice(RouteDeviationChoice.NEW_ROUTE, token).shouldReroute)
+    }
+
+    private fun assertUnverified(update: RouteNavigatorUpdate) {
         assertWaiting(update)
-        assertNoProgress(navigator)
+        assertEquals("route_join_unverified", update.reason)
+        assertEquals(RouteNavigatorUserDecision.REROUTE, update.pendingUserDecision)
+        assertEquals("현재 위치에서 경로까지 안전하게 연결되는 보행로를 확인하지 못했습니다. " +
+            "안전한 곳에 멈춰서 위치를 다시 확인하거나 새 경로를 요청해 주세요.", update.instruction)
+        assertNull(update.facingDiagnostic)
     }
 
     @Test fun anUncertainTargetDirectionCannotProduceAClockNumber() {
         val navigator = navigator(parallelRoute())
         val point = TrustedLocation(37.000025, 127.0, 5f, 1_000L)
-        val update = reference(navigator, point, 1_100L, heading = 0.0)
+        val update = observe(navigator, point, 1_100L, heading = 0.0)
         assertTrue(navigator.isWaitingForInitialRouteJoin())
-        assertEquals("route_geometry_recheck_wait", update.reason)
-        assertNull(update.instruction)
-        assertNull(update.speechCueToken)
+        assertUnverified(update)
         assertFalse(Regex("[0-9]+시 방향").containsMatchIn(update.instruction.orEmpty()))
         assertNoProgress(navigator)
     }
 
-    @Test fun duplicateSamplesUseExistingCueCadenceAndFailuresCanRetry() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val first = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(first))
-        assertNull(reference(navigator, point, 1_200L, 90.0).instruction)
-        navigator.releaseInstruction(first, 1_300L)
-        assertNull(navigator.retryGuidance(1_400L, facing(90.0, 1_400L))?.instruction)
-        val retry = requireNotNull(navigator.retryGuidance(3_400L, facing(90.0, 3_400L)))
-        assertNotNull(retry.instruction)
-        assertNotEquals(first.speechCueToken, retry.speechCueToken)
-        assertTrue(navigator.reserveInstruction(retry))
-        navigator.acknowledgeInstruction(retry, 3_500L)
-        assertNull(reference(navigator, point, 3_600L, 90.0).instruction)
-        assertNoProgress(navigator)
-    }
-
-    @Test fun reversedFacingCancelsTheOldReferenceAndOffersTheCurrentDirection() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val first = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(first))
-        assertFalse(navigator.isInstructionCurrent(first, 1_200L, facing(270.0, 1_200L)))
-        val changed = reference(navigator, point.copy(elapsedRealtimeMs = 2_000L), 2_100L, 270.0)
-        assertNotNull(changed.instruction)
-        assertTrue(changed.cancelStaleNavigationSpeech)
-        navigator.acknowledgeInstruction(first, 2_200L)
-        assertTrue(navigator.reserveInstruction(changed))
-        assertNoProgress(navigator)
-    }
-
-    @Test fun joiningRetiresTheReferenceAndKeepsTheRealRouteStartSummary() {
+    @Test fun joiningKeepsTheRealRouteStartSummary() {
         val point = northOfStart(1_000L)
         val route = straightRoute().let { it.copy(guidePoints = listOf(
             WalkingRouteGuidePoint(0, it.polyline.first(), "출발", 0, 0, 90f, pointType = "SP"),
@@ -262,104 +269,12 @@ class RouteNavigatorInitialRouteJoinTest {
         val navigator = RouteNavigator(RouteNavigatorConfig(directionRecheckGraceMs = 0L)).apply {
             setRoute(route, origin = point, waitForInitialRouteJoin = true)
         }
-        val reference = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(reference))
+        assertUnverified(observe(navigator, point, 1_100L, 90.0))
         val joined = sample(navigator, onRoute(2_000L))
         assertFalse(navigator.isWaitingForInitialRouteJoin())
         assertFalse(joined.directionOnly)
-        assertTrue(joined.cancelStaleNavigationSpeech)
         assertTrue(requireNotNull(joined.instruction).contains("길안내를 시작합니다"))
-        assertFalse(navigator.isInstructionCurrent(reference, 2_100L, facing(90.0, 2_100L)))
-        navigator.acknowledgeInstruction(reference, 2_200L)
         assertTrue(navigator.reserveInstruction(joined))
-    }
-
-    @Test fun stalePositionClearAndReplacementRetireReferenceCallbacks() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val reference = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(reference))
-        assertFalse(navigator.isInstructionCurrent(reference, 20_000L, facing(90.0, 20_000L)))
-        assertNoProgress(navigator)
-        navigator.clear()
-        assertFalse(navigator.reserveInstruction(reference))
-        navigator.setRoute(straightRoute(), waitForInitialRouteJoin = true)
-        navigator.acknowledgeInstruction(reference, 21_000L)
-        val current = reference(navigator, northOfStart(22_000L), 22_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(current))
-        assertNoProgress(navigator)
-    }
-
-    @Test fun aChangedStartDistanceBandRetiresTheOldReference() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val first = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(first))
-        val changed = reference(navigator, point.copy(latitude = 37.0006, elapsedRealtimeMs = 2_000L), 2_100L, 90.0)
-        assertTrue(changed.cancelStaleNavigationSpeech)
-        assertTrue(requireNotNull(changed.instruction).contains("약 67미터"))
-        assertFalse(navigator.isInstructionCurrent(first, 2_100L, facing(90.0, 2_100L)))
-        assertTrue(navigator.reserveInstruction(changed))
-        assertTrue(navigator.isWaitingForInitialRouteJoin())
-        assertNoProgress(navigator)
-    }
-
-    @Test fun completedInitialReferenceDoesNotRepeatOnTheOrdinaryPeriodicDeadline() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val first = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(first))
-        navigator.acknowledgeInstruction(first, 1_200L)
-        listOf(11_200L, 21_200L, 101_200L).forEach { at ->
-            val unchanged = reference(navigator, point.copy(elapsedRealtimeMs = at), at, 90.0)
-            assertEquals("guidance_already_completed", unchanged.reason)
-            assertNull(unchanged.instruction)
-            assertTrue(navigator.isWaitingForInitialRouteJoin())
-            assertNoProgress(navigator)
-        }
-    }
-
-    @Test fun theUserCanRepeatACompletedInitialReferenceWithoutPromotingProgress() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val first = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(first))
-        navigator.acknowledgeInstruction(first, 1_200L)
-        val repeated = requireNotNull(navigator.currentGuidance(1_300L, facing(90.0, 1_300L)))
-        assertWaiting(repeated)
-        assertNotEquals(first.speechCueToken, repeated.speechCueToken)
-        assertTrue(navigator.reserveInstruction(repeated))
-        assertNoProgress(navigator)
-    }
-
-    @Test fun changedDirectionOrDistanceStillOffersAReferenceAfterActualCompletion() {
-        for (changeDirection in listOf(false, true)) {
-            val point = northOfStart(1_000L)
-            val navigator = navigatorWithOrigin(point)
-            val first = reference(navigator, point, 1_100L, 90.0)
-            assertTrue(navigator.reserveInstruction(first))
-            navigator.acknowledgeInstruction(first, 1_200L)
-            val changedPoint = point.copy(latitude = if (changeDirection) point.latitude else 37.0006,
-                elapsedRealtimeMs = 8_000L)
-            val changed = reference(navigator, changedPoint, 8_000L, if (changeDirection) 270.0 else 90.0)
-            assertWaiting(changed)
-            assertNotNull(changed.instruction)
-            assertTrue(navigator.reserveInstruction(changed))
-            assertNoProgress(navigator)
-        }
-    }
-
-    @Test fun postureRecoveryDoesNotAddASecondGenericFacingAction() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val text = requireNotNull(navigator.update(point, 1_100L, false, filteredPosition = filtered(point),
-            facingUnavailableReason = RouteCompassHeadingReason.REAR_AXIS_VERTICAL).instruction)
-        assertTrue(text.contains("휴대전화 후면을 걷는 방향으로 들어 주세요"))
-        assertFalse(text.contains("앞으로 향하게 해 주세요"))
-        assertFalse(text.contains("잠시 멈춰 방향을 기다려 주세요"))
-        assertTrue(text.contains("약 22미터"))
-        assertFalse(Regex("[0-9]+시 방향").containsMatchIn(text))
-        assertNoProgress(navigator)
     }
 
     @Test fun positionAmbiguityDoesNotInventACompassOrNumericCueBeforeReacquisition() {
@@ -367,8 +282,7 @@ class RouteNavigatorInitialRouteJoinTest {
         val point = TrustedLocation(37.000025, 127.0, 5f, 1_000L)
         val waiting = navigator.update(point, 1_100L, false, filteredPosition = filtered(point),
             facingUnavailableReason = RouteCompassHeadingReason.SENSOR_STALLED)
-        assertEquals("route_geometry_recheck_wait", waiting.reason)
-        assertNull(waiting.instruction); assertNull(waiting.speechCueToken)
+        assertUnverified(waiting)
         assertNull(navigator.currentAcceptedRouteMatchFor(1_000L))
         assertNoProgress(navigator)
         val first = onRoute(2_000L)
@@ -383,124 +297,41 @@ class RouteNavigatorInitialRouteJoinTest {
         assertFalse(Regex("[0-9]+시 방향").containsMatchIn(text))
     }
 
-    @Test fun returningToAnEarlierClockDirectionIsNewAfterADifferentReferenceCompleted() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val first = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(requireNotNull(first.instruction).contains("3시 방향"))
-        assertTrue(navigator.reserveInstruction(first))
-        navigator.acknowledgeInstruction(first, 1_200L)
-        val opposite = stableReference(navigator, point, 8_000L, 270.0)
-        assertTrue(requireNotNull(opposite.instruction).contains("9시 방향"))
-        assertTrue(navigator.reserveInstruction(opposite))
-        navigator.acknowledgeInstruction(opposite, 8_200L)
-        navigator.acknowledgeInstruction(first, 8_300L)
-        val returned = stableReference(navigator, point, 15_000L, 90.0)
-        assertTrue(requireNotNull(returned.instruction).contains("3시 방향"))
-        assertTrue(navigator.reserveInstruction(returned))
-        assertTrue(navigator.isWaitingForInitialRouteJoin())
-        assertNoProgress(navigator)
-    }
-
-    @Test fun returningToAnEarlierDistanceIsNewAfterADifferentReferenceCompleted() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val first = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(first))
-        navigator.acknowledgeInstruction(first, 1_200L)
-        val far = reference(navigator, point.copy(latitude = 37.0006, elapsedRealtimeMs = 8_000L), 8_000L, 90.0)
-        assertTrue(requireNotNull(far.instruction).contains("약 67미터"))
-        assertTrue(navigator.reserveInstruction(far))
-        navigator.acknowledgeInstruction(far, 8_100L)
-        val returned = reference(navigator, point.copy(elapsedRealtimeMs = 15_000L), 15_000L, 90.0)
-        assertTrue(requireNotNull(returned.instruction).contains("약 22미터"))
-        assertTrue(navigator.reserveInstruction(returned))
-        assertTrue(navigator.isWaitingForInitialRouteJoin())
-        assertNoProgress(navigator)
-    }
-
-    @Test fun failedOrUnreservedReferencesDoNotReplaceTheLastActuallyCompletedReference() {
-        for (reserveThenFail in listOf(false, true)) {
-            val point = northOfStart(1_000L)
-            val navigator = navigatorWithOrigin(point)
-            val first = reference(navigator, point, 1_100L, 90.0)
-            assertTrue(navigator.reserveInstruction(first))
-            navigator.acknowledgeInstruction(first, 1_200L)
-            val far = reference(navigator, point.copy(latitude = 37.0006, elapsedRealtimeMs = 8_000L), 8_000L, 90.0)
-            assertNotNull(far.instruction)
-            if (reserveThenFail) {
-                assertTrue(navigator.reserveInstruction(far))
-                navigator.releaseInstruction(far, 8_100L)
-            }
-            navigator.acknowledgeInstruction(far, 8_200L)
-            val sameAsDelivered = reference(navigator, point.copy(elapsedRealtimeMs = 15_000L), 15_000L, 90.0)
-            assertEquals("guidance_already_completed", sameAsDelivered.reason)
-            assertNull(sameAsDelivered.instruction)
-            assertNoProgress(navigator)
-        }
-    }
-
-    @Test fun aFreshManualReferenceCanResumeAfterPositionEvidenceWasInterrupted() {
-        val point = northOfStart(1_000L)
-        val navigator = navigatorWithOrigin(point)
-        val first = reference(navigator, point, 1_100L, 90.0)
-        assertTrue(navigator.reserveInstruction(first))
-        navigator.acknowledgeInstruction(first, 1_200L)
-        navigator.onPositioningEvidenceInterrupted()
-        assertNull(navigator.currentGuidance(2_000L, facing(90.0, 2_000L)))
-        val fresh = reference(navigator, point.copy(elapsedRealtimeMs = 8_000L), 8_000L, 90.0)
-        assertNull(fresh.instruction)
-        val resumed = requireNotNull(navigator.currentGuidance(8_100L, facing(90.0, 8_100L)))
-        assertWaiting(resumed)
-        assertTrue(navigator.reserveInstruction(resumed))
-        assertTrue(navigator.isInstructionCurrent(resumed, 8_100L, facing(90.0, 8_100L)))
-        assertTrue(navigator.isWaitingForInitialRouteJoin())
-        assertNoProgress(navigator)
-    }
-
-    @Test fun anInvalidRouteCannotProvideAnInitialReference() {
+    @Test fun anInvalidRouteCannotProvideInitialDirectionalGuidance() {
         val route = straightRoute().let { it.copy(polyline = listOf(it.polyline.first(), RoutePoint(Double.NaN, 127.0))) }
         val navigator = navigator(route)
-        val update = reference(navigator, northOfStart(1_000L), 1_100L, 90.0)
-        assertNull(update.instruction)
+        assertWaiting(observe(navigator, northOfStart(1_000L), 1_100L, 90.0))
         assertTrue(navigator.isWaitingForInitialRouteJoin())
         assertNoProgress(navigator)
     }
 
-    // Isolate the opt-in join reference and connector lease; the production timer has its own default tests.
     private fun navigatorWithOrigin(origin: TrustedLocation) = RouteNavigator(RouteNavigatorConfig(directionRecheckGraceMs = 0L)).apply {
         setRoute(straightRoute(), origin = origin, waitForInitialRouteJoin = true)
     }
 
-    private fun reference(navigator: RouteNavigator, point: TrustedLocation, nowMs: Long, heading: Double) =
+    private fun observe(navigator: RouteNavigator, point: TrustedLocation, nowMs: Long, heading: Double) =
         navigator.update(point, nowMs, false, filteredPosition = filtered(point), facingObservation = facing(heading, nowMs))
-
-    private fun stableReference(navigator: RouteNavigator, point: TrustedLocation, atMs: Long, heading: Double): RouteNavigatorUpdate {
-        reference(navigator, point.copy(elapsedRealtimeMs = atMs), atMs, heading)
-        return reference(navigator, point.copy(elapsedRealtimeMs = atMs + 100L), atMs + 100L, heading)
-    }
 
     private fun facing(heading: Double, atMs: Long) = RouteFacingObservation(heading, 1.0, atMs)
 
     private fun northOfStart(atMs: Long) = TrustedLocation(37.0002, 127.0, 1f, atMs)
 
     private fun assertWaiting(update: RouteNavigatorUpdate) {
-        assertTrue(update.reason, update.reason in setOf("waiting_for_route_join", "route_guidance",
-            "guidance_in_flight", "guidance_rate_limited", "guidance_already_completed", "guidance_retry_wait",
-            "route_geometry_recheck_wait"))
+        assertTrue(update.reason, update.reason in setOf("waiting_for_route_join", "route_join_unverified",
+            "route_geometry_recheck_wait", "location_sample_not_newer"))
+        assertNull(update.speechCueToken)
+        assertNull(update.facingDiagnostic)
+        if (update.reason != "route_join_unverified") assertNull(update.instruction)
         update.instruction?.let {
-            assertTrue(update.directionOnly)
-            assertNotNull(update.speechCueToken)
-            assertFalse(it.contains("경로에 합류하면 안내를 이어갑니다"))
-            assertTrue(it.contains("직선거리"))
-            assertFalse(it.contains("직진하세요"))
-            assertFalse(it.contains("이동하세요"))
-            assertFalse(it.contains("길안내를 시작합니다"))
+            assertFalse(Regex("[0-9]+시 방향|[0-9]+미터|직진하세요|이동하세요|길안내를 시작합니다").containsMatchIn(it))
+        }
+        assertNull(update.infoUtterance)
+        if (update.reason == "route_join_unverified") {
+            assertEquals(RouteNavigatorUserDecision.REROUTE, update.pendingUserDecision)
         }
         assertFalse(update.arrived)
         assertFalse(update.offRoute)
         assertFalse(update.shouldReroute)
-        assertFalse(update.userDecisionRequired)
         assertNull(update.guideIndex)
     }
 
@@ -512,7 +343,6 @@ class RouteNavigatorInitialRouteJoinTest {
         assertNull(navigator.currentTactileRouteProgress().segmentIndex)
         navigator.currentGuidance(nowMs)?.let(::assertWaiting)
         navigator.retryGuidance(nowMs)?.let(::assertWaiting)
-        assertNull(navigator.pendingDecisionToken())
     }
 
     private fun assertNoProgress(navigator: RouteNavigator) {

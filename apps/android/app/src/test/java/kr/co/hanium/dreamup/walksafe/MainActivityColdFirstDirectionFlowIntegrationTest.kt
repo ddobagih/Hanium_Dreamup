@@ -41,60 +41,23 @@ class MainActivityColdFirstDirectionFlowIntegrationTest {
         f.assertClockMetresThenDone()
     }
 
-    @Test fun coldTwentyTwoMetresFromRouteOffersClosestPointWithoutClaimingAnAcceptedJoin() {
+    @Test fun coldTwentyTwoMetresFromRouteOffersSafeChoicesWithoutNavigationSpeech() {
         val f = ColdFixture()
         f.acquire()
         f.requestAndInstall(true)
-        f.faceAt(f.base.now)
-        f.guide.updateRouteGuidance(f.fix, requireNotNull(f.positions.rawRouteLocation))
-        assertTrue("One cold nominal observation cannot confirm a direction", f.speech.requests.isEmpty())
-        f.base.now += 300L
-        f.faceAt(f.base.now)
-        f.guide.updateRouteGuidance(f.fix, requireNotNull(f.positions.rawRouteLocation))
-        val reference = f.speech.requests.single()
-        assertTrue(reference.message, reference.message.contains("약 3시 방향"))
-        assertFalse(reference.message, reference.message.contains("시에서"))
-        assertFalse(reference.message, reference.message.contains("시 사이 방향"))
-        assertTrue(reference.message, reference.message.contains("직선거리 약 22미터"))
-        val nominal = read<RouteFacingGuidanceResult>(f.run.navigator, "offeredFacing")
-        assertEquals(RouteClockReferenceKind.NOMINAL_TREND_CLOCK, nominal.clockReferenceKind)
-        assertFalse("The nominal direction must not promote the reported precision", nominal.clockPrecisionAvailable)
-        assertEquals(0.1, read<RouteFacingObservation>(f, "compass").reportedHeadingAccuracyDegrees!!, 0.0)
-        assertFalse(reference.message, reference.message.contains("이동하세요"))
+        f.dispatchFirstCue()
+        assertTrue(f.speech.requests.isEmpty())
         assertTrue(f.run.navigator.isWaitingForInitialRouteJoin())
-        val initialTarget = requireNotNull(f.run.navigator.currentRouteApproachTarget(f.base.now))
-        assertTrue(initialTarget.distanceM in 20.0..24.0)
-        assertEquals(6_000L, initialTarget.observedAtElapsedRealtimeMs)
-        assertNull(f.run.navigator.currentAcceptedRouteMatchFor(6_000L))
-        f.assertClockMetresThenDone()
-        assertTrue("A delivered clock reference is not an accepted join", f.run.navigator.isWaitingForInitialRouteJoin())
+        assertNull(f.run.navigator.currentAcceptedRouteMatchFor(f.fix.elapsedRealtimeMs))
+        assertEquals(RouteNavigatorUserDecision.REROUTE, f.run.navigator.pendingUserDecision())
+        assertEquals("route_join_unverified", f.run.directionPauseReason)
+        assertEquals(listOf(UNVERIFIED_ROUTE_JOIN_MESSAGE), f.speech.statuses)
+        assertNull(f.completedCue())
         f.refine()
         f.dispatchFirstCue()
-        val target = requireNotNull(f.run.navigator.currentRouteApproachTarget(f.base.now))
-        assertTrue(target.distanceM in 20.0..24.0)
-        assertEquals(8_000L, target.observedAtElapsedRealtimeMs)
-        val facing = read<RouteFacingObservation>(f, "compass")
-        if (f.speech.requests.size == 1) {
-            // An explicit repeat bypasses only cadence and keeps the new actual precision evidence.
-            val repeat = requireNotNull(f.run.navigator.currentGuidance(f.base.now, facing))
-            f.guide.tryDispatchRouteInstruction(repeat, f.base.epoch,
-                RouteCompassHeadingResult(facing, RouteCompassHeadingReason.VALID))
-        }
-        assertEquals(2, f.speech.requests.size)
-        val precise = f.speech.requests.last()
-        assertTrue(precise.message, precise.message.contains("약 3시 방향"))
-        assertTrue(precise.message, precise.message.contains("직선거리 약 22미터"))
-        assertFalse(precise.message, precise.message.contains("시 사이 방향"))
-        val previousDone = f.completedCue()
-        f.speech.validating = true
-        assertTrue(precise.current())
-        f.speech.validating = false
-        assertEquals(previousDone, f.completedCue())
-        precise.done()
-        assertNotNull(f.completedCue())
-        assertNotEquals(previousDone, f.completedCue())
-        assertNull(f.run.navigator.currentAcceptedRouteMatchFor(8_000L))
-        assertTrue("Delivered approach is not an accepted route join", f.run.navigator.isWaitingForInitialRouteJoin())
+        assertTrue("Better accuracy at the same off-route location cannot authorize movement", f.speech.requests.isEmpty())
+        assertEquals(RouteNavigatorUserDecision.REROUTE, f.run.navigator.pendingUserDecision())
+        assertNull(f.run.navigator.currentAcceptedRouteMatchFor(f.fix.elapsedRealtimeMs))
     }
 
     @Test fun coldCueWaitsForMicrophoneAndActualRetryThenOldDoneCannotCompleteAnEndedEpoch() {
@@ -165,7 +128,7 @@ class MainActivityColdFirstDirectionFlowIntegrationTest {
         }
     }
 
-    private class ColdFixture {
+    internal class ColdFixture {
         val base = MainActivityContinuousLocationStartBehaviorTest.Fixture()
         val coordinator = base.field("positioningCoordinator") as PositioningCoordinator
         val generation = coordinator.currentInputGeneration()
@@ -239,6 +202,9 @@ class MainActivityColdFirstDirectionFlowIntegrationTest {
                 override fun postDelayed(task: Runnable, delayMs: Long) { callbacks += task to delayMs }
                 override fun remove(task: Runnable) { callbacks.removeAll { it.first === task } }
             })
+            val decisionSpeech = read<Any>(guide, "decisionSpeech")
+            put(decisionSpeech, "speech", speech)
+            put(decisionSpeech, "callbacks", read<RouteCallbackScheduler>(guide, "callbacks"))
             put(guide, "diagnostics", object : RouteGuidanceController.Diagnostics {
                 override val debug = false
                 override val recording = true
@@ -502,10 +468,11 @@ class MainActivityColdFirstDirectionFlowIntegrationTest {
         }
     }
 
-    private class SpeechRecorder : RouteGuidanceController.SpeechPort {
+    internal class SpeechRecorder : RouteGuidanceController.SpeechPort {
         data class Request(val message: String, val current: () -> Boolean, val done: () -> Unit, val failed: () -> Unit)
         val requests = mutableListOf<Request>()
         val intros = mutableListOf<Request>()
+        val statuses = mutableListOf<String>()
         var input = false
         var validating = false
         override val commandGeneration = 0L
@@ -524,7 +491,11 @@ class MainActivityColdFirstDirectionFlowIntegrationTest {
             requests += Request(message, isInstructionStillCurrent, onCompleted, onFailed)
             return true
         }
-        override fun submitStatus(message: String, current: () -> Boolean, completed: () -> Unit, failed: (() -> Unit)?) = false
+        override fun submitStatus(message: String, current: () -> Boolean, completed: () -> Unit, failed: (() -> Unit)?): Boolean {
+            if (input || !current()) return false
+            statuses += message
+            return true
+        }
         override fun submitInstalledStart(message: String, current: () -> Boolean, terminal: () -> Unit): Boolean {
             if (input || !current()) return false
             intros += Request(message, current, terminal, terminal)

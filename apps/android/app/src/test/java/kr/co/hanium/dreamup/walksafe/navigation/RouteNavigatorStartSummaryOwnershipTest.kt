@@ -46,7 +46,8 @@ class RouteNavigatorStartSummaryOwnershipTest {
         val reference = navigator.update(outside, 1_000L, false, filteredPosition = filtered(outside),
             facingObservation = RouteFacingObservation(90.0, 1.0, 1_000L))
         assertTrue(navigator.isWaitingForInitialRouteJoin())
-        assertTrue(reference.directionOnly)
+        assertEquals("route_join_unverified", reference.reason)
+        assertNull(reference.speechCueToken)
         assertNull(navigator.currentAcceptedRouteMatchFor(1_000L))
         assertFalse(requireNotNull(reference.instruction).contains("길안내를 시작합니다"))
         val joined = sample(navigator, 2_000L)

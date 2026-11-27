@@ -15,6 +15,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorUserDecision
 import kr.co.hanium.dreamup.walksafe.navigation.RoutePoint
 import kr.co.hanium.dreamup.walksafe.navigation.RouteSpeechCueToken
 import kr.co.hanium.dreamup.walksafe.navigation.TrustedLocation
+import kr.co.hanium.dreamup.walksafe.navigation.UNVERIFIED_ROUTE_JOIN_MESSAGE
 import kr.co.hanium.dreamup.walksafe.navigation.dispatchRouteInstructionSpeech
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.EnuPositionCovariance
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition
@@ -223,11 +224,12 @@ internal class RouteGuidanceController(
             ) || expectedToken == null
         ) return false
         val decision = routeNavigator.selectDeviationChoice(RouteDeviationChoice.RECHECK_LOCATION, expectedToken)
-        if (decision.reason != "off_route_location_recheck_requested") return false
+        val initialJoin = decision.reason == "initial_join_location_recheck_requested"
+        if (!initialJoin && decision.reason != "off_route_location_recheck_requested") return false
         effects.decisionActions(decision.pendingUserDecision)
-        navigationRunState.pauseDirectionUntilRouteMatch("off_route_recheck")
+        navigationRunState.pauseDirectionUntilRouteMatch(if (initialJoin) "initial_join_recheck" else "off_route_recheck")
         startNavigationServices()
-        effects.navigationStatus("navigation=off_route_location_recheck_requested auto_resume=false")
+        effects.navigationStatus("navigation=${decision.reason} auto_resume=$initialJoin")
         effects.interaction(requireNotNull(decision.instruction))
         return true
     }
@@ -379,7 +381,8 @@ internal class RouteGuidanceController(
                         " 새 위치가 확인되면 자동으로 안내를 이어갑니다."
                     else "현재 위치가 경로에 있는지 확인이 필요합니다. 위치 다시 확인이라고 말씀해 주세요."
                 RouteNavigatorUserDecision.REROUTE ->
-                    "경로를 벗어나 방향 안내가 멈춰 있습니다. 새 경로, 위치 다시 확인, 길안내 종료 중 선택해 주세요."
+                    if (routeNavigator.isWaitingForInitialRouteJoin()) UNVERIFIED_ROUTE_JOIN_MESSAGE
+                    else "경로를 벗어나 방향 안내가 멈춰 있습니다. 새 경로, 위치 다시 확인, 길안내 종료 중 선택해 주세요."
                 RouteNavigatorUserDecision.ARRIVAL_CONFIRMATION ->
                     "도착했습니다. 안내를 종료합니다"
                 null -> when (request.kind) {
@@ -540,7 +543,7 @@ internal class RouteGuidanceController(
             )
         }
         effects.navigationStatus(
-            "navigation=${if (routeNavigator.isWaitingForInitialRouteJoin()) "waiting_for_route_join" else update.reason} offRoute=${update.offRoute} " +
+            "navigation=${update.reason} offRoute=${update.offRoute} " +
                 "arrived=${update.arrived} decisionRequired=${update.userDecisionRequired}",
         )
         if (update.reason in setOf("route_missing", "polyline_missing")) {
@@ -1055,7 +1058,7 @@ internal class RouteGuidanceController(
             speech.cancelNavigation()
         }
         effects.decisionActions(update.pendingUserDecision)
-        maybePlayRouteDeviationHaptic(update.pendingUserDecision)
+        maybePlayRouteDeviationHaptic(update.pendingUserDecision.takeUnless { routeNavigator.isWaitingForInitialRouteJoin() })
         if (!update.userDecisionRequired) {
             cancelRouteDecisionSpeech()
             return false

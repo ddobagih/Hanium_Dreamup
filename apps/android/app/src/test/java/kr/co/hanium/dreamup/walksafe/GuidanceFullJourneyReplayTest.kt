@@ -259,27 +259,20 @@ class GuidanceFullJourneyReplayTest {
         }
     }
 
-    @Test fun homeOffRouteStartReferencesTheClearNearestPointThenJoinsQualifiedRouteProgress() {
-        GuidanceFullJourneyReplayHarness(caseId="full_clear_nearest_join").use { f ->
+    @Test fun homeOffRouteStartPausesUntilQualifiedGpsAutomaticallyJoins() {
+        GuidanceFullJourneyReplayHarness(caseId="full_safe_initial_join").use { f ->
             admitAndInstall(f,initialEast=-20.0,initialNorth=30.0)
             // A real new measurement follows the archive-install UI work; do not duplicate its clock.
             f.finishPendingStatusSpeech();f.advance(300);f.heading();f.gps();f.advance(300)
-            // The nominal reference clock needs a second distinct fresh observation at the same raw quality.
-            f.heading();f.gps();f.advance(0)
             assertTrue(f.graph.run.navigator.isWaitingForInitialRouteJoin())
-            assertNull("A nearest-point reference cannot create accepted route progress",f.latestAcceptedMatch)
+            assertNull("An unverified join cannot create accepted route progress",f.latestAcceptedMatch)
             assertNull(f.currentProgressM)
-            val target=requireNotNull(f.graph.run.navigator.currentRouteApproachTarget(f.now))
-            assertEquals("The reference must use the actual nearest point, not the provider start",f.point(0.0,30.0).latitude,target.point.latitude,0.00002)
-            assertEquals(f.point(0.0,30.0).longitude,target.point.longitude,0.00002)
-            assertTrue(target.distanceM in 15.0..25.0)
-            val reference=f.routeSpeech().firstOrNull{it.dispatchCue?.directionOnly==true}
-            assertNotNull("A clear measured nearest-point reference must reach native output",reference)
-            completeCue(f,requireNotNull(reference))
-            assertTrue("Reference speech DONE cannot admit route movement",f.graph.run.navigator.isWaitingForInitialRouteJoin())
+            assertEquals(RouteNavigatorUserDecision.REROUTE,f.graph.run.navigator.pendingUserDecision())
+            assertTrue("Unverified join cannot reach native route ACTION output",f.routeSpeech().isEmpty())
             for(east in listOf(-15.0,-10.0,-5.0,0.0))walkSample(f,east,30.0,90.0)
             repeat(2){walkSample(f,0.0,30.0,0.0,walking=false)}
             assertFalse("Actual qualified GPS must automatically complete joining",f.graph.run.navigator.isWaitingForInitialRouteJoin())
+            assertNull(f.graph.run.navigator.pendingDecisionToken())
             assertNotNull(f.latestAcceptedMatch)
             assertNotNull(f.currentProgressM)
             f.assertSameHomeOwner()

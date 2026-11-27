@@ -157,13 +157,13 @@ class RouteNavigatorOrderedAlignmentTest {
         assertEquals(1, update.routeAlignmentDiagnostic?.segmentIndex)
     }
 
-    @Test fun clearProviderStartOffsetUsesAConnectorButSmallUncertainOffsetDoesNotTurnTheUserSideways() {
+    @Test fun clearProviderStartOffsetRequiresJoinButUncertainOffsetKeepsAlongRouteDirection() {
         val route = route(point(0.0), point(100.0))
         val offset = fix(0.0, 15.0)
         val connector = navigator(route, offset).update(offset, 1_000, false, facingObservation = facing(180.0))
-        assertClock(12, connector)
+        assertNoClock(connector)
         assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, connector.routeAlignmentDiagnostic?.reason)
-        assertTrue(connector.instruction?.contains("가장 가까운 경로 지점은") == true)
+        assertEquals(RouteNavigatorUserDecision.REROUTE, connector.pendingUserDecision)
         val uncertain = offset.copy(accuracyM = 20f)
         val departure = navigator(route, uncertain).update(uncertain, 1_000, false, facingObservation = facing(90.0))
         assertClock(12, departure)
@@ -184,35 +184,18 @@ class RouteNavigatorOrderedAlignmentTest {
         }
     }
 
-    @Test fun lateralStartOffsetStillUsesTheConnectorWhenProjectionIsInsideTheFirstSegment() {
+    @Test fun aLateralOffsetCannotUseTheFirstSegmentProjectionAsAWalkingDirection() {
         val route = route(point(0.0), point(100.0))
         val offset = fix(5.0, 15.0)
         val connector = navigator(route, offset)
         val waiting = connector.update(offset, 1_000, false, facingObservation = facing(180.0))
-        assertEquals("route_guidance", waiting.reason)
-        assertEquals(RouteFacingExpression.CLOCK, waiting.facingDiagnostic?.expression)
-        val projectedFacing = RouteFacingGuidance.evaluate(
-            requireNotNull(waiting.routeAlignmentDiagnostic?.bearingDegreesTrueNorth), facing(180.0), 1_000L)
-        assertEquals(12, projectedFacing.clockHour)
-        assertNull(projectedFacing.clockRange)
-        assertTrue(projectedFacing.clockPrecisionAvailable)
-        assertClock(12, waiting)
-        assertTrue(waiting.instruction?.contains("가장 가까운 경로 지점은") == true)
-        assertTrue(waiting.instruction?.contains("걸어갈 수 있는 통로는 확인되지 않았습니다") == true)
+        assertEquals("route_join_unverified", waiting.reason)
+        assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, waiting.routeAlignmentDiagnostic?.reason)
+        assertNull(waiting.routeAlignmentDiagnostic?.bearingDegreesTrueNorth)
+        assertNoClock(waiting)
+        assertNull(waiting.speechCueToken)
         assertNull(connector.currentAcceptedRouteMatchFor(1_000L))
-        assertTrue(connector.isInstructionCurrent(waiting, 1_000, facing(180.0)))
-        assertFalse(connector.isInstructionCurrent(waiting, 2_001, facing(180.0)))
-        val update = requireNotNull(connector.retryGuidance(2_500L, facing(180.0, 2_500L)))
-        // The closest projection is directly south of the unchanged fix: heading 180 is 12 o'clock.
-        assertClock(12, update)
-        assertEquals(RouteFacingExpression.CLOCK, update.facingDiagnostic?.expression)
-        assertTrue(update.instruction?.contains("가장 가까운 경로 지점은") == true)
-        assertTrue(update.instruction?.contains("걸어갈 수 있는 통로는 확인되지 않았습니다") == true)
-        assertTrue(connector.isInstructionCurrent(update, 2_500, facing(180.0, 2_500)))
-        assertFalse(update.instruction?.contains("기준 앞쪽") == true)
-        assertFalse(update.instruction?.contains("몸을 돌려주세요") == true)
-        assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, update.routeAlignmentDiagnostic?.reason)
-        assertFalse(update.instruction?.contains("왼쪽으로") == true)
+        assertNull(connector.retryGuidance(2_500L, facing(180.0, 2_500L)))
         val uncertain = offset.copy(accuracyM = 20f)
         val alongRoute = navigator(route, uncertain).update(uncertain, 1_000, false, facingObservation = facing(90.0))
         assertClock(12, alongRoute)
@@ -246,7 +229,7 @@ class RouteNavigatorOrderedAlignmentTest {
                 facingObservation = facing(270.0, 31_000))
             println("PUBLIC_TMAP accuracy=$accuracy diagnostic=${update.routeAlignmentDiagnostic} instruction=${update.instruction}")
             assertEquals(reason, update.routeAlignmentDiagnostic?.reason)
-            assertClock(if (accuracy == 3f) 9 else 12, update)
+            if (reason == RouteAlignmentReason.DEPARTURE_CONNECTOR) assertNoClock(update) else assertClock(12, update)
             assertEquals(0, update.routeAlignmentDiagnostic?.segmentIndex)
         }
     }

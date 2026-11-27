@@ -21,44 +21,12 @@ class RouteNavigatorMagneticRecoveryProbeTest {
         assertTrue(nav.isInstructionCurrent(cue, 2_500L, result.observation))
     }
 
-    @Test fun initialClosestRoutePointReferenceAlsoExplainsMagneticRecovery() {
-        val nav = navigator(join = true)
-        assertWaiting(update(nav, 1_000L, checked(1_000L, 160.0), join = true))
-        assertWaiting(update(nav, 2_499L, checked(2_499L, 160.0), join = true))
-        val result = checked(2_500L, 160.0)
-        assertAnomaly(result, 2_500L)
-        val cue = update(nav, 2_500L, result, join = true)
-        assertTrue(nav.isWaitingForInitialRouteJoin())
-        assertNull(nav.currentAcceptedRouteMatchFor(2_500L))
-        assertTrue(cue.directionOnly)
-        assertRecoveryOnly(cue)
-        assertTrue(nav.reserveInstruction(cue))
-        assertTrue(nav.isInstructionCurrent(cue, 2_500L, result.observation))
-    }
-
     @Test fun fieldAtTheUpperBoundKeepsTheMeasuredClockAndDistance() = assertClock(checked(1_000L, 150.0))
 
     @Test fun absentMagneticSensorDoesNotInventAnAnomaly() = assertClock(checked(1_000L, null))
 
     @Test fun expiredAnomalousMagneticSampleDoesNotOverrideFreshRotationVector() =
         assertClock(checked(1_500L, 160.0, magneticAt = 499L), at = 1_500L)
-
-    @Test fun normalFieldPreservesTheUnconfirmedClosestPointClockReference() {
-        val nav = navigator(join = true)
-        val result = checked(1_000L, 50.0)
-        val cue = update(nav, 1_000L, result, join = true)
-        val text = requireNotNull(cue.instruction)
-        assertTrue(text, text.contains("약 9시 방향"))
-        assertTrue(text, text.contains("직선거리 약 22미터"))
-        assertFalse(text, text.contains("연결 통로는 확인되지 않았"))
-        assertEquals(RouteFacingExpression.CLOCK, cue.facingDiagnostic?.expression)
-        assertTrue(cue.directionOnly)
-        assertTrue(nav.isWaitingForInitialRouteJoin())
-        assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
-        assertFalse(text, text.contains("자석"))
-        assertTrue(nav.reserveInstruction(cue))
-        assertTrue(nav.isInstructionCurrent(cue, 1_000L, result.observation))
-    }
 
     @Test fun aShortMagneticAnomalyPreservesPlayingUntilItsFixedRecoveryDeadline() {
         val nav = navigator()
@@ -133,17 +101,17 @@ class RouteNavigatorMagneticRecoveryProbeTest {
             ChestMountedGeomagneticReference(0.0, 0.0, 50.0), at)
     }
 
-    private fun navigator(join: Boolean = false) = RouteNavigator().apply {
-        setRoute(route(), origin = if (join) fix(1_000L, true) else null, waitForInitialRouteJoin = join)
+    private fun navigator() = RouteNavigator().apply {
+        setRoute(route())
     }
-    private fun update(nav: RouteNavigator, at: Long, facing: RouteCompassHeadingResult, join: Boolean = false): RouteNavigatorUpdate {
-        val location = fix(at, join)
+    private fun update(nav: RouteNavigator, at: Long, facing: RouteCompassHeadingResult): RouteNavigatorUpdate {
+        val location = fix(at)
         return nav.update(location, at, false,
-            filteredPosition = FilteredRoutePosition(RoutePoint(location.latitude, location.longitude), if (join) 1.0 else 6.0, at),
+            filteredPosition = FilteredRoutePosition(RoutePoint(location.latitude, location.longitude), 6.0, at),
             facingObservation = facing.observation, facingUnavailableReason = facing.reason)
     }
-    private fun fix(at: Long, join: Boolean) = point(50.0, if (join) 22.0 else 0.0).let {
-        TrustedLocation(it.latitude, it.longitude, if (join) 1f else 8f, at)
+    private fun fix(at: Long) = point(50.0).let {
+        TrustedLocation(it.latitude, it.longitude, 8f, at)
     }
     private fun point(north: Double, east: Double = 0.0) = RoutePoint(north / 111_194.92664455874, east / 111_194.92664455874)
     private fun route() = WalkingRoute("MAGNETIC_PROBE", WalkingRouteSummary(200, 200),

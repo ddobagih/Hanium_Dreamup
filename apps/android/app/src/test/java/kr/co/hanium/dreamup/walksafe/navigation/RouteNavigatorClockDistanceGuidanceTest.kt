@@ -108,39 +108,6 @@ class RouteNavigatorClockDistanceGuidanceTest {
         assertFalse(text, text.contains("50m 앞"))
     }
 
-    @Test fun initialJoinKeepsClockStraightLineDistanceAndUnconfirmedConnector() {
-        val origin = fix(0.0, northM = 22.0, accuracyM = 1f)
-        val nav = RouteNavigator(RouteNavigatorConfig(directionRecheckGraceMs = 0L)).apply { setRoute(route(), origin = origin, waitForInitialRouteJoin = true) }
-        val update = nav.update(origin, 1_000L, false, filteredPosition = filtered(origin),
-            facingObservation = facing(90.0).copy(headingAccuracyDegrees = 1.0))
-        val text = requireNotNull(update.instruction)
-        assertTrue(text, text.contains("바라보고 있는 방향 기준 약 3시 방향, 직선거리 약 22미터입니다."))
-        assertFalse(text, text.contains("연결 통로는 확인되지 않았습니다"))
-        assertTrue(update.directionOnly)
-        assertTrue(nav.isWaitingForInitialRouteJoin())
-        assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
-        assertFalse(text, text.contains("이동하세요"))
-    }
-
-    @Test fun initialJoinNominalClockKeepsStraightLineDistanceAndUnconfirmedConnector() {
-        val origin = fix(0.0, northM = 22.0, accuracyM = 1f)
-        val nav = RouteNavigator(RouteNavigatorConfig(directionRecheckGraceMs = 0L)).apply { setRoute(route(), origin = origin, waitForInitialRouteJoin = true) }
-        val first = nav.update(origin, 1_000L, false, filteredPosition = filtered(origin),
-            facingObservation = facing(90.0).copy(headingAccuracyDegrees = 20.0))
-        assertFalse(first.instruction.orEmpty().contains("바라보고 있는 방향 기준 약 3시 방향"))
-        val confirmed = requireNotNull(nav.currentGuidance(1_001L,
-            facing(90.0, 1_001L).copy(headingAccuracyDegrees = 20.0)))
-        val text = requireNotNull(confirmed.instruction)
-        assertTrue(text, text.contains("바라보고 있는 방향 기준 약 3시 방향"))
-        assertEquals(RouteClockReferenceKind.NOMINAL_TREND_CLOCK, confirmed.facingDiagnostic?.clockReferenceKind)
-        assertFalse(text, text.contains("시에서") || text.contains("사이 방향"))
-        assertTrue(text, text.contains("직선거리 약 22미터입니다."))
-        assertFalse(text, text.contains("연결 통로는 확인되지 않았습니다"))
-        assertFalse(text, text.contains("이동하세요") || text.contains("몸을 돌려주세요"))
-        assertTrue(nav.isWaitingForInitialRouteJoin())
-        assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
-    }
-
     @Test fun unpassedTurnAtVertexKeepsRouteRelativeManeuverWithoutInventingCameraClock() {
         val corner = WalkingRoute("TEST", WalkingRouteSummary(100, 100),
             listOf(point(0.0), point(20.0), point(20.0, -80.0)),
@@ -158,13 +125,14 @@ class RouteNavigatorClockDistanceGuidanceTest {
         assertTrue(nav.isInstructionCurrent(vertex, 2_000L, facing(180.0, 2_000L)))
     }
 
-    @Test fun directionReferenceWithoutAcceptedProgressDoesNotInventRouteDistance() {
+    @Test fun disconnectedDepartureDoesNotInventRouteDistanceOrMovement() {
         val origin = fix(0.0, northM = 15.0, accuracyM = 3f)
         val nav = RouteNavigator(RouteNavigatorConfig(directionRecheckGraceMs = 0L), allowDegradedRouteGuidance = true).apply { setRoute(route(), origin = origin) }
         val update = nav.update(origin, 1_000L, false, facingObservation = facing(90.0))
         val text = requireNotNull(update.instruction)
-        assertTrue(update.directionOnly)
-        assertTrue(text, text.contains("통로는 확인되지 않았습니다"))
+        assertEquals("route_join_unverified", update.reason)
+        assertNull(update.speechCueToken)
+        assertTrue(text, text.contains("안전한 곳에 멈춰서"))
         assertFalse(text, Regex("\\d+\\s*(?:m|미터)").containsMatchIn(text))
         assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
         assertFalse(text, text.contains("이동하세요"))

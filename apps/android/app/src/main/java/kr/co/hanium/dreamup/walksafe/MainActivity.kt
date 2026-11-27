@@ -2237,7 +2237,10 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
         },
         effects = object : VoiceRoutePeerAdapter.Effects {
             override fun updateRouteDeviationActions(decision: RouteNavigatorUserDecision?) { this@MainActivity.updateRouteDeviationActions(decision) }
-            override fun startNavigationServicesIfNeeded() { this@MainActivity.startNavigationServicesIfNeeded() }
+            override fun startNavigationServicesIfNeeded() {
+                this@MainActivity.startNavigationServicesIfNeeded()
+                requestFreshGpsForCurrentSource()
+            }
         },
     ),
     identity = object : VoiceInteractionIdentity {
@@ -2718,7 +2721,7 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
                 feedbackActuatorOverride, independentFreshOutputs, warningContext)
     },
     publishMeasuredWarningTarget = ::showRecognitionWarningTarget,
-    warningTrace = if (BuildConfig.DEBUG && packageName.endsWith(".devicecheckreview")) {
+    warningTrace = if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".devicecheckreview")) {
         { message -> android.util.Log.d("WalkSafeRiskTrace", message); Unit }
     } else null,
 ).also {
@@ -10492,10 +10495,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 pendingDecision == RouteNavigatorUserDecision.LOCATION_RECHECK ||
                 officialEnvironmentRuntimeGuard?.decision()?.unavailableFactors
                     ?.contains(OfficialEnvironmentFactor.GPS_QUALITY) == true)
-        val approachReady = runtimeActive && collectionAllowsWork() && isRouteActive &&
-            initialJoinPending && !routeRequestPending && !positionGuidancePaused &&
-            trustedLocationReady && pendingUiDestination?.point == currentDestination &&
-            routeNavigator.currentRouteApproachTarget(elapsedRealtimeMs()) != null
         val routeReady = runtimeActive && collectionAllowsWork() &&
             isRouteActive && !routePending && !positionGuidancePaused &&
             (latestTmapOnRoute || geometryGrace || warmingReference || (developmentGuidanceStartBypassEnabled && routeNavigator.hasRoute())) &&
@@ -10507,15 +10506,14 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             "현재 위치를 다시 확인하고 있습니다. 확인되면 안내를 자동으로 이어갑니다."
         else NativeRouteGuidancePresentation.locationReason(
             runtimeActive, trustedLocationReady, routeRequestPending, pendingDecision, backendReason,
-            initialJoinPending && !approachReady,
+            initialJoinPending,
             locationPermissionReady, locationServiceEnabled,
             positionGuidancePaused = { positionGuidancePaused }, routeActive = { isRouteActive },
             directionGuidancePauseReason = { directionGuidancePauseReason },
             startupReadinessBlock = { startupCapabilityDecision?.let { walkSessionReadinessBlockReason(it) } },
         )
         return GuidanceFeatureDisplayInput(
-            routeReady || approachReady, routePending && !approachReady, locationReason,
-            availableMessageKo = if (approachReady) "가장 가까운 경로 지점의 방향과 거리를 안내하고 있습니다." else null,
+            routeReady, routePending, locationReason,
             automaticallyRecheckingLocation = automaticallyRecheckingLocation,
         )
     }
@@ -19126,6 +19124,7 @@ private fun performWalkSessionSafetyStopCleanup(
         if (!nativeUiPublication.isPublished(NativeUiPublication.Target.ROUTE_DEVIATION_ACTIONS)) return
         val suspected = decision == RouteNavigatorUserDecision.LOCATION_RECHECK
         val confirmed = decision == RouteNavigatorUserDecision.REROUTE
+        val unverifiedJoin = confirmed && routeNavigator.isWaitingForInitialRouteJoin()
         val decisionVisible = suspected || confirmed
         nativeScreenPresenter.searchBinding().routeDeviationActions.visibility = if (decisionVisible) View.VISIBLE else View.GONE
         if (nativeUiPublication.isPublished(NativeUiPublication.Target.ROUTE_DEVIATION_SECTION)) {
@@ -19133,12 +19132,14 @@ private fun performWalkSessionSafetyStopCleanup(
                 if (decisionVisible) View.VISIBLE else View.GONE
         }
         nativeScreenPresenter.searchBinding().routeDeviationActions.contentDescription = when {
+            unverifiedJoin -> "보행 연결 미확인. 새 경로 요청, 위치 다시 확인, 길안내 종료 중 선택"
             confirmed -> "경로 이탈 확정. 새 경로 요청, 위치 다시 확인, 길안내 종료 중 선택"
             suspected -> "위치 재확인이 필요합니다. 위치 다시 확인 선택"
             else -> null
         }
         if (nativeUiPublication.isPublished(NativeUiPublication.Target.OFF_ROUTE_NOTICE_TEXT)) {
             nativeScreenPresenter.searchBinding().offRouteNoticeText.text = when {
+                unverifiedJoin -> "안전한 보행 연결을 확인하지 못했습니다"
                 confirmed -> "경로를 벗어났습니다"
                 suspected -> "위치를 다시 확인해 주세요"
                 else -> ""

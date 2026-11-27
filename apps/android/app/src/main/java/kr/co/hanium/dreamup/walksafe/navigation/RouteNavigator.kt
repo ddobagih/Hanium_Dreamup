@@ -7,10 +7,8 @@ import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteCorridorMatcher
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteHeadingEstimate
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchQuality
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchReason
-import kr.co.hanium.dreamup.walksafe.navigation.positioning.LocalGeodesy
 import java.security.MessageDigest
 import kotlin.math.abs
-import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -24,8 +22,13 @@ private const val TURN_GUIDE_DISTANCE_TOLERANCE_M = 10.0
 // Smallest route progress beyond a guide that passes it (the whole margin in degraded guidance).
 // S08-18-F2: the route bearing selector bounds its near-vertex hold with the same margin.
 internal const val MINIMUM_GUIDE_PASSAGE_MARGIN_M = 3.0
-// Same bounded local approach as the backend's accepted provider-origin endpoint offset.
+// Provider endpoint provenance bound; distance within it does not prove a walkable connection.
 internal const val MAXIMUM_ROUTE_APPROACH_DISTANCE_M = 100.0
+// While recovering an unjoined departure, require both observations near the same matched leg.
+private const val ROUTE_JOIN_LOCALITY_M = 8.0
+internal const val UNVERIFIED_ROUTE_JOIN_MESSAGE =
+    "현재 위치에서 경로까지 안전하게 연결되는 보행로를 확인하지 못했습니다. " +
+        "안전한 곳에 멈춰서 위치를 다시 확인하거나 새 경로를 요청해 주세요."
 // Less than one step: steps did not advance. A larger GNSS progress change is then only a claim.
 private const val STATIONARY_STEP_PROGRESS_M = 0.5
 private const val STATIONARY_GNSS_JUMP_MIN_M = 15.0
@@ -145,14 +148,6 @@ data class ActiveRouteProjection(
     val routeRevision: Long? = null,
 )
 
-/** Current geometric reference only; this is never matched progress or permission to output. */
-data class RouteApproachTarget(
-    val point: RoutePoint,
-    val distanceM: Double,
-    val observedAtElapsedRealtimeMs: Long,
-    val routeRevision: Long,
-)
-
 /**
  * Stateful GPS route progress and reroute policy. Off-route confirmation uses successive trusted
  * fixes and subtracts reported accuracy before comparing the fix with the route corridor.
@@ -252,8 +247,6 @@ class RouteNavigator(
     private var lastDirectionCheckedAtMs: Long? = null
     private var latestDirectionUnavailableReason: RouteCompassHeadingReason? = null
     private var offeredDestinationNotice = false
-    private var offeredInitialJoinReference = false
-    private var offeredInitialJoinContext: RouteGuidanceContext? = null
     private var offeredGuidanceContext: RouteGuidanceContext? = null
     // The last offered action's safety fact outlives a transient speech-cue invalidation.
     private var lastOfferedBesideRoute: Boolean? = null
@@ -270,7 +263,6 @@ class RouteNavigator(
     private var informationSpeechToCancel: RouteInformationCueToken? = null
     private var expiredContextActionSpeechToCancel = false
     private val completedSpeechCues = mutableSetOf<CompletedRouteSpeechCue>()
-    private var lastCompletedInitialJoinReference: CompletedRouteSpeechCue? = null
     private var lastDeliveredDirectionCue: CompletedRouteSpeechCue? = null
     private var routeGeometryRecovery: RouteGeometryRecoveryEpisode? = null
     private var branchRecoveryFixesRemaining = 0
@@ -386,7 +378,6 @@ class RouteNavigator(
             isDepartureGuide(guide, guideProgressDistancesM.getOrNull(index))
         }
         completedSpeechCues.clear()
-        lastCompletedInitialJoinReference = null
         resetClockSector()
         resetFacingSourceGate()
         lastStepProgressM = null
@@ -456,7 +447,6 @@ class RouteNavigator(
         turnAlignmentObservation = null
         includeRouteStartSummary = false
         completedSpeechCues.clear()
-        lastCompletedInitialJoinReference = null
         resetClockSector()
         resetFacingSourceGate()
         lastStepProgressM = null
@@ -487,21 +477,6 @@ class RouteNavigator(
     /** Scope is the current install revision; only a new accepted position completes this wait. */
     @Synchronized
     fun isWaitingForInitialRouteJoin(): Boolean = initialRouteJoinPending
-
-    /** Read-only UI observation; callers retain their live runtime, GPS and output admission. */
-    @Synchronized
-    fun currentRouteApproachTarget(nowMs: Long): RouteApproachTarget? {
-        if (!initialRouteJoinPending) return null
-        val currentRoute = route ?: return null
-        val context = latestGuidanceContext?.takeIf {
-            it.initialJoinReference && isGuidanceContextCurrent(currentRoute, it, nowMs)
-        } ?: return null
-        val target = context.alignment.target ?: return null
-        return RouteApproachTarget(target,
-            haversineMeters(context.guidanceLocation.latitude, context.guidanceLocation.longitude,
-                target.latitude, target.longitude),
-            minOf(context.rawLocation.elapsedRealtimeMs, context.guidanceLocation.elapsedRealtimeMs), routeRevision)
-    }
 
     /** Latest evaluated direction is still unconfirmed, even when speech cadence hides its cue. */
     @Synchronized
@@ -1066,9 +1041,6 @@ class RouteNavigator(
         completedSpeechCue = token
         completedSpeechCues += completedCue
         lastDeliveredDirectionCue = completedCue
-        if (offeredInitialJoinReference && pendingSpeechCue == token) {
-            lastCompletedInitialJoinReference = completedCue
-        }
         if (pendingSpeechCue == token) {
             pendingSpeechCue = null
             recoveredDirectionGracePacket = null
@@ -1150,7 +1122,7 @@ class RouteNavigator(
     }
 
     private fun canDeliverRouteGuidance(): Boolean =
-        (!initialRouteJoinPending || latestGuidanceContext?.initialJoinReference == true) &&
+        !initialRouteJoinPending &&
             ((latestGuidanceSourceAllowed && (allowDegradedRouteGuidance || !positioningEvidenceInterrupted)) ||
                 latestGuidanceContext?.directionOnly == true ||
                 (branchTurnValidUntilMs != null && pendingSpeechCue?.isMappedTurn == true && !positioningEvidenceInterrupted)) &&
@@ -1190,10 +1162,6 @@ class RouteNavigator(
                 hasRecoveredDirectionGracePacket(token, nowMs) || hasFreshDirectionStartAuthorization(token, nowMs))
         ) return false
         val context = currentGuidanceContext(nowMs) ?: return false
-        if (offeredInitialJoinReference != context.initialJoinReference ||
-            (context.initialJoinReference && token.distanceBand != routeGuidanceDistanceBand(context.instruction.distanceM) &&
-                !initialJoinDistanceStillSupported(context))
-        ) return false
         // The mapped maneuver makes no claim about the user's facing, but is still an action.
         if (token.isMappedTurn) return !token.requiresFacingEvidence && offeredContextStillSupports(context)
         // This sentence has no relative direction or movement claim. All route, decision,
@@ -1275,6 +1243,7 @@ class RouteNavigator(
         if (route == null) {
             return RouteNavigatorUpdate(null, false, false, false, "reroute_decision_missing")
         }
+        if (initialRouteJoinPending) return selectInitialJoinRecovery(choice)
         return when (choice) {
             RouteDeviationChoice.NEW_ROUTE -> {
                 if (!confirmedDeviationLatched || pendingDecision != RouteNavigatorUserDecision.REROUTE) {
@@ -1339,6 +1308,30 @@ class RouteNavigator(
         }
     }
 
+    private fun selectInitialJoinRecovery(choice: RouteDeviationChoice): RouteNavigatorUpdate {
+        if (pendingDecision != RouteNavigatorUserDecision.REROUTE) {
+            return RouteNavigatorUpdate(null, false, false, false, "reroute_decision_missing")
+        }
+        updatePendingDecision(null)
+        return when (choice) {
+            RouteDeviationChoice.NEW_ROUTE -> {
+                rerouteApprovedForCurrentDeviation = true
+                RouteNavigatorUpdate("현재 위치에서 새 보행 경로를 찾습니다.", false, false, true,
+                    "initial_join_reroute_approved")
+            }
+            RouteDeviationChoice.RECHECK_LOCATION -> {
+                onPositioningEvidenceInterrupted()
+                RouteNavigatorUpdate("현재 위치를 다시 확인합니다. 연결이 확인될 때까지 안전한 곳에서 기다려 주세요.",
+                    false, false, false, "initial_join_location_recheck_requested")
+            }
+            RouteDeviationChoice.END_NAVIGATION -> {
+                clear()
+                RouteNavigatorUpdate("사용자 선택으로 길안내를 종료합니다.", false, false, false,
+                    "off_route_navigation_ended")
+            }
+        }
+    }
+
     @Synchronized
     fun selectDeviationChoice(
         choice: RouteDeviationChoice,
@@ -1355,6 +1348,10 @@ class RouteNavigator(
 
     @Synchronized
     fun rerouteRequestFailed(): RouteNavigatorUpdate? {
+        if (initialRouteJoinPending && rerouteApprovedForCurrentDeviation) {
+            rerouteApprovedForCurrentDeviation = false
+            return waitingForRouteJoinUpdate(offerRecoveryChoices = true)
+        }
         if (route == null || !confirmedDeviationLatched) return null
         rerouteApprovedForCurrentDeviation = false
         updatePendingDecision(RouteNavigatorUserDecision.REROUTE)
@@ -1644,20 +1641,42 @@ class RouteNavigator(
         val distanceToRouteM = routeMatch.crossTrackDistanceM
             ?: fallbackProjection?.distanceToRouteM
             ?: distanceToPolylineMeters(location, currentRoute.polyline)
-        routeGeometryRecoveryUpdate(currentRoute, sample, nowMs, routeMatch, alignment.diagnostic,
-            previousGuidanceContext, previousRouteMatch, facingObservation, facingUnavailableReason)?.let { return it }
+        if (alignment.diagnostic.reason == RouteAlignmentReason.DEPARTURE_CONNECTOR &&
+            !confirmedDeviationLatched && !deviationSuspectedLatched) initialRouteJoinPending = true
         if (initialRouteJoinPending) {
+            if (requestInFlight || rerouteApprovedForCurrentDeviation) return waitingForRouteJoinUpdate()
             val newRawAndFilteredObservation = previousSample == null ||
                 (location.elapsedRealtimeMs > previousSample.rawLocation.elapsedRealtimeMs &&
                     unsnappedPosition.elapsedRealtimeMs > previousSample.filteredPosition.elapsedRealtimeMs)
-            if (acceptedMatch != null && newRawAndFilteredObservation && !navigationOnlyPosition) {
+            val validFix = !navigationOnlyPosition && newRawAndFilteredObservation &&
+                location.accuracyM <= LocationTrustConfig().maxAccuracyM &&
+                unsnappedPosition.horizontalAccuracyM <= LocationTrustConfig().maxAccuracyM
+            val ambiguous = routeMatch.reason == RouteMatchReason.AMBIGUOUS_CANDIDATES ||
+                alignment.diagnostic.reason == RouteAlignmentReason.BRANCH_AMBIGUOUS
+            val matchedOnRoute = validFix && !ambiguous && acceptedMatch != null &&
+                alignment.diagnostic.reason != RouteAlignmentReason.DEPARTURE_CONNECTOR &&
+                !alignment.lateralOffsetBeyondUncertainty &&
+                acceptedMatch.crossTrackDistanceM?.let { it <= ROUTE_JOIN_LOCALITY_M } == true &&
+                acceptedMatch.segmentIndex?.let { routeGeometry?.segments?.getOrNull(it) }
+                    ?.let { projectToSegment(location, it.start, it.end).distanceM <= ROUTE_JOIN_LOCALITY_M } == true
+            // Leaving a fork needs two independent fixes on the same leg, not a transient snap.
+            if (ambiguous || (!matchedOnRoute && branchRecoveryFixesRemaining > 0)) {
+                branchRecoveryFixesRemaining = 2
+            } else if (branchRecoveryFixesRemaining == 2 ||
+                branchRecoveryFixesRemaining == 1 && sameOrderedStraightSegment(
+                    routeGeometry, previousRouteMatch?.segmentIndex, acceptedMatch?.segmentIndex,
+                )) {
+                branchRecoveryFixesRemaining--
+            }
+            if (matchedOnRoute && branchRecoveryFixesRemaining == 0) {
                 initialRouteJoinPending = false
+                updatePendingDecision(null)
             } else {
-                // A speech-only projection or direction reference is not initial route joining.
-                return initialRouteJoinReferenceUpdate(currentRoute, location, unsnappedPosition,
-                    nowMs, facingObservation, facingUnavailableReason, alignment.diagnostic)
+                return waitingForRouteJoinUpdate(alignment.diagnostic, validFix)
             }
         }
+        routeGeometryRecoveryUpdate(currentRoute, sample, nowMs, routeMatch, alignment.diagnostic,
+            previousGuidanceContext, previousRouteMatch, facingObservation, facingUnavailableReason)?.let { return it }
         val acceptedGeometricProgressM = acceptedMatch?.geometricProgressM
         val testGuidanceProjection = if (allowDegradedRouteGuidance && !initialRouteJoinPending && acceptedMatch == null &&
             alignment.diagnostic.reason != RouteAlignmentReason.DEPARTURE_CONNECTOR &&
@@ -1933,7 +1952,7 @@ class RouteNavigator(
             }
         }
 
-        if (!latestGuidanceSourceAllowed || alignment.diagnostic.reason == RouteAlignmentReason.DEPARTURE_CONNECTOR) {
+        if (!latestGuidanceSourceAllowed) {
             resetRewindEvidence()
             interruptPassedTurnEvidence()
             if (!allowDegradedRouteGuidance &&
@@ -2271,10 +2290,6 @@ class RouteNavigator(
             isMappedTurn -> ""
             turnApproach -> NEAR_PENDING_TURN_PREFIX
             magneticRecovery.isNotEmpty() -> magneticRecovery
-            context.initialJoinReference -> initialRouteJoinReferenceInstruction(
-                facing, compassAvailable, guideInstruction.distanceM,
-                context.alignment.bearingDegrees != null, facingUnavailableReason,
-            )
             context.directionOnly -> directionReferenceInstruction(
                 facing, compassAvailable, alignmentDiagnostic.reason, unavailableRecovery,
             )
@@ -2317,12 +2332,6 @@ class RouteNavigator(
         // S08-23: a fresh turn that reverses the offered command's meaning (ahead <-> behind,
         // left <-> right) is handled like lost evidence; adjacent changes still finish speaking.
         // nav-F2: the reversal is also judged by angle, not only by the opposite coarse sector.
-        // A cadence-band crossing inside position uncertainty is ordinary distance drift.
-        // Keep substantial distance changes and leaving the reference phase as revocations.
-        // START also requires current distance support and the original evidence deadline.
-        val initialReferenceChanged = offeredInitialJoinReference &&
-            (!context.initialJoinReference ||
-                (offeredSpeechCue?.distanceBand != distanceBand && !initialJoinDistanceStillSupported(context)))
         // A recovery sentence did not deliver the now-supported direction. Cancel a queued one,
         // and do not make the first recovered direction wait for a completed explanation's cadence.
         val staleRecoveryExplanation = !nearPendingTurn && !guideInstruction.passageConfirmation &&
@@ -2330,7 +2339,7 @@ class RouteNavigator(
         val straightPathEnded = pendingSpeechCue != null && offeredHeadingCorrection() &&
             headingCorrection == null && !context.supportsStraightHeadingCorrection()
         val facingEvidenceLost = hardDirectionChange || grace.revoked || grace.problemTransition ||
-            initialReferenceChanged || staleRecoveryExplanation || straightPathEnded ||
+            staleRecoveryExplanation || straightPathEnded ||
             (!turnApproach && !guideInstruction.passageConfirmation && !guideInstruction.destinationNotice &&
                 grace.retained == null && offeredFacing?.losesEvidenceTo(measuredFacing, facing) == true)
         if (grace.problemTransition) invalidateSpeechCue()
@@ -2409,7 +2418,7 @@ class RouteNavigator(
                         it.clockHour != null && cueKey.clockHour != null && it.clockHour != cueKey.clockHour)
             } == true
         // The cadence begins after delivery finishes, and never replaces an in-flight sentence.
-        val periodicGuidanceDue = !context.initialJoinReference && !isMappedTurn &&
+        val periodicGuidanceDue = !isMappedTurn &&
             lastGuidance != null &&
             nowMs - lastGuidance >= periodicIntervalMs
         if (lastGuidance != null && nowMs - lastGuidance < minimumIntervalMs &&
@@ -2420,9 +2429,7 @@ class RouteNavigator(
             !(distanceBand in 0..1 && !sameCue)
         ) return noInstruction("guidance_rate_limited")
         // A changed action safety fact is new information even with the same direction and guide.
-        val alreadyCompleted = if (context.initialJoinReference) {
-            lastCompletedInitialJoinReference?.covers(cueKey) == true
-        } else completedSpeechCues.any { it.covers(cueKey) }
+        val alreadyCompleted = completedSpeechCues.any { it.covers(cueKey) }
         if (alreadyCompleted && !periodicGuidanceDue && !manualGuidancePending &&
             (isMappedTurn || (!besideSafetyChanged && !grace.problemTransition &&
                 !recoveredDirectionAfterCompletedExplanation && !directionChangedSinceDelivery))
@@ -2472,8 +2479,6 @@ class RouteNavigator(
         // measured facing separately for the in-flight reversal/precision and playback guards.
         offeredCompletion = cueKey
         offeredDestinationNotice = guideInstruction.destinationNotice
-        offeredInitialJoinReference = context.initialJoinReference
-        offeredInitialJoinContext = context.takeIf { it.initialJoinReference }
         offeredGuidanceContext = context
         lastOfferedBesideRoute = besideRoute
         offeredPositionEstimateUncertain = context.positionEstimateUncertain
@@ -2541,16 +2546,11 @@ class RouteNavigator(
         )
     }
 
-    private fun initialJoinDistanceStillSupported(current: RouteGuidanceContext): Boolean {
-        val previous = offeredInitialJoinContext ?: return false
-        return distanceStillSupported(previous, current)
-    }
-
     private fun offeredHeadingCorrection(): Boolean =
         offeredFacingMessage == LEFT_HEADING_CORRECTION || offeredFacingMessage == RIGHT_HEADING_CORRECTION
 
     private fun RouteGuidanceContext.supportsStraightHeadingCorrection(): Boolean {
-        if (directionOnly || initialJoinReference || offRoute || positionEstimateUncertain ||
+        if (directionOnly || offRoute || positionEstimateUncertain ||
             alignment.diagnostic.reason != RouteAlignmentReason.CURRENT_SEGMENT ||
             alignment.lateralOffsetBeyondUncertainty || alignment.beyondPendingTurnVertex ||
             instruction.turnApproach || instruction.passageConfirmation || instruction.destinationNotice ||
@@ -2572,7 +2572,7 @@ class RouteNavigator(
     }
 
     private fun RouteGuidanceContext.hasTurnApproachContext(): Boolean =
-        instruction.turnApproach && !directionOnly && !initialJoinReference && !offRoute &&
+        instruction.turnApproach && !directionOnly && !offRoute &&
             !positionEstimateUncertain && !alignment.lateralOffsetBeyondUncertainty &&
             alignment.diagnostic.reason != RouteAlignmentReason.BRANCH_AMBIGUOUS &&
             alignment.diagnostic.reason != RouteAlignmentReason.BRANCH_CHANGE_PENDING
@@ -2653,7 +2653,7 @@ class RouteNavigator(
         }
         return previous.routeRevision == current.routeRevision &&
             previous.instruction.guideIndex == current.instruction.guideIndex &&
-            previous.directionOnly == current.directionOnly && previous.initialJoinReference == current.initialJoinReference &&
+            previous.directionOnly == current.directionOnly &&
             sameOrderedStraightSegment(routeGeometry, previous.alignment.diagnostic.segmentIndex,
                 current.alignment.diagnostic.segmentIndex) &&
             previous.alignment.diagnostic.reason == current.alignment.diagnostic.reason &&
@@ -2728,7 +2728,7 @@ class RouteNavigator(
             firstDirectionFaultReceiptMs = null
             if (eligible && (previous == null || newRecoverySample)) {
                 lastGoodDirection = RetainedRouteDirection(context.routeRevision, context.instruction.guideIndex,
-                    context.directionOnly, context.initialJoinReference, context.alignment.bearingDegrees,
+                    context.directionOnly, context.alignment.bearingDegrees,
                     context.alignment.diagnostic.segmentIndex, routeGeometry, context.alignment.diagnostic.reason, nowMs,
                     requireNotNull(observation), facing,
                     requireNotNull(RouteFacingGuidance.observationValidUntilElapsedRealtimeMs(observation, nowMs)))
@@ -2880,133 +2880,29 @@ class RouteNavigator(
         )
     }
 
-    private fun waitingForRouteJoinUpdate(alignment: RouteAlignmentDiagnostic? = null): RouteNavigatorUpdate {
+    private fun waitingForRouteJoinUpdate(
+        alignment: RouteAlignmentDiagnostic? = null,
+        offerRecoveryChoices: Boolean = false,
+    ): RouteNavigatorUpdate {
         latestGuidanceContext = null
         latestRouteMatchUsableForGuidance = false
         latestGuidanceSourceAllowed = false
         resetRewindEvidence()
         interruptPassedTurnEvidence()
         invalidateSpeechCue()
+        expirePendingDecision()
+        if (offerRecoveryChoices && !rerouteApprovedForCurrentDeviation) updatePendingDecision(RouteNavigatorUserDecision.REROUTE)
+        val hasChoices = pendingDecision == RouteNavigatorUserDecision.REROUTE
         return RouteNavigatorUpdate(
-            instruction = null,
+            instruction = UNVERIFIED_ROUTE_JOIN_MESSAGE.takeIf { hasChoices },
             arrived = false,
             offRoute = false,
             shouldReroute = false,
-            reason = "waiting_for_route_join",
+            reason = if (hasChoices) "route_join_unverified" else "waiting_for_route_join",
             cancelStaleNavigationSpeech = true,
-            routeAlignmentDiagnostic = alignment,
+            pendingUserDecision = pendingDecision,
+            routeAlignmentDiagnostic = alignment?.copy(bearingDegreesTrueNorth = null),
         )
-    }
-
-    /** A point reference is neither a walkable connector nor accepted route progress. */
-    private fun initialRouteJoinReferenceUpdate(
-        currentRoute: WalkingRoute,
-        rawLocation: TrustedLocation,
-        position: FilteredRoutePosition,
-        nowMs: Long,
-        facingObservation: RouteFacingObservation?,
-        facingUnavailableReason: RouteCompassHeadingReason?,
-        matchAlignment: RouteAlignmentDiagnostic,
-    ): RouteNavigatorUpdate {
-        latestRouteMatchUsableForGuidance = false
-        latestGuidanceSourceAllowed = false
-        resetRewindEvidence()
-        interruptPassedTurnEvidence()
-        if (currentRoute.polyline.size < 2 || currentRoute.polyline.any {
-                !it.latitude.isFinite() || it.latitude !in -90.0..90.0 ||
-                    !it.longitude.isFinite() || it.longitude !in -180.0..180.0
-            } || latestRouteMatch?.reason in setOf(
-                RouteMatchReason.INVALID_INPUT, RouteMatchReason.INVALID_ROUTE,
-                RouteMatchReason.STALE_SAMPLE, RouteMatchReason.EXPIRED_SAMPLE, RouteMatchReason.FUTURE_SAMPLE,
-            )
-        ) return waitingForRouteJoinUpdate(matchAlignment)
-        val maximumAccuracyM = LocationTrustConfig().maxAccuracyM
-        if (rawLocation.accuracyM > maximumAccuracyM || position.horizontalAccuracyM > maximumAccuracyM
-        ) return waitingForRouteJoinUpdate(matchAlignment)
-        val guidanceLocation = position.toTrustedLocation()
-        val projections = requireNotNull(routeGeometry).segments.filter { it.lengthM > 0.01 && it.lengthM.isFinite() }
-            .map { it to projectToSegment(guidanceLocation, it.start, it.end) }
-        val nearest = projections.minByOrNull { it.second.distanceM }
-            ?: return waitingForRouteJoinUpdate(matchAlignment)
-        val segment = nearest.first
-        val projection = nearest.second
-        if (!projection.distanceM.isFinite() || projection.distanceM > MAXIMUM_ROUTE_APPROACH_DISTANCE_M)
-            return waitingForRouteJoinUpdate(matchAlignment)
-        val target = RoutePoint(
-            segment.start.latitude + (segment.end.latitude - segment.start.latitude) * projection.fraction,
-            LocalGeodesy.wrapLongitudeDegrees(segment.start.longitude +
-                LocalGeodesy.wrapLongitudeDegrees(segment.end.longitude - segment.start.longitude) * projection.fraction),
-        )
-        val distanceM = haversineMeters(position.point.latitude, position.point.longitude,
-            target.latitude, target.longitude)
-        // Include disagreement between raw and filtered positions; never turn a position error
-        // circle containing the target into a precise clock direction.
-        val uncertaintyM = maxOf(rawLocation.accuracyM.toDouble(), position.horizontalAccuracyM) +
-            haversineMeters(rawLocation.latitude, rawLocation.longitude,
-                position.point.latitude, position.point.longitude)
-        val bearing = if (distanceM > uncertaintyM) bearingDegrees(
-            position.point.latitude, position.point.longitude, target.latitude, target.longitude,
-        ).toDouble() else null
-        // Other equally near legs inside the position error may lie on the opposite side.
-        // A deterministic nearest point is a reference, not evidence for choosing that direction.
-        val candidateSpreadDegrees = if (bearing != null) projections.filter {
-            it.second.distanceM <= projection.distanceM + uncertaintyM * 2.0
-        }.maxOf { (candidate, candidateProjection) ->
-            val candidateTarget = RoutePoint(
-                candidate.start.latitude + (candidate.end.latitude - candidate.start.latitude) * candidateProjection.fraction,
-                LocalGeodesy.wrapLongitudeDegrees(candidate.start.longitude +
-                    LocalGeodesy.wrapLongitudeDegrees(candidate.end.longitude - candidate.start.longitude) * candidateProjection.fraction),
-            )
-            val candidateDistance = haversineMeters(position.point.latitude, position.point.longitude,
-                candidateTarget.latitude, candidateTarget.longitude)
-            if (candidateDistance <= uncertaintyM) 180.0 else {
-                val candidateBearing = bearingDegrees(position.point.latitude, position.point.longitude,
-                    candidateTarget.latitude, candidateTarget.longitude).toDouble()
-                abs((candidateBearing - bearing + 540.0) % 360.0 - 180.0)
-            }
-        } else 0.0
-        val selection = RouteAlignmentSelection(
-            RouteAlignmentDiagnostic(RouteAlignmentReason.DEPARTURE_CONNECTOR, segmentIndex = segment.index,
-                bearingDegreesTrueNorth = bearing),
-            target = target,
-            bearingUncertaintyDegrees = if (bearing != null) {
-                Math.toDegrees(asin((uncertaintyM / distanceM).coerceIn(0.0, 1.0))) + candidateSpreadDegrees
-            } else 0.0,
-        )
-        val context = RouteGuidanceContext(
-            routeRevision, rawLocation, guidanceLocation, RouteInstruction("", null, distanceM.roundToInt()),
-            selection, positionEstimateUncertain = true, offRoute = false, stepProgressConsistent = null,
-            directionOnly = true, initialJoinReference = true,
-        )
-        latestGuidanceContext = context
-        return offerGuidance(currentRoute, context, nowMs, facingObservation,
-            facingUnavailableReason = facingUnavailableReason)
-    }
-
-    private fun initialRouteJoinReferenceInstruction(
-        facing: RouteFacingGuidanceResult,
-        compassAvailable: Boolean,
-        distanceM: Int?,
-        bearingAvailable: Boolean,
-        unavailableReason: RouteCompassHeadingReason?,
-    ): String {
-        val direction = when {
-            !compassAvailable -> initialRouteJoinFacingRecovery(unavailableReason)
-            !bearingAvailable -> "현재 위치 오차로 가장 가까운 경로 지점의 방향을 확정하기 어렵습니다. "
-            facing.clockHour != null ->
-                "가장 가까운 경로 지점은 바라보고 있는 방향 기준 약 ${facing.clockHour}시 방향, "
-            else -> "가장 가까운 경로 지점의 방향을 확정하기 어렵습니다. 방향을 다시 확인해 주세요. "
-        }
-        val distance = distanceM?.let { "직선거리 약 ${it}미터입니다. " }.orEmpty()
-        return (direction + distance).trim()
-    }
-
-    private fun initialRouteJoinFacingRecovery(reason: RouteCompassHeadingReason?): String = when (reason) {
-        null -> "휴대전화 방향을 확인할 수 없습니다. 휴대전화를 앞으로 향하게 해 주세요. "
-        RouteCompassHeadingReason.REAR_AXIS_VERTICAL, RouteCompassHeadingReason.GRAVITY_UNSTABLE,
-        RouteCompassHeadingReason.QUALITY_LOW, RouteCompassHeadingReason.HEADING_ACCURACY,
-        RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY -> reason.spokenRecovery()
-        else -> reason.spokenRecovery() + "잠시 멈춰 방향을 기다려 주세요. "
     }
 
     private fun deviationDecisionRequiredUpdate(): RouteNavigatorUpdate {
@@ -3080,7 +2976,7 @@ class RouteNavigator(
         routeGeometryRecovery?.retained != null && hasCurrentRouteGeometryGrace(elapsedRealtimeMs())
 
     private fun beginAutomaticPositionRecovery() {
-        if (route == null || confirmedDeviationLatched ||
+        if (route == null || initialRouteJoinPending || confirmedDeviationLatched ||
             (deviationSuspectedLatched && routeGeometryRecovery == null)) return
         val now = nowElapsedRealtimeMs()
         // Position authority is gone: no extra retention period or old numeric playback is granted.
@@ -3317,8 +3213,6 @@ class RouteNavigator(
         offeredFacing = null
         offeredCompletion = null
         offeredDestinationNotice = false
-        offeredInitialJoinReference = false
-        offeredInitialJoinContext = null
         offeredGuidanceContext = null
         offeredPositionEstimateUncertain = null
         pendingSpeechCue = null
@@ -3360,16 +3254,11 @@ class RouteNavigator(
         unavailableRecovery: String = "",
     ): String {
         val subject = when (reason) {
-            RouteAlignmentReason.DEPARTURE_CONNECTOR -> "가장 가까운 경로 지점은"
             RouteAlignmentReason.DEPARTURE_SEGMENT -> "출발 경로는"
             else -> "경로 진행 방향은"
         }
-        val direction = directionDescription(subject, facing.clockHour, compassAvailable, unavailableRecovery)
-        return direction + if (reason == RouteAlignmentReason.DEPARTURE_CONNECTOR) {
-            "현재 위치에서 경로까지 걸어갈 수 있는 통로는 확인되지 않았습니다."
-        } else {
+        return directionDescription(subject, facing.clockHour, compassAvailable, unavailableRecovery) +
             "현재 경로 위치를 확인 중이며, 남은 거리와 회전 지점은 아직 안내할 수 없습니다."
-        }
     }
 
     /** Where the route lies relative to the phone's rear camera, as a description without an action. */
@@ -3400,7 +3289,6 @@ class RouteNavigator(
         val clock = clockHour?.let { "약 ${it}시 방향" }
         if (clock != null) {
             val subject = when (alignmentReason) {
-                RouteAlignmentReason.DEPARTURE_CONNECTOR -> "가장 가까운 경로 지점은 "
                 RouteAlignmentReason.DEPARTURE_SEGMENT -> "출발 경로는 "
                 else -> ""
             }
@@ -4365,7 +4253,6 @@ private data class RetainedRouteDirection(
     val routeRevision: Long,
     val guideIndex: Int?,
     val directionOnly: Boolean,
-    val initialJoinReference: Boolean,
     val bearingDegrees: Double?,
     val segmentIndex: Int?,
     val geometry: RouteGeometryCache?,
@@ -4377,7 +4264,6 @@ private data class RetainedRouteDirection(
 ) {
     fun matches(context: RouteGuidanceContext): Boolean = routeRevision == context.routeRevision &&
         guideIndex == context.instruction.guideIndex && directionOnly == context.directionOnly &&
-        initialJoinReference == context.initialJoinReference &&
         sameOrderedStraightSegment(geometry, segmentIndex, context.alignment.diagnostic.segmentIndex) &&
         referencePhase == context.alignment.diagnostic.reason
 
@@ -4527,7 +4413,6 @@ private data class RouteGuidanceContext(
     val offRoute: Boolean,
     val stepProgressConsistent: Boolean?,
     val directionOnly: Boolean = false,
-    val initialJoinReference: Boolean = false,
     /** Observed speed between the last two samples (GNSS beyond uncertainty, or steps); null if none. */
     val recentMovementSpeedMps: Double? = null,
 )

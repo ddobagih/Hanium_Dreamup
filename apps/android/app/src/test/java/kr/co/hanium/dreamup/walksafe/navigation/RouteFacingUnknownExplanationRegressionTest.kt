@@ -10,21 +10,18 @@ class RouteFacingUnknownExplanationRegressionTest {
     // This suite isolates cause-specific wording, not the delay before a recheck is spoken.
     // Production 1.5-second delay and immediate safety actions are covered by RouteDirectionRecheckGraceTest.
 
-    @Test fun directionReferenceDistinguishesMissingCompassFromAmbiguousDirection() {
+    @Test fun unverifiedDepartureDoesNotDependOnTheCompass() {
         val missing = connectorNavigator().update(offset, 1_000L, false, facingObservation = null)
-        assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, missing.routeAlignmentDiagnostic?.reason)
-        assertTrue(missing.directionOnly)
-        assertTrue(missing.instruction.orEmpty().contains("사용자 방향을 확인할 수 없어 다음 방향 안내를 보류합니다"))
-        assertFalse(missing.instruction.orEmpty().contains("측정되지만"))
-        assertFalse(missing.instruction.orEmpty().contains("비교하는 중"))
-
-        // Route to the start point is south; 160 +/- 20 degrees is measured but cannot be classified.
-        val ambiguous = connectorNavigator().update(offset, 1_000L, false,
+        val measured = connectorNavigator().update(offset, 1_000L, false,
             facingObservation = RouteFacingObservation(160.0, 20.0, 1_000L))
-        assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, ambiguous.routeAlignmentDiagnostic?.reason)
-        assertTrue(ambiguous.instruction.orEmpty().contains("나침반 방향은 측정되지만"))
-        assertFalse(ambiguous.instruction.orEmpty().contains("확인할 수 없습니다"))
-        assertTrue(ambiguous.instruction.orEmpty().contains("통로는 확인되지 않았습니다"))
+        for (update in listOf(missing, measured)) {
+            assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, update.routeAlignmentDiagnostic?.reason)
+            assertEquals(RouteNavigatorUserDecision.REROUTE, update.pendingUserDecision)
+            assertFalse(update.directionOnly)
+            assertTrue(update.instruction.orEmpty().contains("안전하게 연결되는 보행로를 확인하지 못했습니다"))
+            assertFalse(update.instruction.orEmpty().contains("나침반"))
+        }
+        assertEquals(missing.instruction, measured.instruction)
     }
 
     @Test fun unknownRouteGuidanceDoesNotAnnounceARouteCommandThatNeverFollows() {
@@ -59,12 +56,12 @@ class RouteFacingUnknownExplanationRegressionTest {
             assertTrue(automatic.contains("방향이 확인되면 안내를 이어갑니다"))
             val manual = requireNotNull(navigator.currentGuidance(1_001L, null, reason)?.instruction)
             assertTrue(manual, manual.contains(expected))
-            val reference = requireNotNull(connectorNavigator().update(offset, 1_000L, false,
+            val unverified = requireNotNull(connectorNavigator().update(offset, 1_000L, false,
                 facingObservation = null, facingUnavailableReason = reason).instruction)
-            assertTrue(reference, reference.contains(expected))
-            assertTrue(reference.contains("통로는 확인되지 않았습니다"))
+            assertTrue(unverified.contains("안전하게 연결되는 보행로를 확인하지 못했습니다"))
+            assertFalse(unverified.contains(recovery))
             if (reason == RouteCompassHeadingReason.QUALITY_LOW || reason == RouteCompassHeadingReason.HEADING_ACCURACY) {
-                listOf(automatic, manual, reference).forEach { message ->
+                listOf(automatic, manual, unverified).forEach { message ->
                     assertFalse(message, message.contains("자석") || message.contains("금속"))
                 }
             }

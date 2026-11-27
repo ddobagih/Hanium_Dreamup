@@ -48,36 +48,6 @@ class RouteDirectionRecoveryBoundaryTest {
         assertFalse(nav.isInstructionCurrent(ordinary, 2_100L, good(2_100L)))
     }
 
-    @Test fun aOneMeterGpsShiftKeepsTheSameGraceAndAllowsANewClosestTargetCue() {
-        val nav = RouteNavigator().apply {
-            setRoute(WalkingRoute("TEST", WalkingRouteSummary(300, 300),
-                listOf(point(0.0), point(300.0)), emptyList()), waitForInitialRouteJoin = true)
-        }
-        val first = nav.update(fix(1_000L, -20.0, 20.0), 1_000L, false,
-            facingObservation = good(1_000L).copy(degreesTrueNorth = 135.0))
-        assertTrue(first.instruction.orEmpty(), first.instruction.orEmpty().contains("약 12시 방향"))
-        assertTrue(first.directionOnly)
-        assertTrue(nav.reserveInstruction(first)); nav.acknowledgeInstruction(first, 1_100L)
-        nav.retryGuidance(1_200L, bad(1_200L))
-        val episode = nav.currentDirectionGraceSnapshot()?.episodeId
-        val oldBearing = first.routeAlignmentDiagnostic?.bearingDegreesTrueNorth
-        val shifted = nav.update(fix(1_400L, -19.0, 20.0), 1_400L, false, facingObservation = bad(1_400L))
-        assertNotEquals(oldBearing, shifted.routeAlignmentDiagnostic?.bearingDegreesTrueNorth)
-        assertFalse(shifted.cancelStaleNavigationSpeech)
-        assertEquals(RouteDirectionGraceMode.GRACE_RETAINED, nav.currentDirectionGraceSnapshot()?.mode)
-        assertEquals(episode, nav.currentDirectionGraceSnapshot()?.episodeId)
-        assertEquals(2_700L, nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
-        val manual = requireNotNull(nav.currentGuidance(1_600L, bad(1_600L)))
-        assertTrue(manual.instruction.orEmpty(), manual.instruction.orEmpty().contains("약 12시 방향"))
-        assertTrue(manual.instruction.orEmpty().contains("직선거리 약"))
-        assertEquals(1_000L, manual.speechCueToken?.facingObservedAtElapsedRealtimeMs)
-        assertEquals(2_000L, manual.speechCueToken?.facingValidUntilElapsedRealtimeMs)
-        assertTrue(nav.reserveInstruction(manual))
-        assertTrue(nav.isInstructionCurrent(manual, 1_800L, bad(1_800L)))
-        assertNull(nav.currentAcceptedRouteMatchFor(1_400L))
-        assertTrue(nav.isWaitingForInitialRouteJoin())
-    }
-
     @Test fun completionAfterTheSensorDeadlineIsRejectedEvenIfAGoodSampleChangedTheRetainedTimestamp() {
         val nav = navigator()
         val playing = nav.update(fix(1_000L), 1_000L, false, facingObservation = good(1_000L))
@@ -120,26 +90,6 @@ class RouteDirectionRecoveryBoundaryTest {
         assertEquals(3.0, observation.reportedHeadingAccuracyDegrees)
     }
 
-    @Test fun crossingToTheOppositeSideCannotReuseTheCachedInitialApproachDirection() {
-        val nav = RouteNavigator().apply {
-            setRoute(WalkingRoute("TEST", WalkingRouteSummary(300, 300),
-                listOf(point(0.0), point(300.0)), emptyList()), waitForInitialRouteJoin = true)
-        }
-        val first = nav.update(fix(1_000L, -20.0, 20.0), 1_000L, false,
-            facingObservation = good(1_000L).copy(degreesTrueNorth = 135.0))
-        assertTrue(nav.reserveInstruction(first))
-        nav.retryGuidance(1_200L, bad(1_200L))
-        val episode = nav.currentDirectionGraceSnapshot()?.episodeId
-        val changed = nav.update(fix(1_800L, -19.0, -20.0), 1_800L, false, facingObservation = bad(1_800L))
-        assertTrue(changed.cancelStaleNavigationSpeech)
-        assertNull(changed.instruction)
-        assertEquals(episode, nav.currentDirectionGraceSnapshot()?.episodeId)
-        assertEquals(2_700L, nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)
-        assertEquals(RouteDirectionGraceMode.RECHECK_WAIT, nav.currentDirectionGraceSnapshot()?.mode)
-        assertFalse(nav.isInstructionCurrent(first, 1_801L, bad(1_801L)))
-        assertNull(nav.currentAcceptedRouteMatchFor(1_800L))
-    }
-
     @Test fun anExactNormalPacketQualifiedAtBadOnsetOwnsASeparateGraceGrantWithoutRestamping() {
         val nav = navigator()
         val normal = nav.update(fix(1_000L), 1_000L, false, facingObservation = good(1_000L))
@@ -175,37 +125,6 @@ class RouteDirectionRecoveryBoundaryTest {
         nav.invalidateDirectionClaim()
         assertNull(nav.currentDirectionGraceSnapshot())
         assertFalse(nav.isInstructionCurrent(normal, 1_800L, bad(1_800L)))
-    }
-
-    @Test fun unsupportedGeometryRetiresNumericSpeechOnceAndLetsTheRecoveryExplanationFinish() {
-        val nav = RouteNavigator().apply {
-            setRoute(WalkingRoute("TEST", WalkingRouteSummary(300, 300),
-                listOf(point(0.0), point(300.0)), emptyList()), waitForInitialRouteJoin = true)
-        }
-        val numeric = nav.update(fix(1_000L, -20.0, 20.0), 1_000L, false,
-            facingObservation = good(1_000L).copy(degreesTrueNorth = 135.0))
-        assertTrue(nav.reserveInstruction(numeric))
-        nav.retryGuidance(1_200L, bad(1_200L))
-        val unsupported = nav.update(fix(1_800L, -19.0, -20.0), 1_800L, false, facingObservation = bad(1_800L))
-        assertTrue(unsupported.cancelStaleNavigationSpeech)
-        assertNull(unsupported.instruction)
-        val problem = requireNotNull(nav.retryGuidance(2_700L, bad(2_700L)))
-        assertNotNull(problem.instruction)
-        assertFalse(requireNotNull(problem.speechCueToken).requiresFacingEvidence)
-        assertTrue(nav.reserveInstruction(problem))
-        assertTrue(nav.isInstructionCurrent(problem, 2_700L, bad(2_700L)))
-        for (at in listOf(2_701L, 2_800L, 3_000L)) {
-            val continuing = requireNotNull(nav.retryGuidance(at, bad(at)))
-            assertEquals("guidance_in_flight", continuing.reason)
-            assertNull(continuing.instruction)
-            assertFalse("Same nonnumeric explanation must not be restarted at $at", continuing.cancelStaleNavigationSpeech)
-            assertTrue(nav.isInstructionCurrent(problem, at, bad(at)))
-        }
-        assertTrue(nav.isInstructionCompletionCurrent(problem, 3_100L))
-        nav.acknowledgeInstruction(problem, 3_100L)
-        assertEquals(RouteDirectionGraceMode.PROBLEM, nav.currentDirectionGraceSnapshot()?.mode)
-        assertFalse(nav.isInstructionCompletionCurrent(numeric, 3_101L))
-        assertNull(nav.currentAcceptedRouteMatchFor(1_800L))
     }
 
     private fun navigator() = RouteNavigator().apply { setRoute(WalkingRoute("TEST", WalkingRouteSummary(200, 200),

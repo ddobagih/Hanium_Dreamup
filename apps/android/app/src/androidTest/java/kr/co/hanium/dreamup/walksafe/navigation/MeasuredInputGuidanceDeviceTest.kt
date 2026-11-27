@@ -56,20 +56,15 @@ class MeasuredInputGuidanceDeviceTest {
     }
 
     @Test(timeout = 180_000L)
-    fun offRouteApproachSpeaksConcreteDirectionAndDistanceThenFreshGpsJoinsNormalGuidance() = withFixture(30.0) { f ->
+    fun offRouteStartPausesWithoutNavigationActionThenFreshGpsJoinsNormalGuidance() = withFixture(30.0) { f ->
         f.installRoute(approach = true)
-        val approach = f.firstStartedSpeech()
-        assertTrue(approach.message, approach.message.contains("가장 가까운 경로"))
-        assertTrue("Approach must give relative clock direction: ${approach.message}", approach.message.contains("시 방향"))
-        assertTrue("Approach must label straight distance: ${approach.message}", approach.message.contains("직선거리 약"))
-        f.awaitCompleted(approach)
+        f.awaitUnverifiedJoin()
         f.approachRoute()
         val joinedOriginalMs = f.awaitJoined()
-        val normal = f.awaitNormalSpeechAfter(approach)
+        val normal = f.firstStartedSpeech()
         f.awaitCompleted(normal)
-        f.assertApproachCompleted(approach, normal)
-        approach.assertCompletedOnce()
-        report("CASE_PASS", "case=off_route_approach_to_join new_gps_original_ms=$joinedOriginalMs approach_native_done=1 normal_native_done=1")
+        f.assertJoinedGuidanceCompleted(normal)
+        report("CASE_PASS", "case=safe_initial_join new_gps_original_ms=$joinedOriginalMs pre_join_navigation_actions=0 normal_native_done=1")
     }
 
     private fun withFixture(

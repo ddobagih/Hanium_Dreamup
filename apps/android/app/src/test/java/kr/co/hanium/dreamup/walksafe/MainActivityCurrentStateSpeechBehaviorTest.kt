@@ -639,7 +639,7 @@ class MainActivityCurrentStateSpeechBehaviorTest {
             set(f.main, "positionGuidancePaused", false)
             assertEquals(progress, f.navigator.currentTactileRouteProgress())
             assertEquals(home, f.homeStatus())
-            assertTrue(f.routeStateMessage().contains("현재 위치와 경로 연결을 확인하고 있습니다."))
+            assertTrue(f.routeStateMessage().contains("현재 위치와 보행 경로의 연결을 확인 중입니다."))
             f.runtime.start(id)
             f.runtime.done(id)
             assertEquals("A changed position state must cancel the accepted old answer before START", 1, f.cancelled)
@@ -675,7 +675,7 @@ class MainActivityCurrentStateSpeechBehaviorTest {
             f.prepareRoutePresentation()
             f.navigator.setRoute(f.route, destination = f.route.polyline.last(), waitForInitialRouteJoin = true)
             assertTrue(f.routeStateMessage(fresh = false).contains("정확한 현재 위치를 기다리고"))
-            assertTrue(f.routeStateMessage().contains("현재 위치와 경로 연결을 확인하고"))
+            assertTrue(f.routeStateMessage().contains("현재 위치와 보행 경로의 연결을 확인 중입니다."))
         }
     }
 

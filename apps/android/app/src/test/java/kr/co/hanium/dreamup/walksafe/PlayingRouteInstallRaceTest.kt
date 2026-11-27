@@ -14,11 +14,10 @@ class PlayingRouteInstallRaceTest {
  @Test fun queuedOldRouteDuringDirectionGraceIsRejectedAfterNewGeometryInstall()=probe(true,true,false)
  @Test fun playingDirectionGraceMustNotSurviveNewGeometryInstall()=probe(true)
  private fun probe(grace:Boolean,replace:Boolean=true,started:Boolean=true) {
-  val cls=Class.forName(ClosestPointSpeechReviewTest::class.java.name+"\$Fixture")
-  val f=cls.declaredConstructors.single{it.parameterCount==4}.apply{isAccessible=true}.newInstance(15.0,12.0,90.0,60.4)
+  val f=NativeRouteActionFixture()
   val output:SpeechOutputController=read(f,"output")
   try {
-   val action=call<Any>(f,"startClosestPoint");call<Unit>(f,"connectCompassEvents")
+   val action=f.startRouteAction();f.connectCompassEvents()
    val clock:Any=read(f,"clock");val native:Any=read(f,"native")
    val nav:RouteNavigator=read(f,"navigator");val guide:RouteGuidanceController=read(f,"guide")
    val positions:PositioningSessionController=read(f,"positions")
@@ -29,10 +28,10 @@ class PlayingRouteInstallRaceTest {
    val original:RouteSpeechCueToken=read(nav,"pendingSpeechCue")
    call<Unit>(clock,"advanceBy",100L);call<Unit>(f,"face");if(started) call<Unit>(native,"start",read<String>(action,"id"))
    assertTrue(requireNotNull(output.currentActuatorOrNull()).isAppSpeechActive())
-   if(grace) {call<Unit>(clock,"advanceBy",300L);call<Unit>(f,"headingTick",340.0,30.0);assertNotNull(nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)}
+   if(grace) {call<Unit>(clock,"advanceBy",300L);f.headingTick(250.0,30.0);assertNotNull(nav.currentDirectionGraceSnapshot()?.deadlineElapsedRealtimeMs)}
    val before:Int=read(native,"stops")
    val route:WalkingRoute=read(nav,"route")
-   val replacement=route.copy(polyline=route.polyline.map{it.copy(longitude=254.0-it.longitude)},guidePoints=route.guidePoints.map{it.copy(point=it.point.copy(longitude=254.0-it.point.longitude))})
+   val replacement=route.copy(polyline=route.polyline.map{it.copy(latitude=75.0-it.latitude)},guidePoints=route.guidePoints.map{it.copy(point=it.point.copy(latitude=75.0-it.point.latitude))})
    val fix:TrustedLocation=requireNotNull(positions.trustedLocation)
    if (!replace) {
     call<Unit>(native,"done",read<String>(action,"id"));assertEquals(original,read<RouteSpeechCueToken?>(nav,"completedSpeechCue"));assertEquals(before,read<Int>(native,"stops"));return

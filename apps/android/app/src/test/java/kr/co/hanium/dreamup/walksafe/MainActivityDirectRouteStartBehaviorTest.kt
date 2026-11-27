@@ -23,7 +23,7 @@ class MainActivityDirectRouteStartBehaviorTest {
         assertFalse(requireNotNull(update.instruction).contains("시작점"))
     }
 
-    @Test fun aProviderStartOffsetOffersClosestApproachWithoutAStartPointConnector() {
+    @Test fun aProviderStartOffsetOffersRecoveryChoicesWithoutAStartPointConnector() {
         val main = MainActivity()
         val origin = fix(0.0, northM = 22.0)
         val status = main.routeResponseLocationStatus(route(), origin, origin, 1_000L)
@@ -33,6 +33,12 @@ class MainActivityDirectRouteStartBehaviorTest {
         assertTrue(nav.hasRoute())
         assertTrue(nav.isWaitingForInitialRouteJoin())
         val update = nav.update(origin, 1_000L, false, facingObservation = facing())
+        assertEquals("route_join_unverified", update.reason)
+        assertEquals(RouteNavigatorUserDecision.REROUTE, update.pendingUserDecision)
+        assertFalse(update.shouldReroute)
+        assertNull(update.speechCueToken)
+        assertEquals(RouteAlignmentReason.DEPARTURE_CONNECTOR, update.routeAlignmentDiagnostic?.reason)
+        assertNull(update.routeAlignmentDiagnostic?.bearingDegreesTrueNorth)
         assertFalse(update.arrived)
         assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
     }

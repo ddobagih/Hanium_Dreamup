@@ -158,7 +158,7 @@ class MainActivityRouteStartAnnouncementBehaviorTest {
         assertNull(field(main, "nativeGuidanceSpeechFailure"))
     }
 
-    @Test fun initialJoiningDoesNotBlockTheNavigatorsStartPointReference() {
+    @Test fun ordinaryStartAnnouncementWaitsForInitialRouteJoin() {
         val main = MainActivity()
         val pending = install(main) { true }
         repeat(3) {
@@ -176,7 +176,7 @@ class MainActivityRouteStartAnnouncementBehaviorTest {
         assertEquals(1, submitted)
     }
 
-    @Test fun changedOwnerCannotBypassTheStartGateForAnOldJoinReference() {
+    @Test fun changedOwnerRetiresTheOldStartEvenWhileInitialJoinIsPending() {
         val main = MainActivity()
         install(main) { false }
         assertFalse(main.holdStartForTest(
