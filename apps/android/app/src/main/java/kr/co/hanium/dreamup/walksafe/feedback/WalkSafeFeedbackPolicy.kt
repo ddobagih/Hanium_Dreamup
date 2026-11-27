@@ -293,6 +293,7 @@ class WalkSafeFeedbackPolicy(
         nowMs: Long,
         /** Pre-admission observations are diagnostic only; they never join the output queue. */
         observedCandidates: List<FeedbackCandidate> = candidates,
+        selectionBlock: ((trackId: String?, reason: String) -> Unit)? = null,
     ): FeedbackAction? {
         reconcileAdmittedRiskReplacement()
         pendingRiskReplacement?.let { proposal ->
@@ -302,6 +303,7 @@ class WalkSafeFeedbackPolicy(
         if (!deviceGateAllowsAlerts) {
             cancelPendingFeedbackDeliveries()
             clearActiveState()
+            selectionBlock?.invoke(null, "DEVICE_GATE_BLOCKED")
             return null
         }
         pendingDeliverySnapshots.toMap().forEach { (key, snapshot) ->
@@ -318,6 +320,7 @@ class WalkSafeFeedbackPolicy(
         if (freshCandidates.isEmpty()) {
             reconcilePendingDelivery(emptyList(), nowMs)
             markMissing(nowMs)
+            selectionBlock?.invoke(null, "NO_FRESH_CANDIDATE")
             return null
         }
         lastCandidateSeenAt = nowMs
@@ -333,10 +336,14 @@ class WalkSafeFeedbackPolicy(
         refreshQueuedFeedback(stableEligible.filterNot(::isRepeatedCaution), nowMs, urgentBeforeClaim)
         if (eligible.isEmpty()) {
             markSafe()
+            selectionBlock?.invoke(null, "NO_ELIGIBLE_CANDIDATE")
             return null
         }
         consecutiveSafeFrames = 0
-        if (pendingRiskReplacement != null) return null
+        if (pendingRiskReplacement != null) {
+            selectionBlock?.invoke(null, "REPLACEMENT_PENDING")
+            return null
+        }
         val pending = pendingDeliverySnapshots.entries.firstOrNull()
         val replacementCandidate = pending?.takeIf { it.value.state == DeliveryState.CLAIMED &&
             !it.value.owner.usesObstacleSpeechSlot && it.key.evaluatedAtMs != nowMs }?.let { (_, snapshot) ->
@@ -345,7 +352,10 @@ class WalkSafeFeedbackPolicy(
                     candidate.level == snapshot.level && isStable(candidate) && isRiskWorsening(candidate, snapshot.riskEvidence, nowMs)
             }
         }
-        if (pending != null && replacementCandidate == null) return null
+        if (pending != null && replacementCandidate == null) {
+            selectionBlock?.invoke(null, "DELIVERY_ALREADY_PENDING")
+            return null
+        }
         val lastGlobalAt = lastGlobalEmitAt
         val currentTrackIds = stableEligible.mapTo(hashSetOf(), FeedbackCandidate::trackId)
         val available = replacementCandidate?.let { listOf(QueuedFeedback(it, nextQueueSequence, nowMs)) }
@@ -354,7 +364,10 @@ class WalkSafeFeedbackPolicy(
             val candidate = queued.candidate
             if (candidate.trackId !in currentTrackIds) return@firstOrNull false
             if (nowMs - queued.lastSeenAtMs > config.pendingQueueTtlMs) return@firstOrNull false
-            if (usesObstacleSpeechSlot(candidate) && !obstacleSpeechAllowed(nowMs)) return@firstOrNull false
+            if (usesObstacleSpeechSlot(candidate) && !obstacleSpeechAllowed(nowMs)) {
+                selectionBlock?.invoke(candidate.trackId, "OBSTACLE_COOLDOWN")
+                return@firstOrNull false
+            }
             if (isMeasuredProximity(candidate)) {
                 return@firstOrNull stableEligible.any { it === candidate }
             }

@@ -401,6 +401,7 @@ internal class RiskFixture(
     val policy: WalkSafeFeedbackPolicy = WalkSafeFeedbackPolicy(),
     publishMeasuredWarningTarget: ((SelectedMeasuredWarning, Long) -> Unit)? = null,
 ) {
+    val warningTrace = mutableListOf<String>()
     val runtime=DeliveryNativeRuntime();val lock=Any();val mountingLock=Any()
     var generation=7;var foreground=true;var epoch:WalkRuntimeEpoch?=WalkRuntimeEpoch("risk-walk",0)
     var gate=true;var mounted=true;var recognizing=false;var clockReads=0;var frameDispatches=0
@@ -418,7 +419,10 @@ internal class RiskFixture(
     val actor=AndroidFeedbackActuator(runtime=runtime,hapticAllowed={true})
     var currentActor:AndroidFeedbackActuator?=actor
     val coordinator: AndroidTactileFrameCoordinator = createProductionAndroidTactileFrameCoordinator(policy,TactileFrameFeedbackActuator { deliverDispatch(it) })
-    init { coordinator.measuredWarningDisplayRequested = { publishMeasuredWarningTarget != null } }
+    init {
+        coordinator.measuredWarningDisplayRequested = { publishMeasuredWarningTarget != null }
+        coordinator.warningSelectionTraceEnabled = publishMeasuredWarningTarget != null
+    }
     val controller: RiskFeedbackDeliveryController<Any> = RiskFeedbackDeliveryController<Any>(policy,lock,mountingLock,
         admission=port { n,a -> when(n){
             "generation"->generation;"lifecycleCurrent"->foreground&&a[0]==generation
@@ -463,7 +467,8 @@ internal class RiskFixture(
                 lastDispatchedReceipt=receipt
                 return dispatchTactileFrameFeedback(frame,stale,deviceGateAllowsAlerts,nowMs,feedbackActuatorOverride,independentFreshOutputs,warningContext)
             }
-        }, publishMeasuredWarningTarget = publishMeasuredWarningTarget)
+        }, publishMeasuredWarningTarget = publishMeasuredWarningTarget,
+        warningTrace = if (publishMeasuredWarningTarget != null) ({ warningTrace += it }) else null)
     fun completedBatch(): UnknownObjectFeedbackBatch {
         val measured = deliveryRiskOutput().copy(trackId = "unknown:1:7", className = UnknownObjectFeedbackPolicy.CLASS_NAME,
             walkingObstacleCandidate = true, userFacing = UserFacingDepth(null, MessageLevel.CAUTION, "독립 물체 경고"))

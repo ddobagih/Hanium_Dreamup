@@ -358,6 +358,7 @@ class SupplementalObstacleWarningDeliveryTest {
         val targets = mutableListOf<SelectedMeasuredWarning>()
         val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, _ -> targets += target }
         val starts = mutableListOf<Long>()
+        f.runtime.acceptsVibration = true
         f.onSupplementalStart(starts)
         f.runtime.ready()
         val epoch = requireNotNull(f.epoch)
@@ -372,6 +373,7 @@ class SupplementalObstacleWarningDeliveryTest {
             f.unknownBatches)
 
         dispatch(null)
+        assertTrue(f.warningTrace.any { "model=FastSAM" in it && "track=${sam.trackId} stage=haptic reason=obstacle_vibration_requested" in it })
         assertEquals(listOf(SelectedMeasuredWarning.Model.FASTSAM), targets.map { it.model })
         val speech = f.runtime.spoken.single()
         f.runtime.start(speech.id)
@@ -382,6 +384,8 @@ class SupplementalObstacleWarningDeliveryTest {
         assertEquals(setOf(SelectedMeasuredWarning.Model.FASTSAM, SelectedMeasuredWarning.Model.YOLO),
             targets.map { it.model }.toSet())
         assertEquals(listOf(speech), f.runtime.spoken)
+        assertTrue(f.warningTrace.any { "model=YOLO" in it && "track=${f.measurement().trackId} stage=selection reason=OBSTACLE_COOLDOWN" in it })
+        assertEquals(1, f.runtime.vibrationCalls)
 
         targets.clear()
         dispatch(f.measurement(), current = false)
@@ -402,6 +406,24 @@ class SupplementalObstacleWarningDeliveryTest {
         assertEquals(listOf(turn), f.runtime.spoken)
         val stop = requireNotNull(f.publish(f.structured(MessageLevel.STOP)))
         assertEquals(stop.message, f.runtime.spoken.last().message)
+    }
+
+    @Test fun warningTraceSeparatesYoloHapticRejectionFromAcceptedSpeech() {
+        val boxes = mutableListOf<SelectedMeasuredWarning>()
+        val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, _ -> boxes += target }
+        f.runtime.ready()
+        f.runtime.acceptsVibration = false
+        val input = f.measurement()
+        f.publish(input)
+        val box = boxes.single()
+        val identity = "model=YOLO frame=${box.frameId} track=${box.trackId}"
+        assertEquals(input.frameId, box.frameId)
+        assertTrue(f.warningTrace.contains("$identity stage=haptic reason=obstacle_vibration_platform_unavailable"))
+        assertTrue(f.warningTrace.contains("$identity stage=tts_submission reason=ACCEPTED"))
+        val speech = f.runtime.spoken.single()
+        f.runtime.start(speech.id)
+        f.runtime.done(speech.id)
+        assertTrue(f.warningTrace.contains("$identity stage=tts_callback reason=COMPLETED"))
     }
 
 

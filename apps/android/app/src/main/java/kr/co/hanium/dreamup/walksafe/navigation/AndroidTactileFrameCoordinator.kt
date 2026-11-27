@@ -35,7 +35,10 @@ internal data class TactileFrameFeedbackDispatch(
     /** Exact independent producer lease of the selected supplemental warning, if any. */
     val measuredWarningBatch: UnknownObjectFeedbackBatch? = null,
     val measuredWarningTargets: List<SelectedMeasuredWarning> = emptyList(),
+    val warningSelectionTrace: List<WarningSelectionTrace> = emptyList(),
 )
+
+internal data class WarningSelectionTrace(val target: SelectedMeasuredWarning, val reason: String)
 
 internal fun interface TactileFrameFeedbackActuator {
     fun emit(dispatch: TactileFrameFeedbackDispatch)
@@ -79,6 +82,7 @@ internal class AndroidTactileFrameCoordinator(
     /** Production binds captured viewport geometry. Outside-band boxes remain display/report data. */
     @Volatile var screenCenterAdmission: (TrackedObjectDepth) -> Boolean = { true }
     @Volatile var measuredWarningDisplayRequested: () -> Boolean = { false }
+    internal var warningSelectionTraceEnabled = false
 
     fun processSnapshot(
         detectionSnapshot: DetectionSnapshot,
@@ -323,23 +327,39 @@ internal class AndroidTactileFrameCoordinator(
             }
             val candidates = selected.map { it.feedback }
                 .sortedWith(compareByDescending<FeedbackCandidate> { it.level.ordinal }.thenByDescending { it.confidence })
+            val trackBlocks = if (warningSelectionTraceEnabled && warningTargets.isNotEmpty()) HashMap<String, String>() else null
+            var frameBlock: String? = null
             val action = feedbackPolicy.evaluateCandidates(candidates, deviceGateAllowsAlerts, nowMs,
-                observedCandidates = currentObservedCandidates.map { it.feedback } + independentObservedCandidates)
+                observedCandidates = currentObservedCandidates.map { it.feedback } + independentObservedCandidates,
+                selectionBlock = trackBlocks?.let { blocks ->
+                    { trackId, reason -> if (trackId == null) frameBlock = reason else blocks[trackId] = reason }
+                })
+            val outputEvaluation = feedbackPolicy.lastOutputEvaluation()
+            val activeKeys = feedbackPolicy.activeFeedbackDeliveryKeys(candidates, deviceGateAllowsAlerts, nowMs)
+            val warningSelectionTrace = if (trackBlocks == null) emptyList() else {
+                warningTargets.map { target ->
+                    val reason = when {
+                        !deviceGateAllowsAlerts -> "DEVICE_GATE_BLOCKED"
+                        target.trackId in suppressedTrackIds -> "REGION_COALESCED"
+                        action?.trackId == target.trackId -> "SELECTED"
+                        else -> outputEvaluation?.rejectionsByTrack?.get(target.trackId)?.firstOrNull()?.name
+                            ?: trackBlocks[target.trackId] ?: frameBlock
+                            ?: if (action != null) "OTHER_OUTPUT_SELECTED" else "NO_QUEUE_SELECTION"
+                    }
+                    WarningSelectionTrace(target, reason)
+                }
+            }
             TactileFrameFeedbackDispatch(
                 activeRiskTrackIds = feedbackPolicy.activeRiskTrackIds(
                     candidates = candidates,
                     deviceGateAllowsAlerts = deviceGateAllowsAlerts,
                     nowMs = nowMs,
                 ),
-                activeFeedbackDeliveryKeys = feedbackPolicy.activeFeedbackDeliveryKeys(
-                    candidates = candidates,
-                    deviceGateAllowsAlerts = deviceGateAllowsAlerts,
-                    nowMs = nowMs,
-                ),
+                activeFeedbackDeliveryKeys = activeKeys,
                 deviceGateAllowsAlerts = deviceGateAllowsAlerts,
                 action = action,
                 policyEvaluatedAtMs = nowMs,
-                outputEvaluation = feedbackPolicy.lastOutputEvaluation(),
+                outputEvaluation = outputEvaluation,
                 distanceOutputsByDeliveryKey = selected.filter { !it.feedback.stale }.associate {
                     it.feedback.deliveryKey to it.output.copy(sourceValidUntilElapsedRealtimeMs = it.feedback.validUntilMs)
                 },
@@ -348,6 +368,7 @@ internal class AndroidTactileFrameCoordinator(
                     selected.singleOrNull { it.feedback.deliveryKey == key }?.independentBatch
                 },
                 measuredWarningTargets = warningTargets,
+                warningSelectionTrace = warningSelectionTrace,
             )
         }
         (feedbackActuatorOverride ?: feedbackActuator).emit(dispatch)

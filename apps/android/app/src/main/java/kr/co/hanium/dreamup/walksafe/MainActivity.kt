@@ -2718,6 +2718,9 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
                 feedbackActuatorOverride, independentFreshOutputs, warningContext)
     },
     publishMeasuredWarningTarget = ::showRecognitionWarningTarget,
+    warningTrace = if (BuildConfig.DEBUG && packageName.endsWith(".devicecheckreview")) {
+        { message -> android.util.Log.d("WalkSafeRiskTrace", message); Unit }
+    } else null,
 ).also {
     it.frameCoordinator.screenCenterAdmission = frameGeometry::screenCenterAllows
     it.frameCoordinator.measuredWarningDisplayRequested = { recognitionDisplayOpen }

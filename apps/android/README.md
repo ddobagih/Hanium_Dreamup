@@ -27,6 +27,10 @@
 
 일반 장애물 경고는 실제 발화 시작 후 3초를 기다린다. `인식 현황 보기`에서는 발화 여부와
 무관하게 경고 자격을 충족한 YOLO(초록), FastSAM(주황) 대상을 각각 최소 1초 표시한다.
+기기점검 리뷰 DEBUG APK에서 `adb logcat -v threadtime -s WalkSafeObstacle:D WalkSafeRiskTrace:D`를
+사용하면 `model`·`frame`·`track`으로 `warning_box`와 선택, 출력 게이트, 음성 제출/종료,
+진동 요청·거절을 대조할 수 있다. 반복되는 선택 거절은 모델·사유별로 표본만 남긴다.
+`tts_submission=ACCEPTED`와 진동 요청 성공은 각각 플랫폼에 요청을 제출했다는 뜻이다.
 확인된 바닥 또는 실측 보행 구역 밖 대상은 일반 경고에서 제외한다. 기기점검 우회, 모의 거리,
 카카오 API는 적용하지 않는다.
 

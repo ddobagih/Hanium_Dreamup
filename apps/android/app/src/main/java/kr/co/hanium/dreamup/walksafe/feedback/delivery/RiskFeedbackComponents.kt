@@ -14,13 +14,15 @@ internal class RiskFeedbackComponents<Receipt>(
     log: RiskFeedbackLog,
     frames: RiskFeedbackFrameDelivery<Receipt>,
     publishMeasuredWarningTarget: ((SelectedMeasuredWarning, Long) -> Unit)? = null,
+    warningTrace: ((String) -> Unit)? = null,
 ) {
     private val policy = WalkSafeFeedbackPolicy(proximityOnly = true)
     fun noteObstacleSpeechStarted(nowMs: Long) = policy.noteObstacleSpeechStarted(nowMs)
     val delivery = RiskFeedbackDeliveryController(policy, frameStateLock, phoneMountingObservationLock,
-        admission, output, scheduler, log, frames, publishMeasuredWarningTarget)
+        admission, output, scheduler, log, frames, publishMeasuredWarningTarget, warningTrace)
     val frameCoordinator = createProductionAndroidTactileFrameCoordinator(policy,
         TactileFrameFeedbackActuator { frames.deliver(it) })
+        .also { it.warningSelectionTraceEnabled = warningTrace != null }
     val frozenReportFrameCoordinator by lazy {
         createProductionAndroidTactileFrameCoordinator(policy, TactileFrameFeedbackActuator { _ -> })
     }

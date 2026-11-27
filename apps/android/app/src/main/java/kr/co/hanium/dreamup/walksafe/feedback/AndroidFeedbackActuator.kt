@@ -449,9 +449,11 @@ class AndroidFeedbackActuator private constructor(
         onSpeechCancelled: (() -> Unit)? = null,
         distanceAfterWarning: (() -> ObstacleDistanceSpeech?)? = null,
         onSpeechAccepted: (() -> Unit)?,
+        outputTrace: ((stage: String, reason: String) -> Unit)? = null,
     ): RiskFeedbackDispatchResult {
         val policyOwner = action.deliveryOwner
         if (policyOwner != null && (!policyOwner.matches(action) || !policyOwner.isClaimed())) {
+            outputTrace?.invoke("actuator_gate", "DELIVERY_OWNER_RETIRED")
             return RiskFeedbackDispatchResult(NavigationSpeechDispatchResult.SUPPRESSED, false)
         }
         val generation = outputGate.generation()
@@ -464,7 +466,10 @@ class AndroidFeedbackActuator private constructor(
                 (!supplementalObstacleWarning || policyOwner?.isClaimed() != false) &&
                 outputGate.isCurrent(generation, action.validUntilMs)
         }
-        if (!current()) return RiskFeedbackDispatchResult(NavigationSpeechDispatchResult.SUPPRESSED, false)
+        if (!current()) {
+            outputTrace?.invoke("actuator_gate", "OUTPUT_NOT_CURRENT")
+            return RiskFeedbackDispatchResult(NavigationSpeechDispatchResult.SUPPRESSED, false)
+        }
         val speech = speak(
             message = action.message,
             priority = SpeechPriority.RISK,
@@ -511,7 +516,9 @@ class AndroidFeedbackActuator private constructor(
         val vibrationAccepted = vibrate(action.vibrationPatternMs, rank = action.level.ordinal,
             validUntilMs = action.validUntilMs, isStillValid = vibrationCurrent, generation = generation,
             eventId = action.deliveryKey.takeIf { action.level == MessageLevel.STOP },
-            traceObstacle = measuredWarning)
+            traceObstacle = measuredWarning, hapticTrace = outputTrace?.let { trace ->
+                { reason -> trace("haptic", if (sourceRejected) "SOURCE_INVALID_AT_VIBRATION" else reason) }
+            })
         if (measuredWarning && sourceRejected) logSpeechEvent("obstacle_vibration_source_rejected")
         return RiskFeedbackDispatchResult(speech, vibrationAccepted)
     }
@@ -1631,9 +1638,11 @@ class AndroidFeedbackActuator private constructor(
         dedupe: Boolean = true,
         eventId: String? = null,
         traceObstacle: Boolean = false,
+        hapticTrace: ((String) -> Unit)? = null,
     ): Boolean {
         if (!hapticAllowed()) {
             if (traceObstacle) logSpeechEvent("obstacle_vibration_capability_rejected")
+            hapticTrace?.invoke("obstacle_vibration_capability_rejected")
             return false
         }
         var interruptedTraining: Pair<Runnable?, (() -> Unit)?>? = null
@@ -1663,6 +1672,7 @@ class AndroidFeedbackActuator private constructor(
         interruptedTraining?.first?.let(mainHandler::removeCallbacks)
         interruptedTraining?.second?.invoke()
         if (traceObstacle) logSpeechEvent(if (accepted) "obstacle_vibration_requested" else outcome)
+        hapticTrace?.invoke(if (accepted) "obstacle_vibration_requested" else outcome)
         return accepted
     }
 

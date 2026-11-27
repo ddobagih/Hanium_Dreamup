@@ -17,6 +17,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
     private val log: RiskFeedbackLog,
     private val frames: RiskFeedbackFrameDelivery<Receipt>,
     private val publishMeasuredWarningTarget: ((SelectedMeasuredWarning, Long) -> Unit)? = null,
+    private val warningTrace: ((String) -> Unit)? = null,
 ) {
     private data class SpeechReadyRiskInput<Receipt>(
         val frame: TactileSnapshotFrameResult,
@@ -79,6 +80,22 @@ internal class RiskFeedbackDeliveryController<Receipt>(
     private var lastFeedbackRejectionReasons: Set<FeedbackOutputRejection> = emptySet()
 
     private var pendingFeedbackTerminalResolution: PendingFeedbackTerminalResolution? = null
+
+    // Use fixed model/reason keys, not an ever-growing table of camera track IDs.
+    private val lastSelectionTraceAtMs = HashMap<Pair<SelectedMeasuredWarning.Model, String>, Long>()
+
+    private fun traceWarningSelection(dispatch: TactileFrameFeedbackDispatch) {
+        val sink = warningTrace ?: return
+        for ((target, reason) in dispatch.warningSelectionTrace) {
+            if (reason != "SELECTED") {
+                val key = target.model to reason
+                val now = dispatch.policyEvaluatedAtMs
+                if (lastSelectionTraceAtMs[key]?.let { now >= it && now - it < 500L } == true) continue
+                lastSelectionTraceAtMs[key] = now
+            }
+            sink("model=${target.model.label} frame=${target.frameId} track=${target.trackId} stage=selection reason=$reason")
+        }
+    }
 
     /** Receipt publication lane; unrelated/immediate feedback keeps the original entry. */
     fun emitConsumedTactileFrameFeedback(
@@ -172,6 +189,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             }
             output.reconcileTalkBackRiskTracks(activeRiskTrackIds)
             publishMeasuredWarningTargets(dispatch, feedbackGeneration, producerScope, startIsCurrent)
+            traceWarningSelection(dispatch)
             feedbackAction?.let { emitFeedbackAction(it, elapsedRealtimeMs, startIsCurrent, measuredCapture) }
         }
     }
@@ -291,7 +309,11 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                                 queued.dispatch.distanceOutputsByDeliveryKey[action.deliveryKey]
                                     ?.isSameWarningMeasurement(source) == true
                         }
-                emitTactileFrameFeedback(pending.dispatch.copy(policyEvaluatedAtMs = reservedAt),
+                val trace = pending.dispatch.warningSelectionTrace.map { entry ->
+                    if (entry.target.trackId == action.trackId && entry.target.frameId == source.frameId)
+                        entry.copy(reason = "SELECTED") else entry
+                }
+                emitTactileFrameFeedback(pending.dispatch.copy(policyEvaluatedAtMs = reservedAt, warningSelectionTrace = trace),
                     scope, ::captureCurrent, pending.producerIsCurrent)
                 return
             }
@@ -307,7 +329,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             return
         }
         rejectPendingRisk(pending)
-        emitTactileFrameFeedback(pending.dispatch.copy(action = null), pending.producerScope,
+        emitTactileFrameFeedback(pending.dispatch.copy(action = null, warningSelectionTrace = emptyList()), pending.producerScope,
             pending.startIsCurrent, pending.producerIsCurrent)
         if (!current()) return
         reevaluateRisk(null, input.feedbackGeneration, scheduler.nowMs(), null, null) { dispatch, current ->
@@ -341,10 +363,27 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             return
         }
         val measuredWarning = action.isMeasuredProximityWarning()
+        val trace = if (measuredWarning && warningTrace != null) {
+            val model = if (action.trackId.startsWith("unknown:")) SelectedMeasuredWarning.Model.FASTSAM
+                else SelectedMeasuredWarning.Model.YOLO
+            val frame = submittedCapture?.source?.frameId
+                ?: latestFeedbackDeliveryState.distanceOutputsByDeliveryKey[action.deliveryKey]?.frameId
+            val prefix = "model=${model.label} frame=${frame ?: "unknown"} track=${action.trackId}"
+            val reporter: (String, String) -> Unit = { stage, reason ->
+                warningTrace.invoke("$prefix stage=$stage reason=$reason")
+            }
+            reporter
+        } else null
+        val traceAdmission = trace?.let { reporter -> { reason: String -> reporter("delivery_gate", reason) } }
         val obstacleSpeech = action.deliveryOwner?.usesObstacleSpeechSlot == true || measuredWarning
-        if (!admission.lifecycleCurrent(generation) || startIsCurrent?.invoke() == false ||
-            (measuredWarning && action.deliveryOwner == null) ||
-            !isFeedbackActionStillDeliverable(action, submittedCapture)) {
+        val entryBlock = when {
+            !admission.lifecycleCurrent(generation) -> "LIFECYCLE_RETIRED"
+            startIsCurrent?.invoke() == false -> "SOURCE_RECEIPT_RETIRED"
+            measuredWarning && action.deliveryOwner == null -> "NO_DELIVERY_OWNER"
+            else -> null
+        }
+        if (entryBlock != null || !isFeedbackActionStillDeliverable(action, submittedCapture, traceBlock = traceAdmission)) {
+            if (entryBlock != null) traceAdmission?.invoke(entryBlock)
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             return
         }
@@ -355,13 +394,18 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             return
         }
         if (obstacleSpeech && output.currentActor()?.isMappedTurnPending() == true) {
+            traceAdmission?.invoke("MAPPED_TURN_PENDING")
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             return
         }
         // A rejected replacement proposal must leave the accepted old waveform's timer intact.
         if (action.replacesDeliveryOwner == null) cancelPendingFeedbackTerminalResolution()
-        if (!feedbackPolicy.claimFeedbackDelivery(action, policyEvaluatedAtMs, scheduler.nowMs())) return
+        if (!feedbackPolicy.claimFeedbackDelivery(action, policyEvaluatedAtMs, scheduler.nowMs())) {
+            traceAdmission?.invoke("DELIVERY_CLAIM_REJECTED")
+            return
+        }
         if (!feedbackPolicy.hasClaimedFeedbackDelivery(action)) {
+            traceAdmission?.invoke("DELIVERY_CLAIM_RETIRED")
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             return
         }
@@ -376,11 +420,21 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 feedbackPolicy.hasClaimedFeedbackDelivery(action)
         }
         val outputCurrent: () -> Boolean = {
-            completionCurrent() && (measuredSpeechAccepted || startIsCurrent?.invoke() != false) &&
-                isFeedbackActionStillDeliverable(action, submittedCapture, measuredSpeechAccepted) &&
-                (action.level != MessageLevel.INFO || !output.guidanceVoiceInputActive()) &&
-                (!obstacleSpeech || ((obstacleActor == null || output.currentActor() === obstacleActor) &&
-                    feedbackPolicy.obstacleSpeechAllowed(scheduler.nowMs())))
+            when {
+                !completionCurrent() -> { traceAdmission?.invoke("DELIVERY_OWNER_RETIRED"); false }
+                !measuredSpeechAccepted && startIsCurrent?.invoke() == false -> {
+                    traceAdmission?.invoke("SOURCE_RECEIPT_RETIRED"); false
+                }
+                !isFeedbackActionStillDeliverable(action, submittedCapture, measuredSpeechAccepted, traceAdmission) -> false
+                action.level == MessageLevel.INFO && output.guidanceVoiceInputActive() -> false
+                obstacleSpeech && obstacleActor != null && output.currentActor() !== obstacleActor -> {
+                    traceAdmission?.invoke("OUTPUT_ACTOR_REPLACED"); false
+                }
+                obstacleSpeech && !feedbackPolicy.obstacleSpeechAllowed(scheduler.nowMs()) -> {
+                    traceAdmission?.invoke("OBSTACLE_COOLDOWN"); false
+                }
+                else -> true
+            }
         }
         val cancelDelivery: () -> Unit = {
             scheduler.runOnUiThread {
@@ -419,6 +473,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 // warning's lifetime. Adopt the accepted capture before the companion vibration.
                 onSpeechAccepted = { measuredSpeechAccepted = measuredWarning },
                 onSpeechCompleted = {
+                    trace?.invoke("tts_callback", "COMPLETED")
                     scheduler.runOnUiThread {
                         if (completionCurrent()) {
                             confirmFeedbackDelivery(action, policyEvaluatedAtMs, outputCompleted = true)
@@ -428,6 +483,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     }
                 },
                 onSpeechFailed = {
+                    trace?.invoke("tts_callback", "FAILED")
                     scheduler.runOnUiThread {
                         if (!completionCurrent()) {
                             cancelDelivery()
@@ -446,7 +502,10 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                         }
                     }
                 },
-                onSpeechCancelled = cancelDelivery,
+                onSpeechCancelled = {
+                    trace?.invoke("tts_callback", "CANCELLED")
+                    cancelDelivery()
+                },
                 distanceAfterWarning = distance@{
                     // The supplemental alert does not claim a surface distance. A structured
                     // hazard can retain its fresh, independently validated distance continuation.
@@ -483,8 +542,10 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                             current.distanceBriefingFor(action, scheduler.nowMs()) == text
                     }
                 },
+                outputTrace = trace,
             )
             vibrationAccepted = dispatch.vibrationAccepted
+            trace?.invoke("tts_submission", dispatch.speech.name)
             if (dispatch.speech != NavigationSpeechDispatchResult.ACCEPTED && !cancelled) {
                 if (vibrationAccepted) {
                     scheduleFeedbackTerminalResolution(
@@ -546,7 +607,12 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         action: FeedbackAction,
         measuredCapture: MeasuredWarningCapture? = null,
         measuredSpeechAccepted: Boolean = false,
+        traceBlock: ((String) -> Unit)? = null,
     ): Boolean {
+        fun blocked(reason: String): Boolean {
+            traceBlock?.invoke(reason)
+            return false
+        }
         val current = latestFeedbackDeliveryState
         val nowMs = scheduler.nowMs()
         val measuredWarning = action.isMeasuredProximityWarning()
@@ -554,11 +620,12 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             action.reason == "fresh_metric_path_guidance" ||
             action.reason == "fresh_qualitative_depth_caution"
         if (requiresRuntimeSafetyPermission) {
-            val epoch = admission.runtimeEpochOrNull() ?: return false
+            val epoch = admission.runtimeEpochOrNull() ?: return blocked("NO_RUNTIME_EPOCH")
             val decision = admission.evaluateSafety(nowMs)
             val safetyAllowed = if (measuredWarning) decision.permitsMeasuredProximityWarning(epoch)
             else decision.epoch == epoch && decision.safetyOutputsAllowed
-            if (!admission.runtimeEpochCurrent(epoch) || !safetyAllowed) return false
+            if (!admission.runtimeEpochCurrent(epoch)) return blocked("RUNTIME_EPOCH_RETIRED")
+            if (!safetyAllowed) return blocked(decision.disposition.name)
         }
         if (feedbackPolicy.proximityOnly && !measuredWarning && action.level >= MessageLevel.CAUTION) {
             val source = current.distanceOutputsByDeliveryKey[action.deliveryKey] ?: return false
@@ -567,20 +634,21 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 !admission.screenCenterAllows(source)) return false
         }
         if (measuredWarning) {
-            val capture = measuredCapture ?: return false
+            val capture = measuredCapture ?: return blocked("NO_MEASUREMENT_CAPTURE")
             val source = capture.source
             if (!feedbackPolicy.proximityOnly || !source.isMeasuredProximityWarning() ||
-                source.trackId != action.trackId || source.measuredProximityRejection(nowMs) != null ||
-                !admission.screenCenterAllows(source) ||
-                !admission.runtimeEpochCurrent(capture.scope.epoch) ||
-                admission.runtimeEpochOrNull() != capture.scope.epoch ||
-                !admission.measuredCaptureScopeCurrent(capture.scope) ||
-                current.producerScope?.sameRuntimeProducer(capture.scope) == false) return false
+                source.trackId != action.trackId) return blocked("MEASUREMENT_NOT_WARNING")
+            source.measuredProximityRejection(nowMs)?.let { return blocked(it.name) }
+            if (!admission.screenCenterAllows(source)) return blocked("OUTSIDE_CENTER")
+            if (!admission.runtimeEpochCurrent(capture.scope.epoch) ||
+                admission.runtimeEpochOrNull() != capture.scope.epoch) return blocked("MEASUREMENT_EPOCH_RETIRED")
+            if (!admission.measuredCaptureScopeCurrent(capture.scope) ||
+                current.producerScope?.sameRuntimeProducer(capture.scope) == false) return blocked("MEASUREMENT_SCOPE_BLOCKED")
             if (!measuredSpeechAccepted && current.distanceOutputsByDeliveryKey[action.deliveryKey]
-                    ?.isSameWarningMeasurement(source) != true) return false
+                    ?.isSameWarningMeasurement(source) != true) return blocked("MEASUREMENT_REPLACED")
             if (action.trackId.startsWith("unknown:")) {
-                val originalBatch = capture.independentBatch ?: return false
-                if (!admission.unknownFeedbackTrackIsCurrent(action.trackId)) return false
+                val originalBatch = capture.independentBatch ?: return blocked("NO_FASTSAM_BATCH")
+                if (!admission.unknownFeedbackTrackIsCurrent(action.trackId)) return blocked("FASTSAM_TRACK_RETIRED")
                 if (!measuredSpeechAccepted && admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
                         batch.sourceEpoch == capture.scope.epoch && batch.isFreshAt(nowMs) &&
                             batch.sharesCaptureWith(originalBatch) && batch.outputs.any { output ->
@@ -589,7 +657,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                                     output.trackId == source.trackId && output.source == source.source &&
                                     output.riskDistanceM == source.riskDistanceM && output.isMeasuredProximityWarning()
                             }
-                    }) return false
+                    }) return blocked("FASTSAM_BATCH_RETIRED")
             }
         }
         if (!measuredWarning && action.trackId.startsWith("unknown:") &&
@@ -605,11 +673,14 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         } else {
             admission.deviceGateAllowsAlerts()
         }
-        return nowMs <= action.validUntilMs &&
-            (measuredSpeechAccepted || action.deliveryKey in current.activeFeedbackDeliveryKeys) &&
-            current.deviceGateAllowsAlerts &&
-            current.observedAtMs <= nowMs &&
-            currentDeliveryGateAllowsAlerts
+        return when {
+            nowMs > action.validUntilMs -> blocked("ACTION_EXPIRED")
+            !measuredSpeechAccepted && action.deliveryKey !in current.activeFeedbackDeliveryKeys -> blocked("ACTION_NOT_ACTIVE")
+            !current.deviceGateAllowsAlerts -> blocked("FRAME_DEVICE_GATE_BLOCKED")
+            current.observedAtMs > nowMs -> blocked("FRAME_CLOCK_INVALID")
+            !currentDeliveryGateAllowsAlerts -> blocked("CURRENT_DEVICE_GATE_BLOCKED")
+            else -> true
+        }
     }
 
     private fun TrackedObjectDepth.isSameWarningMeasurement(other: TrackedObjectDepth): Boolean =
