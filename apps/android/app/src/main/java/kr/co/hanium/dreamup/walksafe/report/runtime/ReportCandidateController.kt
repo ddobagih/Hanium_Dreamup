@@ -413,8 +413,8 @@ internal class ReportCandidateController(
     /** First on-screen action: evaluate the exact capture and stage a disclosure, never a save. */
     fun requestStationaryReport(
         epoch: WalkRuntimeEpoch,
-        input: AndroidReportCandidateInput,
-        imageJpeg: ByteArray,
+        metadata: StationaryReportMetadata,
+        still: StationaryReportCapture.Result.Ready,
     ): String {
         if (!queueEnabled) return rejectStationaryReport("queue_disabled")
         if (authority.sensitiveStorageBlocked()) return rejectStationaryReport("sensitive_storage")
@@ -430,24 +430,20 @@ internal class ReportCandidateController(
             }
             return publishPendingStationaryReportStatus(pending)
         }
-        if (input.reporterUserId != binding.context.reporterId) return rejectStationaryReport("reporter_changed")
-        val captureElapsed = input.capturedAtElapsedRealtimeMs?.takeIf { it in 0L..now }
-        val candidate = when (val evaluation = reportCandidatePolicy.evaluate(
-            input.copy(
-                trigger = AndroidReportCandidatePolicy.TRIGGER_ON_SCREEN,
-                requestElapsedRealtimeMs = now,
-                detectionAgeMs = captureElapsed?.let { now - it },
-            ),
-        )) {
+        if (still.facts.reporterActorId != binding.context.reporterId) return rejectStationaryReport("reporter_changed")
+        if (still.facts.walkEpoch != epoch || still.facts.accountGeneration != binding.session.backendAccountGeneration) {
+            return rejectStationaryReport("stationary_mode_changed")
+        }
+        val candidate = when (val evaluation = reportCandidatePolicy.evaluateStationary(metadata, still, now)) {
             is AndroidReportCandidateResult.Ready -> evaluation.candidate
             is AndroidReportCandidateResult.Rejected ->
                 return rejectStationaryReport("candidate_${evaluation.reason.diagnosticCode}")
         }
-        if (!imageValidator(imageJpeg)) return rejectStationaryReport("image_undecodable")
+        if (!imageValidator(still.jpeg)) return rejectStationaryReport("image_undecodable")
         if (stationaryReportBindingOrNull(epoch) != binding) {
             return rejectStationaryReport("confirmation_context_changed")
         }
-        if (!stageExplicitReport(candidate, imageJpeg, input.capturedAtMs, binding.context, now)) {
+        if (!stageExplicitReport(candidate, still.jpeg, still.capturedAtMs, binding.context, now)) {
             return rejectStationaryReport("explicit_payload_freeze_failed")
         }
         pendingStationaryReport = binding

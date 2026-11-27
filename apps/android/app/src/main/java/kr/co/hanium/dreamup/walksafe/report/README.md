@@ -7,9 +7,11 @@
 - 전송 class는 공통 `damaged_tactile_block`(모델 class: `custom_tactile`·`unified_walksafe`의
   `damaged_tactile_block`, `walkmate_21cls`의 손상 선형 ID 1·손상 점형 ID 3)
 - model key는 `custom_tactile`, `unified_walksafe`, `walkmate_21cls`
-- fresh metric depth와 Device Gate PASS
+- Device Gate PASS, trusted GPS와 report JPEG
+- 보행 프레임에서 만든 신고(`auto`·기존 보행 중 직접 요청)는 fresh metric depth와 기존 좌표 검증을 요구한다.
+- 별도 **점자블록 신고 촬영**은 보행을 일시정지하고 정지 상태의 ARCore RGB 사진과 같은 이미지의 손상 인식을 사용한다.
+  Depth를 초기화하거나 수집하지 않으며 거리·Depth 필드는 전송하지 않는다. 이때 `bbox_coordinate_space`는 사진의 `camera_image_normalized`다.
 - 자동 trigger는 서로 다른 완료 추론 3개, 700ms 안정성, detection confidence 0.70 이상을 모두 충족
-- trusted GPS와 report JPEG
 - 검증된 첫 실행 actor binding에서 유도되고 활성 Gateway session actor와 일치하는 `reporter_user_id`
 
 `AndroidReportCandidatePolicy`가 allowlist metadata를 만들고 `AndroidReportUploader`가 `metadata`와 `image` part를 전송한다. 자동 신고 성공 후 같은 named actor/class의 실제 GPS 25m 반경에는 10분 cooldown을 적용한다. 성공 cooldown만 app-private preferences에 저장해 Activity/process 재생성 후 복원하고, 만료 정리와 최대 512개 제한을 적용한다. cell 경계와 tracker ID 변경으로 우회하지 않는다. 직접 신고(`voice`·`on_screen`)는 cooldown과 자동

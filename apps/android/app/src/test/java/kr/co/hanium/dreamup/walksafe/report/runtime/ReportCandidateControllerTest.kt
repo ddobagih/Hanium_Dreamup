@@ -6,15 +6,11 @@ import kr.co.hanium.dreamup.walksafe.network.*
 import kr.co.hanium.dreamup.walksafe.session.*
 import kr.co.hanium.dreamup.walksafe.device.DeviceGateState
 import kr.co.hanium.dreamup.walksafe.device.WalkSessionDeviceResourceSnapshot
-import kr.co.hanium.dreamup.walksafe.depth.DepthConfidenceBreakdown
-import kr.co.hanium.dreamup.walksafe.depth.DepthSource
-import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
-import kr.co.hanium.dreamup.walksafe.depth.Point2
+import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
-import kr.co.hanium.dreamup.walksafe.depth.Trend
-import kr.co.hanium.dreamup.walksafe.depth.UserFacingDepth
 import kr.co.hanium.dreamup.walksafe.navigation.TrustedLocation
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.ReportFrameCaptureFacts
 import kr.co.hanium.dreamup.walksafe.navigation.TactileSnapshotFrameResult
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 import kr.co.hanium.dreamup.walksafe.inference.TwoModelRuntimeConfig
@@ -186,9 +182,14 @@ class ReportCandidateControllerTest {
         assertEquals("on_screen", metadata.getString("trigger"))
         assertFalse(metadata.getBoolean("auto_reported"))
         assertEquals(ACTOR, metadata.getString("reporter_user_id"))
-        assertEquals("stationary-capture", metadata.getString("trace_id"))
+        assertEquals("still-1050000000", metadata.getString("trace_id"))
         assertEquals(100L, metadata.getLong("detection_age_ms"))
         assertEquals(37.0, metadata.getJSONObject("gps").getDouble("latitude"), 0.0)
+        assertEquals("camera_image_normalized", metadata.getString("bbox_coordinate_space"))
+        for (key in listOf("distance_m", "distance_source", "distance_confidence", "depth_sample_count",
+            "depth_valid_sample_ratio", "depth_coordinate_space", "coordinate_gate_status")) {
+            assertFalse("metadata contained $key", metadata.has(key))
+        }
         assertEquals(ReportQueuePriority.EXPLICIT, f.queuedReport?.priority)
         assertEquals(ACTOR, f.queuedReport?.reporterActorId)
         assertEquals(WALK, f.queuedReport?.walkSessionId)
@@ -248,12 +249,17 @@ class ReportCandidateControllerTest {
         assertNull(unconsented.delivered)
 
         val f = Fixture().stationaryReady()
-        val input = f.stationaryInput()
-        assertEquals("reportCandidate=blocked:reporter_changed", f.requestStationary(input.copy(reporterUserId = "walker-2")))
-        assertEquals("reportCandidate=blocked:candidate_coordinate_gate", f.requestStationary(input.copy(coordinateGateStatus = null)))
-        assertEquals("reportCandidate=blocked:candidate_location_untrusted", f.requestStationary(input.copy(location = null)))
+        val still = f.stationaryStill()
+        assertEquals("reportCandidate=blocked:reporter_changed", f.requestStationary(still.copy(
+            facts = still.facts.copy(reporterActorId = "walker-2"))))
+        assertEquals("reportCandidate=blocked:stationary_mode_changed", f.requestStationary(still.copy(
+            facts = still.facts.copy(accountGeneration = 8L))))
+        assertEquals("reportCandidate=blocked:candidate_bbox_invalid", f.requestStationary(still.copy(
+            detection = still.detection.copy(bboxNorm = RectNorm(.9f, .3f, .4f, .2f)))))
+        assertEquals("reportCandidate=blocked:candidate_location_untrusted", f.requestStationary(still.copy(
+            facts = still.facts.copy(trustedLocation = null))))
         f.elapsed += AndroidReportCandidatePolicy.REPORT_MAX_DETECTION_AGE_MS
-        assertEquals("reportCandidate=blocked:candidate_detection_age", f.requestStationary(input))
+        assertEquals("reportCandidate=blocked:candidate_detection_age", f.requestStationary(still))
         assertNull(f.delivered)
         assertFalse(f.events.contains("queue"))
     }
@@ -371,52 +377,19 @@ class ReportCandidateControllerTest {
             safety = false
             metricCurrent = false
         }
-        fun requestStationary(input: AndroidReportCandidateInput = stationaryInput()): String =
-            controller.requestStationaryReport(epoch, input, image)
-        fun stationaryInput() = AndroidReportCandidateInput(
-            depth = TrackedObjectDepth(
-                frameId = 1L,
-                timestampMs = 900L,
-                trackId = "stationary-detection",
-                className = "damaged_tactile_block",
-                detectionConfidence = 0.9f,
-                bboxNorm = RectNorm(0.2f, 0.3f, 0.4f, 0.2f),
-                polygonNorm = emptyList(),
-                maskAreaNorm = 0.08f,
-                centerNorm = Point2(0.4f, 0.4f),
-                bottomContactNorm = null,
-                source = DepthSource.ARCORE_RAW_DEPTH,
-                zDistanceM = 1.1f,
-                rayDistanceM = null,
-                groundDistanceM = null,
-                riskDistanceM = 1.0f,
-                validSampleCount = 40,
-                validSampleRatio = 0.8f,
-                depthMedianM = 1.1f,
-                depthP20M = 1.0f,
-                depthIqrM = 0.1f,
-                trend = Trend.STABLE,
-                approachScore = 0f,
-                approachSpeedMps = null,
-                timeToCollisionMs = null,
-                confidence = DepthConfidenceBreakdown(1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f),
-                userFacing = UserFacingDepth(null, MessageLevel.NONE, null),
-            ),
-            location = TrustedLocation(37.0, 127.0, 8f, 800L),
+        fun requestStationary(still: StationaryReportCapture.Result.Ready = stationaryStill()): String =
+            controller.requestStationaryReport(epoch, StationaryReportMetadata(
+                sourceModel = "android/custom_tactile", threshold = 0.35f, sourceCommit = "unverified",
+                deviceGateAllowsReports = true,
+            ), still)
+        fun stationaryStill() = StationaryReportCapture.Result.Ready(
+            frameId = 1_050_000_000L,
+            detection = DetectionCandidate("damaged_tactile_block", 0.6f, RectNorm(0.2f, 0.3f, 0.4f, 0.2f),
+                rawYoloClassId = 1),
             modelKey = "custom_tactile",
-            sourceModel = "android/custom_tactile",
-            runtimeMode = "android",
-            modelConfigSha256 = null,
-            modelVersion = null,
-            sourceCommit = "unverified",
-            threshold = 0.35f,
+            jpeg = image,
             capturedAtMs = 900L,
-            requestElapsedRealtimeMs = 900L,
-            reporterUserId = ACTOR,
-            traceId = "stationary-capture",
-            deviceGateAllowsReports = true,
-            coordinateGateStatus = "pass",
-            capturedAtElapsedRealtimeMs = 900L,
+            facts = ReportFrameCaptureFacts(900L, TrustedLocation(37.0, 127.0, 8f, 800L), ACTOR, 7L, epoch),
         )
         fun publish() {
             val operation = requireNotNull(GatewaySessionProcessCoordinator.beginOperation())

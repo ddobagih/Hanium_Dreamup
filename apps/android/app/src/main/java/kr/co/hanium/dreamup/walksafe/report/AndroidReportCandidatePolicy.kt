@@ -3,6 +3,7 @@ package kr.co.hanium.dreamup.walksafe.report
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.depth.DepthSource
 import kr.co.hanium.dreamup.walksafe.depth.DepthAvailability
+import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.navigation.LocationTrustConfig
 import kr.co.hanium.dreamup.walksafe.navigation.LocationTrustPolicy
 import kr.co.hanium.dreamup.walksafe.navigation.TrustedLocation
@@ -38,6 +39,20 @@ data class AndroidReportCandidateInput(
     val loadedModelKey: String? = null,
     val modelLoadReason: String? = null,
     val capturedAtElapsedRealtimeMs: Long? = null,
+)
+
+/** Non-image facts for a still; the photo itself owns the model key, location, actor and clocks. */
+internal data class StationaryReportMetadata(
+    val sourceModel: String,
+    val threshold: Float,
+    val sourceCommit: String,
+    val deviceGateAllowsReports: Boolean,
+    val modelConfigSha256: String? = null,
+    val modelVersion: String? = null,
+    val apkSha256: String? = null,
+    val fallbackUsed: Boolean? = null,
+    val loadedModelKey: String? = null,
+    val modelLoadReason: String? = null,
 )
 
 data class AndroidReportCandidate(
@@ -89,20 +104,21 @@ class AndroidReportCandidatePolicy {
     fun evaluate(input: AndroidReportCandidateInput): AndroidReportCandidateResult {
         fun rejected(reason: AndroidReportCandidateRejection) =
             AndroidReportCandidateResult.Rejected(reason)
-        reportEvidenceRejectionOrNull(input)?.let { return rejected(it) }
+        val depth = input.depth
+        reportEvidenceRejectionOrNull(input, depth)?.let { return rejected(it) }
         if (!input.deviceGateAllowsReports) {
             return rejected(AndroidReportCandidateRejection.DEVICE_GATE_BLOCKED)
         }
-        if (!isReportableDamageClass(input.depth.className)) {
+        if (!isReportableDamageClass(depth.className)) {
             return rejected(AndroidReportCandidateRejection.CLASS_NOT_REPORTABLE)
         }
         if (input.trigger !in ALLOWED_TRIGGERS) {
             return rejected(AndroidReportCandidateRejection.TRIGGER_NOT_ALLOWED)
         }
-        if (input.trigger == TRIGGER_AUTO && !isStableAutomaticDetection(input.depth)) {
+        if (input.trigger == TRIGGER_AUTO && !isStableAutomaticDetection(depth)) {
             return rejected(AndroidReportCandidateRejection.AUTOMATIC_TRACK_UNSTABLE)
         }
-        if (input.trigger == TRIGGER_AUTO && !isAutomaticConfidenceAllowed(input.depth.detectionConfidence)) {
+        if (input.trigger == TRIGGER_AUTO && !isAutomaticConfidenceAllowed(depth.detectionConfidence)) {
             return rejected(AndroidReportCandidateRejection.AUTOMATIC_CONFIDENCE_LOW)
         }
         val modelKey = input.modelKey?.takeIf { it in ALLOWED_MODEL_KEYS }
@@ -116,47 +132,26 @@ class AndroidReportCandidatePolicy {
             input.requestElapsedRealtimeMs - captureElapsed > REPORT_MAX_DETECTION_AGE_MS ||
             input.location?.elapsedRealtimeMs?.let { it < 0L || it > captureElapsed } != false
         ) return rejected(AndroidReportCandidateRejection.LOCATION_UNTRUSTED)
-        val location = LocationTrustPolicy.freshOrNull(
-            location = input.location,
-            nowElapsedRealtimeMs = input.requestElapsedRealtimeMs,
-            config = REPORT_LOCATION_CONFIG,
-        )?.takeIf { location ->
-            location.latitude.isFinite() && location.latitude in -90.0..90.0 &&
-                location.longitude.isFinite() && location.longitude in -180.0..180.0 &&
-                location.accuracyM.isFinite() && location.accuracyM >= 0f &&
-                location.accuracyM <= REPORT_LOCATION_CONFIG.maxAccuracyM
-        } ?: return rejected(AndroidReportCandidateRejection.LOCATION_UNTRUSTED)
+        val location = freshReportLocation(input.location, input.requestElapsedRealtimeMs)
+            ?: return rejected(AndroidReportCandidateRejection.LOCATION_UNTRUSTED)
         val threshold = input.threshold
             ?: return rejected(AndroidReportCandidateRejection.THRESHOLD_MISSING)
         val sourceModel = input.sourceModel?.takeIf { it.isNotBlank() }
             ?: return rejected(AndroidReportCandidateRejection.SOURCE_MODEL_MISSING)
-        val modelClassId = REPORT_CLASS_IDS[modelKey]?.get(input.depth.className)
+        val modelClassId = REPORT_CLASS_IDS[modelKey]?.get(depth.className)
             ?: return rejected(AndroidReportCandidateRejection.MODEL_CLASS_UNMAPPED)
-        if (input.sourceCommit != "unverified" && !SOURCE_COMMIT_PATTERN.matches(input.sourceCommit)) {
+        if (!isValidSourceCommit(input.sourceCommit)) {
             return rejected(AndroidReportCandidateRejection.SOURCE_COMMIT_INVALID)
         }
 
-        val metadata = JSONObject()
-            .put("schema_version", "detect.v2")
-            .put("source", "android")
-            .put("model_key", modelKey)
-            .put("source_model", sourceModel)
-            .put("model_class_id", modelClassId)
-            .put("class_name", DAMAGED_TACTILE_BLOCK)
-            .put("category", "tactile_damage")
-            .put("confidence", input.depth.detectionConfidence.coerceIn(0f, 1f).toDouble())
-            .put("bbox", input.depth.bboxNorm.toJson())
-            .put("distance_m", input.depth.riskDistanceM?.toDouble())
+        val metadata = captureMetadata(modelKey, sourceModel, modelClassId, depth.detectionConfidence, depth.bboxNorm,
+            threshold, input.capturedAtMs, detectionAgeMs, location)
+            .put("distance_m", depth.riskDistanceM?.toDouble())
             .put("distance_source", "sensor_depth")
-            .put("distance_confidence", input.depth.confidence.finalScore.coerceIn(0f, 1f).toDouble())
+            .put("distance_confidence", depth.confidence.finalScore.toDouble())
             .put("coordinate_gate_status", input.coordinateGateStatus)
-            .put("threshold_used", threshold.coerceIn(0f, 1f).toDouble())
-            .put("captured_at", input.capturedAtMs.timestampMsToIsoUtc())
-            .put("detection_age_ms", detectionAgeMs)
-            .put("depth_sample_count", input.depthSampleCount ?: input.depth.validSampleCount)
-            .put("depth_valid_sample_ratio", input.depthValidSampleRatio ?: input.depth.validSampleRatio.toDouble())
-            .put("gps", location.toGpsJson())
-            .put("location_kind", LOCATION_KIND_CAPTURE_DEVICE)
+            .put("depth_sample_count", input.depthSampleCount ?: depth.validSampleCount)
+            .put("depth_valid_sample_ratio", input.depthValidSampleRatio ?: depth.validSampleRatio.toDouble())
             .put("heading", input.heading?.normalizedHeading()?.toDouble())
             .put("trigger", input.trigger)
             .put("auto_reported", input.trigger == "auto")
@@ -172,12 +167,84 @@ class AndroidReportCandidatePolicy {
             .put("fallback_used", input.fallbackUsed == true)
             .put("loaded_model_key", input.loadedModelKey)
             .put("model_load_reason", input.modelLoadReason)
-        return AndroidReportCandidateResult.Ready(
-            AndroidReportCandidate(metadata = metadata, reason = "damage_only_android_candidate"),
-        )
+        return ready(metadata)
     }
 
-    private fun kr.co.hanium.dreamup.walksafe.depth.RectNorm.toJson(): JSONObject {
+    internal fun evaluateStationary(
+        metadata: StationaryReportMetadata,
+        still: StationaryReportCapture.Result.Ready,
+        nowElapsedRealtimeMs: Long,
+    ): AndroidReportCandidateResult {
+        fun rejected(reason: AndroidReportCandidateRejection) = AndroidReportCandidateResult.Rejected(reason)
+        if (!metadata.deviceGateAllowsReports) return rejected(AndroidReportCandidateRejection.DEVICE_GATE_BLOCKED)
+        val detection = still.detection
+        if (!hasValidReportBox(detection.bboxNorm)) return rejected(AndroidReportCandidateRejection.BBOX_INVALID)
+        if (!detection.detectionConfidence.isReportUnitValue() || !metadata.threshold.isReportUnitValue()) {
+            return rejected(AndroidReportCandidateRejection.NUMBER_INVALID)
+        }
+        val classes = REPORT_CLASS_IDS[still.modelKey] ?: return rejected(AndroidReportCandidateRejection.MODEL_NOT_ALLOWED)
+        val classId = classes[detection.className]?.takeIf { it == detection.rawYoloClassId }
+            ?: return rejected(AndroidReportCandidateRejection.MODEL_CLASS_UNMAPPED)
+        val captureElapsed = still.facts.capturedAtElapsedRealtimeMs
+        val ageMs = nowElapsedRealtimeMs - captureElapsed
+        if (captureElapsed < 0L || nowElapsedRealtimeMs < captureElapsed || ageMs > REPORT_MAX_DETECTION_AGE_MS) {
+            return rejected(AndroidReportCandidateRejection.DETECTION_AGE_INVALID)
+        }
+        val location = freshReportLocation(still.facts.trustedLocation, nowElapsedRealtimeMs)
+            ?.takeIf { it.elapsedRealtimeMs in 0L..captureElapsed }
+            ?: return rejected(AndroidReportCandidateRejection.LOCATION_UNTRUSTED)
+        if (metadata.sourceModel.isBlank()) return rejected(AndroidReportCandidateRejection.SOURCE_MODEL_MISSING)
+        if (!isValidSourceCommit(metadata.sourceCommit)) return rejected(AndroidReportCandidateRejection.SOURCE_COMMIT_INVALID)
+        return ready(captureMetadata(still.modelKey, metadata.sourceModel, classId, detection.detectionConfidence,
+            detection.bboxNorm, metadata.threshold, still.capturedAtMs, ageMs, location)
+            .put("trigger", TRIGGER_ON_SCREEN)
+            .put("auto_reported", false)
+            .put("reporter_user_id", still.facts.reporterActorId)
+            .put("trace_id", "still-${still.frameId}")
+            .put("bbox_coordinate_space", "camera_image_normalized")
+            .put("runtime_mode", "android")
+            .put("apk_sha256", metadata.apkSha256)
+            .put("model_config_sha256", metadata.modelConfigSha256)
+            .put("android_model_version", metadata.modelVersion)
+            .put("source_commit", metadata.sourceCommit)
+            .put("fallback_used", metadata.fallbackUsed == true)
+            .put("loaded_model_key", metadata.loadedModelKey)
+            .put("model_load_reason", metadata.modelLoadReason))
+    }
+
+    private fun captureMetadata(
+        modelKey: String, sourceModel: String, classId: Int, confidence: Float, box: RectNorm,
+        threshold: Float, capturedAtMs: Long, ageMs: Long, location: TrustedLocation,
+    ): JSONObject = JSONObject()
+        .put("schema_version", "detect.v2")
+        .put("source", "android")
+        .put("model_key", modelKey)
+        .put("source_model", sourceModel)
+        .put("model_class_id", classId)
+        .put("class_name", DAMAGED_TACTILE_BLOCK)
+        .put("category", "tactile_damage")
+        .put("confidence", confidence.toDouble())
+        .put("bbox", box.toJson())
+        .put("threshold_used", threshold.toDouble())
+        .put("captured_at", capturedAtMs.timestampMsToIsoUtc())
+        .put("detection_age_ms", ageMs)
+        .put("gps", location.toGpsJson())
+        .put("location_kind", LOCATION_KIND_CAPTURE_DEVICE)
+
+    private fun ready(metadata: JSONObject) =
+        AndroidReportCandidateResult.Ready(AndroidReportCandidate(metadata, reason = "damage_only_android_candidate"))
+
+    private fun isValidSourceCommit(commit: String): Boolean =
+        commit == "unverified" || SOURCE_COMMIT_PATTERN.matches(commit)
+
+    private fun freshReportLocation(location: TrustedLocation?, nowElapsedRealtimeMs: Long): TrustedLocation? =
+        LocationTrustPolicy.freshOrNull(location, nowElapsedRealtimeMs, REPORT_LOCATION_CONFIG)?.takeIf {
+            it.latitude.isFinite() && it.latitude in -90.0..90.0 &&
+                it.longitude.isFinite() && it.longitude in -180.0..180.0 &&
+                it.accuracyM.isFinite() && it.accuracyM in 0f..REPORT_LOCATION_CONFIG.maxAccuracyM
+        }
+
+    private fun RectNorm.toJson(): JSONObject {
         return JSONObject()
             .put("x", x.toDouble())
             .put("y", y.toDouble())
@@ -287,11 +354,11 @@ class AndroidReportCandidatePolicy {
 /** Validate evidence before JSON construction can normalize or throw on malformed inputs. */
 private fun reportEvidenceRejectionOrNull(
     input: AndroidReportCandidateInput,
+    depth: TrackedObjectDepth,
 ): AndroidReportCandidateRejection? {
     if (input.coordinateGateStatus != "pass") {
         return AndroidReportCandidateRejection.COORDINATE_GATE_NOT_PASSED
     }
-    val depth = input.depth
     // Android's existing sensor-depth providers only; do not admit inferred or new sources.
     if (depth.source != DepthSource.ARCORE_RAW_DEPTH && depth.source != DepthSource.ARCORE_FULL_DEPTH) {
         return AndroidReportCandidateRejection.DEPTH_SOURCE_NOT_SENSOR
@@ -307,17 +374,16 @@ private fun reportEvidenceRejectionOrNull(
     if (validUntil != null && input.requestElapsedRealtimeMs > validUntil) {
         return AndroidReportCandidateRejection.DEPTH_EXPIRED
     }
-    return if (hasValidReportNumbers(input)) {
+    return if (hasValidReportNumbers(input, depth)) {
         null
-    } else if (!hasValidReportBox(input)) {
+    } else if (!hasValidReportBox(depth.bboxNorm)) {
         AndroidReportCandidateRejection.BBOX_INVALID
     } else {
         AndroidReportCandidateRejection.NUMBER_INVALID
     }
 }
 
-private fun hasValidReportNumbers(input: AndroidReportCandidateInput): Boolean {
-    val depth = input.depth
+private fun hasValidReportNumbers(input: AndroidReportCandidateInput, depth: TrackedObjectDepth): Boolean {
     val threshold = input.threshold ?: return false
     val confidence = depth.confidence
     if (!listOf(
@@ -339,11 +405,12 @@ private fun hasValidReportNumbers(input: AndroidReportCandidateInput): Boolean {
     val sampleCount = input.depthSampleCount ?: depth.validSampleCount
     val sampleRatio = input.depthValidSampleRatio ?: depth.validSampleRatio
     if (sampleCount < 0 || !sampleRatio.isFinite() || sampleRatio !in 0f..1f) return false
-    return hasValidReportBox(input)
+    return hasValidReportBox(depth.bboxNorm)
 }
 
-private fun hasValidReportBox(input: AndroidReportCandidateInput): Boolean {
-    val box = input.depth.bboxNorm
+private fun Float.isReportUnitValue(): Boolean = isFinite() && this in 0f..1f
+
+private fun hasValidReportBox(box: RectNorm): Boolean {
     return box.x.isFinite() && box.y.isFinite() && box.width.isFinite() && box.height.isFinite() &&
         box.x in 0f..1f && box.y in 0f..1f && box.width > 0f && box.height > 0f &&
         box.width.toDouble() <= 1.0 - box.x.toDouble() &&

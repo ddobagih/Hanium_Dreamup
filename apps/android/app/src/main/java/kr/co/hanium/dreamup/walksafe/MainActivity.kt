@@ -203,6 +203,7 @@ import kr.co.hanium.dreamup.walksafe.ui.UserReportPanel
 import kr.co.hanium.dreamup.walksafe.ui.NativeScreenPresenter
 import kr.co.hanium.dreamup.walksafe.ui.AndroidExplicitReportPresentation
 import kr.co.hanium.dreamup.walksafe.report.StationaryReportCapture
+import kr.co.hanium.dreamup.walksafe.report.StationaryReportMetadata
 import kr.co.hanium.dreamup.walksafe.report.StationaryReportPoseWindow
 import kr.co.hanium.dreamup.walksafe.ui.NativePreviewPresentationReader
 import kr.co.hanium.dreamup.walksafe.ui.NativePreviewPresentationPolicy
@@ -17161,15 +17162,14 @@ private fun performWalkSessionSafetyStopCleanup(
     }
 
     @Volatile private var stationaryReportVenue: StationaryReportVenue? = null
-    private val stationaryReportCapture by lazy { StationaryReportCapture(frameGeometry, SystemClock::elapsedRealtime) }
+    private val stationaryReportCapture by lazy { StationaryReportCapture(SystemClock::elapsedRealtime) }
     private val stationaryReportInferenceInFlight = java.util.concurrent.atomic.AtomicBoolean()
 
     private fun stationaryReportAvailable(): Boolean =
         PRODUCTION_REPORT_QUEUE_CAPACITY_PROFILE != null && isActivityForeground &&
             nativeUiPage == NativeUiPage.GUIDANCE && !walkAreaExitInProgress &&
             !permissionRecoveryGate.blocksAutomaticResourceStart && hasCameraPermission() &&
-            reportPermissionsAllowWork() && postLoginDeviceCheckController.passesFeatureGate() &&
-            postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.METRIC_DISTANCE_GUIDANCE)
+            reportPermissionsAllowWork() && postLoginDeviceCheckController.passesFeatureGate()
 
     private fun updateStationaryReportEntry() {
         val button = nativeScreenPresenter.guidanceBinding().stationaryReportButton
@@ -17284,7 +17284,6 @@ private fun performWalkSessionSafetyStopCleanup(
         try {
             val session = runtimeCameraPlatform.createSession().also { candidate = it }
             val nextProvider = runtimeCameraPlatform.createProvider(session).also { provider = it }
-            check(runtimeCameraPlatform.configureDepth(nextProvider))
             cameraTextureBound = runtimeCameraPlatform.resumeBeforePublish(session)
             arSessionOwner.publish(session, nextProvider, ArSessionPurpose.REPORT)
             candidate = null
@@ -17297,7 +17296,7 @@ private fun performWalkSessionSafetyStopCleanup(
             provider?.let { runCatching(it::close) }
             candidate?.let { failed -> closeRuntimeArSession { failed.close() } }
             mode.capture.isEnabled = false
-            mode.status.text = "실측 거리를 지원하는 신고 카메라를 열지 못했습니다."
+            mode.status.text = "신고 카메라를 열지 못했습니다."
         }
     }
 
@@ -17336,7 +17335,7 @@ private fun performWalkSessionSafetyStopCleanup(
                 mode.status.text = "점자블록을 향한 상태에서 잠시 폰을 움직이지 마세요."
                 cameraReleaseHandler.postDelayed({
                     if (stationaryReportVenue === mode && mode.shot === shot) {
-                        finishStationaryPicture(mode, "정지 상태 또는 같은 장면의 실측 거리를 확인하지 못했습니다.")
+                        finishStationaryPicture(mode, "정지 상태에서 신고 사진을 촬영하지 못했습니다.")
                     }
                 }, 5_000L)
             }
@@ -17375,9 +17374,8 @@ private fun performWalkSessionSafetyStopCleanup(
             val rotation = UprightCameraImage.quarterTurns(basis) ?: return
             val generation = primaryDetectorOwner.projection().frameGeneration
             val geometry = visualGeometryVersion
-            val frozen = stationaryReportCapture.freeze(frame, owned.provider, generation, mode.epoch, geometry, rotation,
-                System.currentTimeMillis(), now, ReportFrameCaptureFacts(now, shot.location, mode.actor, mode.accountGeneration, mode.epoch))
-                ?: return
+            val frozen = stationaryReportCapture.freeze(frame, owned.provider, rotation, System.currentTimeMillis(),
+                ReportFrameCaptureFacts(now, shot.location, mode.actor, mode.accountGeneration, mode.epoch)) ?: return
             if (!stationaryReportInferenceInFlight.compareAndSet(false, true)) return
             shot.analyzing.set(true)
             try {
@@ -17396,7 +17394,7 @@ private fun performWalkSessionSafetyStopCleanup(
                         stationaryReportInferenceInFlight.set(false)
                     }
                     runOnUiThread {
-                        if (current() && stationaryReportIsCurrent(mode)) completeStationaryPicture(mode, result, modelKey)
+                        if (current() && stationaryReportIsCurrent(mode)) completeStationaryPicture(mode, result)
                     }
                 }
             } catch (error: java.util.concurrent.RejectedExecutionException) {
@@ -17413,45 +17411,32 @@ private fun performWalkSessionSafetyStopCleanup(
         }
     }
 
-    private fun completeStationaryPicture(mode: StationaryReportVenue, result: StationaryReportCapture.Result, model: String?) {
+    private fun completeStationaryPicture(mode: StationaryReportVenue, result: StationaryReportCapture.Result) {
         val failure = when (result) {
             StationaryReportCapture.Result.NoDamage -> "신고할 손상 점자블록을 찾지 못했습니다."
-            StationaryReportCapture.Result.DepthUnavailable -> "손상 부위의 실측 거리를 확인하지 못했습니다."
             StationaryReportCapture.Result.Unavailable -> "촬영 결과가 유효하지 않습니다. 다시 촬영해 주세요."
             is StationaryReportCapture.Result.Ready -> null
         }
         if (failure != null) { finishStationaryPicture(mode, failure); return }
-        if (result !is StationaryReportCapture.Result.Ready || model == null) return
-        val snapshot = result.capture.first
-        val image = snapshot.reportImage
-        val fix = snapshot.reportCaptureFacts?.trustedLocation
-        val capturedAtMs = snapshot.capturedAtMs
+        if (result !is StationaryReportCapture.Result.Ready) return
+        val image = result.jpeg
+        val fix = result.facts.trustedLocation
+        val model = result.modelKey
         val source = resolveReportSourceModel(model)
-        val threshold = resolveReportThreshold(model, result.depth.className)
-        if (image == null || fix == null || capturedAtMs == null || source == null || threshold == null) {
-            finishStationaryPicture(mode, "신고 사진 또는 촬영 위치를 확인하지 못했습니다.")
+        val threshold = resolveReportThreshold(model, result.detection.className)
+        if (fix == null || source == null || threshold == null) {
+            finishStationaryPicture(mode, "신고 인식 모델 또는 촬영 위치를 확인하지 못했습니다.")
             return
         }
-        val now = SystemClock.elapsedRealtime()
-        val coordinate = AndroidReportCandidatePolicy.frozenFrameCoordinateGateStatus(result.depth, capturedAtMs,
-            image, result.capture) { visualGeometryVersion }
         val fields = primaryDetectorLifecycleController.metadata()
-        val input = AndroidReportCandidateInput(
-            depth = result.depth, location = fix, modelKey = model, sourceModel = source, runtimeMode = "android",
-            modelConfigSha256 = reportModelConfigSha256, modelVersion = BuildConfig.VERSION_NAME,
+        val metadata = StationaryReportMetadata(
+            sourceModel = source, modelConfigSha256 = reportModelConfigSha256, modelVersion = BuildConfig.VERSION_NAME,
             sourceCommit = BuildConfig.WALKSAFE_SOURCE_COMMIT, threshold = threshold,
-            capturedAtMs = capturedAtMs, requestElapsedRealtimeMs = now,
-            trigger = AndroidReportCandidatePolicy.TRIGGER_ON_SCREEN, reporterUserId = mode.actor,
-            traceId = "${result.depth.frameId}-${result.depth.trackId}",
-            deviceGateAllowsReports = stationaryReportIsCurrent(mode), depthSampleCount = result.depth.validSampleCount,
-            depthValidSampleRatio = result.depth.validSampleRatio,
-            detectionAgeMs = snapshot.capturedAtElapsedRealtimeMs?.let { now - it },
-            coordinateGateStatus = coordinate, apkSha256 = reportApkSha256, fallbackUsed = fields.fallbackUsed,
-            loadedModelKey = fields.loadedModelKey, modelLoadReason = fields.loadReason,
-            capturedAtElapsedRealtimeMs = snapshot.capturedAtElapsedRealtimeMs,
+            deviceGateAllowsReports = stationaryReportIsCurrent(mode), apkSha256 = reportApkSha256,
+            fallbackUsed = fields.fallbackUsed, loadedModelKey = fields.loadedModelKey, modelLoadReason = fields.loadReason,
         )
         mode.shot = null
-        val status = reportCandidateController.requestStationaryReport(mode.epoch, input, image)
+        val status = reportCandidateController.requestStationaryReport(mode.epoch, metadata, result)
         if (status.startsWith("reportCandidate=awaiting:")) {
             mode.photo.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(image, 0, image.size))
             mode.photo.visibility = View.VISIBLE
