@@ -8,6 +8,7 @@ import kr.co.hanium.dreamup.walksafe.depth.UserFacingDepth
 import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyCoordinator
 import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyDecision
 import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyDisposition
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyObservation
 import kr.co.hanium.dreamup.walksafe.feedback.*
 import kr.co.hanium.dreamup.walksafe.navigation.TactileFrameFeedbackActuator
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
@@ -28,6 +29,43 @@ class SupplementalObstacleWarningDeliveryTest {
         } finally {
             safety.close()
         }
+    }
+
+    @Test fun defaultSafetyOwnerAllowsBothMeasuredBoxesEvenWhenSpeechIsBlocked() {
+        val targets = mutableListOf<SelectedMeasuredWarning>()
+        val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, _ -> targets += target }
+        f.runtime.ready()
+        val epoch = requireNotNull(f.epoch)
+        val safety = WalkRuntimeSafetyCoordinator(onSafeStop = {})
+        safety.beginEpoch(epoch)
+        f.safetyDecision = safety::evaluate
+        f.gate = false
+        f.measuredScopeCurrent = false
+        val scope = FeedbackRejectionProducerScope(epoch, 4, 7, geometryVersion = 9L)
+        val yolo = f.measurement()
+        val sam = yolo.copy(className = UnknownObjectFeedbackPolicy.CLASS_NAME, trackId = "unknown:1:7")
+        val batch = requireNotNull(UnknownObjectFeedbackBatch.exactProximity(sam.frameId, sam.timestampMs,
+            f.runtime.now * 1_000_000L, f.runtime.now, epoch, listOf(sam)))
+        fun dispatch(named: TrackedObjectDepth = yolo, independent: List<UnknownObjectFeedbackBatch> = listOf(batch)) =
+            f.coordinator.dispatchFeedback(deliveryFrame(listOf(named)), false, false, f.runtime.now,
+                TactileFrameFeedbackActuator { f.controller.emitTactileFrameFeedback(it, scope, { true }, { true }) },
+                independent)
+
+        assertNull(dispatch().action)
+        assertEquals(setOf(SelectedMeasuredWarning.Model.YOLO, SelectedMeasuredWarning.Model.FASTSAM),
+            targets.map { it.model }.toSet())
+        assertTrue(f.runtime.spoken.isEmpty())
+
+        targets.clear()
+        f.measuredDisplayScopeCurrent = false
+        dispatch()
+        assertTrue(targets.isEmpty())
+        f.measuredDisplayScopeCurrent = true
+        dispatch(yolo.copy(depthReprojected = true), emptyList())
+        assertTrue(targets.isEmpty())
+        safety.observe(WalkRuntimeSafetyObservation(epoch, f.runtime.now, thermalCritical = true))
+        dispatch()
+        assertTrue(targets.isEmpty())
     }
 
     @Test fun checkedMeasurementNeedsFiniteConfidenceAndIndependentSameCaptureDepthButNotAStableTrack() {
@@ -279,7 +317,7 @@ class SupplementalObstacleWarningDeliveryTest {
         targets.clear()
         dispatch(f.measurement(), current = false)
         assertTrue(targets.isEmpty())
-        f.safetyDecision = { WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.NOT_CONFIGURED, epoch) }
+        f.safetyDecision = { WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.SAFE_STOP_LATCHED, epoch) }
         dispatch(f.measurement())
         assertTrue(targets.isEmpty())
     }

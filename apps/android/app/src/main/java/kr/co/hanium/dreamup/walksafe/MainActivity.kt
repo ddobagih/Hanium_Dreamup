@@ -1359,8 +1359,7 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             startupCapabilityDecision?.allowsRequirement(WalkSafeStartupRequirement.OFFLINE_KOREAN_TTS) != true ||
             isGuidanceVoiceInputActive()
         ) return false
-        val safety = evaluateWalkRuntimeSafety(nowMs)
-        return safety.epoch == epoch && safety.safetyOutputsAllowed
+        return evaluateWalkRuntimeSafety(nowMs).allowsInformationalOutput(epoch)
     }
     private val recognitionDiagnostics by lazy { primaryDetectorOwner.recognitionDiagnostics }
     private var obstacleWarningLog: ((String) -> Unit)? = null
@@ -2622,11 +2621,18 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
         override fun runtimeEpochOrNull() = walkSessionLifecycle.currentRuntimeEpochOrNull()
         override fun runtimeEpochCurrent(epoch: WalkRuntimeEpoch) = walkSessionLifecycle.isRuntimeEpochCurrent(epoch)
         override fun evaluateSafety(nowMs: Long) = walkRuntimeSafetyCoordinator.evaluate(nowMs)
-        override fun measuredCaptureScopeCurrent(scope: FeedbackRejectionProducerScope): Boolean =
+        private fun ownsMeasuredCapture(scope: FeedbackRejectionProducerScope): Boolean =
             isCurrentFrameGeneration(scope.detectorGeneration, scope.epoch) &&
                 scope.geometryVersion == visualGeometryVersion &&
-                currentRuntimeMetricOutputAllowsWork(scope.arSessionGeneration) &&
-                supplementalObstacleSpeechAllowed(scope.epoch, SystemClock.elapsedRealtime())
+                currentRuntimeMetricOutputAllowsWork(scope.arSessionGeneration)
+        override fun measuredCaptureScopeCurrent(scope: FeedbackRejectionProducerScope): Boolean =
+            ownsMeasuredCapture(scope) && supplementalObstacleSpeechAllowed(scope.epoch, SystemClock.elapsedRealtime())
+        override fun measuredWarningDisplayScopeCurrent(scope: FeedbackRejectionProducerScope, nowMs: Long): Boolean =
+            recognitionDisplayOpen && !permissionRecoveryGate.blocksAutomaticResourceStart &&
+                hasCameraPermission() && runningDetectorVerifiedForOutput() &&
+                postLoginDeviceCheckController.passesFeatureGate() &&
+                postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.OBSTACLE_DETECTION) &&
+                ownsMeasuredCapture(scope) && currentRawCameraFrameAllowsNewOutput(nowMs)
         override fun qualitativeAllowsWork(nowMs: Long) = currentArCoreQualitativeFeedbackAllowsWork(nowMs)
         override fun deviceGateAllowsAlerts() = currentFeedbackDeviceGateAllowsAlerts()
         override fun freshUnknownFeedbackBatches(nowMs: Long) = this@MainActivity.freshUnknownFeedbackBatches(nowMs)
@@ -2657,6 +2663,7 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
     publishMeasuredWarningTarget = ::showRecognitionWarningTarget,
 ).also {
     it.frameCoordinator.screenCenterAdmission = frameGeometry::screenCenterAllows
+    it.frameCoordinator.measuredWarningDisplayRequested = { recognitionDisplayOpen }
 }
 
     private val tactileCapture: TactileFrameCaptureController<TactileResultSource, TactileResultReceipt> by lazy {
@@ -15225,6 +15232,8 @@ generation != cameraFallbackGeneration
         fun ownerIsCurrent(): Boolean =
             recognitionDisplayGeneration == panel && recognitionDisplayOwner == owner &&
                 recognitionDisplayOwnerCurrent() && isWalkSessionRuntimeActive() && feedbackLifecycleGeneration == feedback &&
+                !permissionRecoveryGate.blocksAutomaticResourceStart && phoneMountingOutputsAllowed &&
+                walkRuntimeSafetyCoordinator.latchedStop()?.epoch != owner.first &&
                 primaryDetectorOwner.projection().let { it.frameGeneration == detector && !it.closing } &&
                 arSessionOwner.observe().let { it.generation == arGeneration && it.purpose == ArSessionPurpose.RUNTIME } &&
                 surfaceWidth == width && surfaceHeight == height &&

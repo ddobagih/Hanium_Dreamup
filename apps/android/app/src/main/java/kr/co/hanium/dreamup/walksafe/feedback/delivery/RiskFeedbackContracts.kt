@@ -29,6 +29,8 @@ internal interface RiskFeedbackAdmission {
     fun deviceGateAllowsAlerts(): Boolean
     /** Stable producer scope only; receipt identity is checked separately before native submission. */
     fun measuredCaptureScopeCurrent(scope: FeedbackRejectionProducerScope): Boolean = false
+    /** Visual evidence and its original camera owner, without borrowing speech readiness. */
+    fun measuredWarningDisplayScopeCurrent(scope: FeedbackRejectionProducerScope, nowMs: Long): Boolean = false
     fun freshUnknownFeedbackBatches(nowMs: Long): List<UnknownObjectFeedbackBatch>
     fun unknownFeedbackTrackIsCurrent(trackId: String): Boolean
     fun phoneMountingOutputsAllowed(): Boolean

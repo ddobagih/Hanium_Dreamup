@@ -94,6 +94,11 @@ data class WalkRuntimeSafetyDecision(
 ) {
     val safetyOutputsAllowed: Boolean
         get() = disposition == WalkRuntimeSafetyDisposition.ALLOW_SAFETY_OUTPUT
+
+    /** Only for separately validated reference speech and observation overlays, never risk commands. */
+    internal fun allowsInformationalOutput(expectedEpoch: WalkRuntimeEpoch): Boolean =
+        epoch == expectedEpoch &&
+            (safetyOutputsAllowed || disposition == WalkRuntimeSafetyDisposition.NOT_CONFIGURED)
 }
 
 /**

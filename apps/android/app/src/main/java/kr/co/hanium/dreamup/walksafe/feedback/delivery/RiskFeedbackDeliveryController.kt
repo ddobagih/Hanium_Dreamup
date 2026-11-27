@@ -182,13 +182,11 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         sourceIsCurrent: (() -> Boolean)?,
     ) {
         val publish = publishMeasuredWarningTarget ?: return
-        if (dispatch.measuredWarningTargets.isEmpty() || !dispatch.deviceGateAllowsAlerts ||
-            scope == null || sourceIsCurrent?.invoke() != true || !admission.deviceGateAllowsAlerts() ||
-            !admission.measuredCaptureScopeCurrent(scope) ||
+        if (dispatch.measuredWarningTargets.isEmpty() || scope == null || sourceIsCurrent?.invoke() != true ||
             !synchronized(phoneMountingObservationLock) { admission.phoneMountingOutputsAllowed() }) return
         val nowMs = scheduler.nowMs()
-        val decision = admission.evaluateSafety(nowMs)
-        if (decision.epoch != scope.epoch || !decision.safetyOutputsAllowed ||
+        if (!admission.measuredWarningDisplayScopeCurrent(scope, nowMs) ||
+            !admission.evaluateSafety(nowMs).allowsInformationalOutput(scope.epoch) ||
             admission.runtimeEpochOrNull() != scope.epoch || !admission.runtimeEpochCurrent(scope.epoch) ||
             !admission.lifecycleCurrent(feedbackGeneration)) return
         for (target in dispatch.measuredWarningTargets) {

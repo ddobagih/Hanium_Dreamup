@@ -406,6 +406,7 @@ internal class RiskFixture(
     var gate=true;var mounted=true;var recognizing=false;var clockReads=0;var frameDispatches=0
     var currentReceipt:Any?=null;var lastDispatchedReceipt:Any?=null
     var measuredScopeCurrent = true
+    var measuredDisplayScopeCurrent = true
     var screenCenterAllowed = true
     var onMainThread = true
     val riskReevaluations = ArrayDeque<Runnable>()
@@ -417,6 +418,7 @@ internal class RiskFixture(
     val actor=AndroidFeedbackActuator(runtime=runtime,hapticAllowed={true})
     var currentActor:AndroidFeedbackActuator?=actor
     val coordinator: AndroidTactileFrameCoordinator = createProductionAndroidTactileFrameCoordinator(policy,TactileFrameFeedbackActuator { deliverDispatch(it) })
+    init { coordinator.measuredWarningDisplayRequested = { publishMeasuredWarningTarget != null } }
     val controller: RiskFeedbackDeliveryController<Any> = RiskFeedbackDeliveryController<Any>(policy,lock,mountingLock,
         admission=port { n,a -> when(n){
             "generation"->generation;"lifecycleCurrent"->foreground&&a[0]==generation
@@ -424,6 +426,7 @@ internal class RiskFixture(
             "evaluateSafety"->safetyDecision(a[0] as Long)
             "qualitativeAllowsWork","deviceGateAllowsAlerts"->gate
             "measuredCaptureScopeCurrent"->measuredScopeCurrent && (a[0] as FeedbackRejectionProducerScope).epoch == epoch
+            "measuredWarningDisplayScopeCurrent"->measuredDisplayScopeCurrent && (a[0] as FeedbackRejectionProducerScope).epoch == epoch
             "screenCenterAllows"->screenCenterAllowed
             "freshUnknownFeedbackBatches"->unknownBatches;"unknownFeedbackTrackIsCurrent"->true
             "phoneMountingOutputsAllowed"->{assertTrue(Thread.holdsLock(mountingLock));mounted}

@@ -2,6 +2,8 @@ package kr.co.hanium.dreamup.walksafe.feedback.delivery
 
 import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.RectNorm
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyCoordinator
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyObservation
 import kr.co.hanium.dreamup.walksafe.feedback.AdvisorySpeechReceipt
 import kr.co.hanium.dreamup.walksafe.feedback.NonMetricAdvisoryGate
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
@@ -74,6 +76,24 @@ class CameraNonMetricAdvisoryDeliveryControllerTest {
         f.frame() // 8 s since DONE, not since camera observation or speech request.
         f.runUi()
         assertEquals(3, f.actor.requests.size)
+    }
+
+    @Test fun defaultSafetyOwnerAllowsCameraReferenceButAStopWithdrawsItBeforeSpeechStart() {
+        val stops = mutableListOf<WalkRuntimeEpoch>()
+        val safety = WalkRuntimeSafetyCoordinator(onSafeStop = { stops += it.epoch })
+        val f = Fixture { epoch, now -> safety.evaluate(now).allowsInformationalOutput(epoch) }
+        val epoch = requireNotNull(f.live).epoch
+        safety.beginEpoch(epoch)
+        f.stable()
+        f.runUi()
+        val reference = f.actor.requests.single()
+        assertTrue(reference.message.endsWith("거리는 확인할 수 없습니다."))
+        assertTrue(f.current(reference))
+        assertFalse(safety.evaluate(f.now).safetyOutputsAllowed)
+
+        safety.observe(WalkRuntimeSafetyObservation(epoch, f.now, thermalCritical = true))
+        assertEquals(listOf(epoch), stops)
+        assertFalse(f.current(reference))
     }
 
     @Test fun nativeStartRechecksLiveOutputAndTerminalRejectsStaleSource() {
@@ -175,7 +195,9 @@ class CameraNonMetricAdvisoryDeliveryControllerTest {
         val detector: Int = 4,
     )
 
-    private class Fixture {
+    private class Fixture(
+        private val safetyAllows: (WalkRuntimeEpoch, Long) -> Boolean = { _, _ -> true },
+    ) {
         private val gate = NonMetricAdvisoryGate(true, true, true, true, false)
         private val obstacle = listOf(DetectionCandidate("person", 0.9f, RectNorm(0.4f, 0.4f, 0.2f, 0.5f)))
         private var frameId = 0L
@@ -192,7 +214,7 @@ class CameraNonMetricAdvisoryDeliveryControllerTest {
                 current != null && current.epoch == epoch && current.camera == camera &&
                     current.feedback == feedback && current.detector == detector
             },
-            outputAllowed = { _, _ -> check(onUi); allowed },
+            outputAllowed = { epoch, now -> check(onUi); allowed && safetyAllows(epoch, now) },
             speech = { check(onUi); speechLookups += 1; actor },
             elapsedRealtimeMs = { now },
             onUiThread = { ui.addLast(it) },

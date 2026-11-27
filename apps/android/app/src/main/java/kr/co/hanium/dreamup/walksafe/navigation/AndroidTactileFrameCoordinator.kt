@@ -78,6 +78,7 @@ internal class AndroidTactileFrameCoordinator(
 
     /** Production binds captured viewport geometry. Outside-band boxes remain display/report data. */
     @Volatile var screenCenterAdmission: (TrackedObjectDepth) -> Boolean = { true }
+    @Volatile var measuredWarningDisplayRequested: () -> Boolean = { false }
 
     fun processSnapshot(
         detectionSnapshot: DetectionSnapshot,
@@ -293,7 +294,7 @@ internal class AndroidTactileFrameCoordinator(
             currentCandidates.filterNot { it.output.isMeasuredProximityWarning() }
         } else currentCandidates
         recordWarningObservation(structuredCurrent, warningContext, stale || !deviceGateAllowsAlerts, nowMs)
-        val warningTargets = if (feedbackPolicy.proximityOnly && deviceGateAllowsAlerts) buildList {
+        val warningTargets = if (feedbackPolicy.proximityOnly && measuredWarningDisplayRequested()) buildList {
             fun addTargets(candidates: List<SourcedFeedbackCandidate>, model: SelectedMeasuredWarning.Model) {
                 for (candidate in candidates) {
                     val output = candidate.output
