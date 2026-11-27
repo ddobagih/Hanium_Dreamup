@@ -71,6 +71,29 @@ class UnknownRegionTemporalRegressionTest {
         assertEquals(1, frames.map { it.proximityObjects.single().trackId }.distinct().size)
     }
 
+    @Test fun freshFastSamRegionsKeepTheirHistoryAtTwoSecondsButNotBeyond() {
+        val masks = decodedMasks().take(1)
+        for (sourceAgeMs in listOf(800L, 2_000L)) {
+            val pipeline = UnknownObjectDepthPipeline({ now }, maximumSourceAgeMs = sourceAgeMs,
+                exactCaptureProximity = true)
+            val first = frame(pipeline, 0L, masks = masks).proximityObjects.single()
+            val second = frame(pipeline, 900L, masks = masks).proximityObjects.single()
+            val third = frame(pipeline, 2_900L, masks = masks)
+            val confirmed = third.proximityObjects.single()
+            assertEquals(first.trackId, second.trackId)
+            assertEquals(2, second.trackAgeFrames)
+            assertEquals(first.trackId, confirmed.trackId)
+            assertEquals(3, confirmed.trackAgeFrames)
+            assertEquals(2_900L, confirmed.trackStableMs)
+            assertEquals(1, warningCount(third))
+
+            val reset = frame(pipeline, 4_901L, masks = masks)
+            assertNotEquals(first.trackId, reset.proximityObjects.single().trackId)
+            assertEquals(1, reset.proximityObjects.single().trackAgeFrames)
+            assertEquals(0, warningCount(reset))
+        }
+    }
+
     @Test fun reusedRawFramesPreserveOnlyIndependentEvidenceAndNeverCreateCurrentWarnings() {
         val pipeline = UnknownObjectDepthPipeline({ now })
         val ids = mutableSetOf<String>()
@@ -290,7 +313,7 @@ class UnknownRegionTemporalRegressionTest {
         for (changedGeometry in listOf(false, true)) {
             val regions = UnknownProximityRegions()
             (0L..750L step 250L).forEach { regions.update(listOf(sample(atMs = it)), it) }
-            val last = if (changedGeometry) 1000L else 1750L
+            val last = if (changedGeometry) 1000L else 3000L
             for (at in 1000L..last step 250L) assertTrue(regions.update(listOf(sample(
                 left = if (changedGeometry) 65 else 40, atMs = 750L, fresh = false)), at).isEmpty())
             assertTrue(regions.retainedRegionIds.isEmpty())
@@ -300,7 +323,8 @@ class UnknownRegionTemporalRegressionTest {
 
     @Test fun approachEnvelopeAcceptsElapsedTimeButRejectsLargeJumpsAndExpiredGaps() {
         for ((elapsed, distance, expectedCount) in listOf(Triple(250L, 3.68f, 2),
-            Triple(500L, 3.36f, 2), Triple(250L, 3.3f, 1), Triple(800L, 2.8f, 1), Triple(801L, 4f, 1))) {
+            Triple(500L, 3.36f, 2), Triple(250L, 3.3f, 1), Triple(800L, 2.8f, 1),
+            Triple(900L, 4f, 2), Triple(2_000L, 4f, 2), Triple(2_001L, 4f, 1))) {
             val regions = UnknownProximityRegions()
             regions.update(listOf(sample(depthM = 4f)), 0L)
             val next = regions.update(listOf(sample(depthM = distance, atMs = elapsed)), elapsed)
