@@ -48,7 +48,7 @@ private const val TURN_ALIGNMENT_MAX_SAMPLE_GAP_MS = 1_000L
 private const val TURN_ALIGNMENT_MAX_ROTATION_DEG_PER_SEC = 35.0
 private const val TURN_ALIGNMENT_HALF_SECTOR_DEG = 15.0
 private const val TURN_ALIGNMENT_AHEAD_MARGIN_M = 4.0
-private const val TURN_ALIGNMENT_VERTEX_RADIUS_M = 6.0
+private const val CROSSWALK_ALIGNMENT_AHEAD_MARGIN_M = 8.0
 private const val LEFT_HEADING_CORRECTION = "약간 왼쪽으로 방향을 맞춰 계속 가세요."
 private const val RIGHT_HEADING_CORRECTION = "약간 오른쪽으로 방향을 맞춰 계속 가세요."
 private const val BRANCH_TURN_HOLD_MS = 3_000L
@@ -2484,8 +2484,9 @@ class RouteNavigator(
         val summary = if (routeStart) " 전체 경로는 약 ${currentRoute.summary.distanceM}m입니다." else ""
         val guidanceText = if (turnAlignment) {
             val guide = currentRoute.guidePoints[requireNotNull(guideInstruction.guideIndex)]
-            if (CrosswalkReferencePolicy.isCrosswalkGuide(guide)) "방향이 맞았습니다."
-            else "방향이 맞았습니다. 12시 방향으로 가세요."
+            if (CrosswalkReferencePolicy.isCrosswalkGuide(guide)) {
+                "방향이 맞았습니다. 횡단보도는 12시 방향입니다. 횡단보도 위치와 신호, 주변을 직접 확인하고 안전할 때 이용하세요."
+            } else "방향이 맞았습니다. 12시 방향으로 가세요."
         } else if (guideInstruction.passageConfirmation || guideInstruction.destinationNotice) {
             guideInstruction.text
         } else {
@@ -2590,12 +2591,15 @@ class RouteNavigator(
             ?: ordinaryTurnAlignments.getOrNull(guideIndex) ?: return null
         val sample = latestLocationSample ?: return null
         val match = currentAcceptedRouteMatchFor(sample.filteredPosition.elapsedRealtimeMs) ?: return null
-        // Don't say to go straight if the original turn was announced up to 10 m
-        // early. The matched and filtered fixes must now be at the actual corner.
+        // The shared turn radius tolerates GPS drift. Ordinary straight-ahead commands still
+        // require close route progress. The earlier crosswalk cue only identifies the crossing
+        // and asks the user to verify it; it does not confirm passage or authorize crossing.
+        val aheadMarginM = if (context.instruction.crosswalkTurnAction) CROSSWALK_ALIGNMENT_AHEAD_MARGIN_M
+            else TURN_ALIGNMENT_AHEAD_MARGIN_M
         return corner.takeIf {
-            !sample.navigationOnly && sample.turnRadiusDistanceM(corner.point) <= TURN_ALIGNMENT_VERTEX_RADIUS_M &&
+            !sample.navigationOnly && sample.turnRadiusDistanceM(corner.point).insideTurnRadius() &&
                 sample.rawTurnRadiusDistanceM(corner.point).insideRawTurnRadius() &&
-                match.geometricProgressM?.let { it >= corner.progressM - TURN_ALIGNMENT_AHEAD_MARGIN_M } == true
+                match.geometricProgressM?.let { it >= corner.progressM - aheadMarginM } == true
         }
     }
 

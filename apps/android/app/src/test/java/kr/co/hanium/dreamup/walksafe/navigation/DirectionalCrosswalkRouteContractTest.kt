@@ -136,11 +136,13 @@ class DirectionalCrosswalkRouteContractTest {
     }
 
     @Test
-    fun alignedCrosswalkSaysDirectionMatchesButDoesNotInstructWalking() {
+    fun alignedCrosswalkGivesTheNextActionAtTheFieldDistanceWithoutConfirmingPassage() {
         val route = capturedRoute()
         val nav = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply { setRoute(route) }
         val corner = route.guidePoints[1].point
-        val near = interpolate(route.polyline[3], corner, 0.84)
+        val incoming = route.polyline[3]
+        val incomingLengthM = haversineMeters(incoming.latitude, incoming.longitude, corner.latitude, corner.longitude)
+        val near = interpolate(incoming, corner, 1.0 - 7.4 / incomingLengthM)
         val heading = bearingDegrees(corner.latitude, corner.longitude,
             route.polyline[5].latitude, route.polyline[5].longitude).toDouble()
         val command = nav.update(TrustedLocation(near.latitude, near.longitude, 2f, 1_000L), 1_000L, false)
@@ -150,9 +152,16 @@ class DirectionalCrosswalkRouteContractTest {
         assertNull(nav.retryGuidance(1_250L, RouteFacingObservation(heading, 5.0, 1_250L))?.instruction)
         val aligned = requireNotNull(nav.retryGuidance(1_500L, RouteFacingObservation(heading, 5.0, 1_500L)))
         assertEquals(1, aligned.guideIndex)
-        assertEquals("방향이 맞았습니다.", aligned.instruction)
+        assertEquals("방향이 맞았습니다. 횡단보도는 12시 방향입니다. 횡단보도 위치와 신호, 주변을 직접 확인하고 안전할 때 이용하세요.",
+            aligned.instruction)
         assertTrue(nav.reserveInstruction(aligned))
         assertTrue(nav.isInstructionCurrent(aligned, 1_500L, RouteFacingObservation(heading, 5.0, 1_500L)))
+        assertFalse(nav.isInstructionCurrent(aligned, 1_500L, RouteFacingObservation(heading + 30.0, 5.0, 1_500L)))
+        nav.acknowledgeInstruction(aligned, 1_600L)
+        val stationary = nav.update(TrustedLocation(near.latitude, near.longitude, 2f, 2_500L), 2_500L, false,
+            facingObservation = RouteFacingObservation(heading, 5.0, 2_500L))
+        assertEquals(1, nav.routeTurnDecision(stationary, 2_500L)?.get("guide_index"))
+        assertNull(stationary.instruction)
     }
 
     @Test
