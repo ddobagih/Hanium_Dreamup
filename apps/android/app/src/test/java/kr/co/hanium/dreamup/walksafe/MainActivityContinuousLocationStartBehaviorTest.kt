@@ -158,9 +158,7 @@ class MainActivityContinuousLocationStartBehaviorTest {
         assertTrue(androidBinding.contains("locationIntervalMs = LOCATION_UPDATE_INTERVAL_MS, fastestIntervalMs = LOCATION_FASTEST_INTERVAL_MS"))
         val androidSource = File("src/main/java/kr/co/hanium/dreamup/walksafe/navigation/session/AndroidNavigationSources.kt").readText()
         val fused = MainActivityRefactorSource.member(androidSource, "fusedSource")
-        val requestUpdates = MainActivityRefactorSource.member(androidSource, "requestUpdates")
         assertTrue(fused.contains("FusedLocationUpdateSource(fusedClient(), { android.os.SystemClock.elapsedRealtime() }, current, onEvent)"))
-        assertTrue(requestUpdates.contains("source.requestUpdates(request, Looper.getMainLooper(), Executor { runOnUiThread(it) })"))
         // The shared guard is checked at both SDK and immutable-policy entries above.
         assertTrue(before.contains("if (!isLocationObservationCurrent(owner, locationGeneration, binding)) return"))
         assertTrue(location.contains("recordPositioningGpsObservation(positioningSnapshot, elapsedMs, accuracy?.toDouble())"))
@@ -178,7 +176,6 @@ class MainActivityContinuousLocationStartBehaviorTest {
         val sdkSource = File(
             "src/main/java/kr/co/hanium/dreamup/walksafe/navigation/location/FusedLocationUpdateSource.kt",
         ).readText()
-        assertTrue(sdkSource.contains("client.requestLocationUpdates(request, callback, looper)"))
         val sdkReceipt = ReportStaticSourceInspector.functionBlock(sdkSource, "override fun onLocationResult")
         assertTrue(ReportStaticSourceInspector.appearsInOrder(sdkReceipt,
             "val receivedAt = receivedAtMs()", "if (!callbackIsCurrent(this)) return",

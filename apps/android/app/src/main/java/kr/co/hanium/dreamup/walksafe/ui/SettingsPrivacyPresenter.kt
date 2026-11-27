@@ -14,7 +14,11 @@ internal class SettingsPrivacyPresenter(
     private val settings: SettingsPrivacyPanel,
     private val onboarding: OnboardingReadinessPanel,
 ) {
-    data class ConsentFacts(val state: PurposeConsentSyncState, val requestInFlight: Boolean)
+    data class ConsentFacts(
+        val state: PurposeConsentSyncState,
+        val requestInFlight: Boolean,
+        val canRetryPendingMobileGrant: Boolean = false,
+    )
 
     data class IntegratedConsentFacts(
         val states: Map<IntegratedConsentItem, PurposeConsentSyncState>,
@@ -216,6 +220,9 @@ internal class SettingsPrivacyPresenter(
 
         fun consentButtonPresentation(item: IntegratedConsentItem, facts: ConsentFacts): ButtonPresentation {
             val state = facts.state
+            val retryMobileGrant = item == IntegratedConsentItem.MOBILE_NETWORK_TRANSFER &&
+                state == PurposeConsentSyncState.GRANT_PENDING &&
+                facts.canRetryPendingMobileGrant && !facts.requestInFlight
             val text = when (item) {
                 IntegratedConsentItem.RAW_SOURCE_COLLECTION -> when (state) {
                     PurposeConsentSyncState.CONFIRMED_GRANTED -> "진단 메타데이터 수집 동의 켜짐 · 끄기"
@@ -237,7 +244,9 @@ internal class SettingsPrivacyPresenter(
                 }
                 IntegratedConsentItem.MOBILE_NETWORK_TRANSFER -> when (state) {
                     PurposeConsentSyncState.CONFIRMED_GRANTED -> "모바일 데이터 사용: 허용 · Wi-Fi와 이동통신"
-                    PurposeConsentSyncState.GRANT_PENDING -> "모바일 데이터 사용: 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만"
+                    PurposeConsentSyncState.GRANT_PENDING ->
+                        "모바일 데이터 사용: 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만" +
+                            if (retryMobileGrant) " · 다시 확인" else ""
                     PurposeConsentSyncState.WITHDRAWAL_PENDING,
                     PurposeConsentSyncState.WITHDRAWAL_RETRY -> "모바일 데이터 사용: 끄는 중 · 현재 Wi-Fi만"
                     PurposeConsentSyncState.FAIL_CLOSED -> "서버 통신: 개인정보 처리 잠김"
@@ -261,7 +270,7 @@ internal class SettingsPrivacyPresenter(
                 IntegratedConsentItem.TRAINING_REUSE -> null
                 else -> text
             }
-            return ButtonPresentation(text, editable(state, facts.requestInFlight), description)
+            return ButtonPresentation(text, retryMobileGrant || editable(state, facts.requestInFlight), description)
         }
 
         private fun itemLabel(item: IntegratedConsentItem): String = when (item) {

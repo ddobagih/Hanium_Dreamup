@@ -457,6 +457,10 @@ internal class PrimaryDetectorExecutionOwner(
         }
     }
 
+    fun permitVisualAdmissionRetry(ticket: InferencePacingTicket) = synchronized(stateLock) {
+        pacing.permitVisualAdmissionRetry(ticket)
+    }
+
     /** The observation callback runs at the original completion stage under the shared state lock. */
     fun finishWork(ticket: InferencePacingTicket, detectorInvoked: Boolean,
         inferenceDurationMs: Long? = null, validCompletion: Boolean = false,

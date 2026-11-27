@@ -172,7 +172,7 @@ class MainActivityRouteDisclosureOrderAndroidSourceTest {
                 assertEquals(owner, f.ownerIdentity())
                 assertEquals(cue, f.navigatorField("completedSpeechCue"))
                 assertEquals(1, f.runtime.spoken.count { it.message == direction.message })
-                assertEquals(1, f.runtime.spoken.count { DISCLOSURE in it.message })
+                assertFalse(f.runtime.spoken.any { DISCLOSURE in it.message })
             }
             val loaded = requireNotNull(f.lane.submit(f.lease, null as StoredRouteSnapshot?, { true }) {
                 it.load(f.scope)
@@ -707,8 +707,7 @@ class MainActivityRouteDisclosureOrderAndroidSourceTest {
         private const val TAG = "RouteDisclosureSource1"
         private const val ACTOR = "11111111-1111-4111-8111-111111111111"
         private const val DISCLOSURE = "계단을 피하는 경로입니다. 보도 상태나 공사 같은 다른 접근성 정보는 확인되지 않았습니다."
-        private const val START_ANNOUNCEMENT =
-            "source-only-destination까지 안내를 시작합니다. 경로 거리는 약 1000미터입니다. $DISCLOSURE"
+        private const val START_ANNOUNCEMENT = "source-only-destination까지 안내를 시작합니다."
         private const val SNAPSHOT_KEY = "encrypted_route_snapshot_v1"
         private const val POINT_COUNT = 1_001
         private const val WAIT_SECONDS = 10L // Test orchestration bound, not a product latency criterion.

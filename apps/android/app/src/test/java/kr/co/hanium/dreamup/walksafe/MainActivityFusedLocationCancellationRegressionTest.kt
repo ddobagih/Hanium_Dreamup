@@ -499,8 +499,6 @@ class MainActivityFusedLocationCancellationRegressionTest {
         val checkpoint = MainActivityRefactorSource.member(cancellation, "runLocationStopCleanupCheckpoint")
         assertTrue(checkpoint.contains("awaitFusedLocationCancellation { removed ->"))
         assertTrue(checkpoint.contains("checkpoints.finishAsync(key, succeeded)"))
-        val sdk = ReportStaticSourceInspector.read("src/main/java/kr/co/hanium/dreamup/walksafe/navigation/location/FusedLocationUpdateSource.kt")
-        assertTrue(sdk.contains("client.requestLocationUpdates(request, callback, looper)"))
         assertTrue(MainActivityRefactorSource.member(source, "runLocationStopCleanupCheckpoint").contains("positioningSessionController.runLocationStopCleanupCheckpoint("))
         // Source wiring only: SDK removal and late Android callbacks are not executed here.
     }

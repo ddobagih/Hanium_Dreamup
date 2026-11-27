@@ -117,7 +117,7 @@ class NativePagePresentationControllerTest {
         override fun activityForeground(): Boolean { trace += "foreground"; return true }
         override fun renderGuidanceStatus(presentation: DestinationGuidancePresentation, measurements: String) { trace += "guidanceStatus" }
         override fun renderPreview(frame: NativeScreenPresenter.FrameFacts) { trace += "preview" }
-        override fun renderVoiceFirst(homeAvailable: Boolean) { trace += "voiceFirst" }
+        override fun renderVoiceFirst(homeAvailable: Boolean, locationNotice: String?) { trace += "voiceFirst" }
         override fun updatePaneTitle(homeAvailable: Boolean, settingsVisible: Boolean) { trace += "pane" }
         override fun updateHomeGeometry() { trace += "geometry" }
         override fun clearSearchFocusAndHideKeyboard() { trace += "hideKeyboard" }

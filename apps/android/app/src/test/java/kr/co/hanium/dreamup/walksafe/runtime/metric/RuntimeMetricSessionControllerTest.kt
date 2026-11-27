@@ -86,6 +86,7 @@ class RuntimeMetricSessionControllerTest {
         assertFalse(f.controller.outputAllowed)
         assertFalse(f.controller.currentRuntimeMetricOutputAllowsWork())
         assertFalse(f.controller.currentRuntimeVisualDepthProcessingAllowsWork(lease, 1_000_000_000L, true))
+        assertFalse(f.controller.currentRuntimeCameraVisualLeaseAllowsWork(lease))
         assertEquals(1_000L, f.controller.lastValidFrameAtMs)
         f.now = 3_001L; f.frame(3_001L)
         assertTrue(f.controller.outputAllowed)
@@ -94,6 +95,23 @@ class RuntimeMetricSessionControllerTest {
         assertEquals(1, f.navigationStarts)
         assertTrue(f.ui.isEmpty())
         assertEquals(0, f.nativeDetaches)
+    }
+
+    @Test fun queuedDetectionSurvivesFrameAdvanceButNotCameraReplacementOrCleanup() {
+        val f = Fixture(active = true); f.activate(); f.frame(1_000L); f.ui.removeAt(0).invoke()
+        val lease = f.nativeObservation()
+        f.now = 1_100L; f.frame(1_100L, depth = false)
+        // The retired frame cannot be used for a live overlay, but its owned image can still be inferred.
+        assertFalse(f.controller.currentRuntimeVisualDepthProcessingAllowsWork(lease, 1_000_000_000L, true))
+        assertTrue(f.controller.currentRuntimeCameraVisualLeaseAllowsWork(lease))
+        f.cameraAllowed = false
+        assertFalse(f.controller.currentRuntimeCameraVisualLeaseAllowsWork(lease))
+        f.cameraAllowed = true
+        f.cleaningUp = true
+        assertFalse(f.controller.currentRuntimeCameraVisualLeaseAllowsWork(lease))
+        f.cleaningUp = false
+        f.provider = Any()
+        assertFalse(f.controller.currentRuntimeCameraVisualLeaseAllowsWork(lease))
     }
 
     @Test fun fatalDepthAcquisitionCannotEnterTheOrdinaryShortVisualGapBeforeUiLoss() {
@@ -354,6 +372,7 @@ class RuntimeMetricSessionControllerTest {
         val lock = Any()
         var now = 1_000L; var reads = 0; var foreground = true; var feedbackGeneration = 1
         var permission = true; var cameraAllowed = true; var nativeGeneration = 5L
+        var cleaningUp = false
         var purpose = Purpose.NONE; var session: Any? = null; var provider: Any? = null
         var navigationStarts = 0; var permissionRequests = 0; var nativeDetaches = 0
         var throwOnProviderClose = false; var throwOnFinishClose = false
@@ -396,7 +415,7 @@ class RuntimeMetricSessionControllerTest {
             override val generation get() = nativeGeneration
             override val sessionPresent get() = session != null
             override val providerPresent get() = provider != null
-            override val cleanupPending = false
+            override val cleanupPending get() = cleaningUp
             override fun observe() = nativeObservation()
             override fun preflightDiagnostics() = "samples"
             override fun detachCompletedPreflight(): Any? {

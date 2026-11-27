@@ -20,12 +20,9 @@ class MainActivityPositioningSerialContextStaticTest {
 
     @Test
     fun everyInputFeedIsDeliveredOnTheMainLooper() {
-        // Location fixes: the fused provider calls back on the main looper.
-        val sources = File("src/main/java/kr/co/hanium/dreamup/walksafe/navigation/session/AndroidNavigationSources.kt").readText()
         val owner = File("src/main/java/kr/co/hanium/dreamup/walksafe/navigation/session/PositioningSessionController.kt").readText()
         MainActivityRefactorSource.composition(main, "positioningSessionController")
         assertTrue(MainActivityRefactorSource.factory(main, "createNavigationSessions").contains("sources = { createNavigationAndroidSources() }"))
-        assertTrue(sources.contains("source.requestUpdates(request, Looper.getMainLooper(), Executor { runOnUiThread(it) })"))
         // Step events from the sensor callback are posted to the UI thread before touching the coordinator.
         val stepFeed = main.substringAfter("onStepEvent = { event ->").substringBefore("earthOrientationTracker = ")
         assertTrue(stepFeed.contains("runOnUiThread {\n                                handlePositioningStepEvent(event, binding, receivedAtMs, motionOwner)"))

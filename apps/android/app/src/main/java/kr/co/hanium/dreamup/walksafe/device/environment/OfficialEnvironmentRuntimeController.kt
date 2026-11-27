@@ -192,7 +192,7 @@ internal class OfficialEnvironmentRuntimeController(
                     if (newlySuppressed) {
                         effects.invalidateReportOutput("official_environment_retry")
                         effects.cancelPendingFeedbackDeliveries()
-                        effects.cancelVoiceAndFeedbackActuator()
+                        effects.suspendFeedbackForEnvironmentRecheck()
                         effects.showStatus("환경 품질 재확인 중", "위치와 카메라 품질을 확인할 수 없어 안내를 잠시 멈췄습니다. 새 측정이 확인되면 자동으로 다시 안내합니다.")
                     }
                     val notWarned = (decision.unavailableFactors - deliveredWarningFactors - silentFactors)
@@ -328,7 +328,7 @@ internal interface OfficialEnvironmentRuntimeEffects {
     fun restrictGpsNavigationAndCancelFeedback()
     fun resumeGpsNavigation()
     fun cancelPendingFeedbackDeliveries()
-    fun cancelVoiceAndFeedbackActuator()
+    fun suspendFeedbackForEnvironmentRecheck()
     fun showStatus(title: String, detail: String)
     fun speakStatusExplanation(message: String)
     fun speakRecheckExplanation(message: String, current: () -> Boolean, delivered: () -> Unit) {

@@ -24,12 +24,17 @@ final class EvidenceSamFusion {
     runs.add(new Run(y,bit-offset,end-offset));bit=bits.nextSetBit(end);
    }
   }
+  Mask(int w,int h,InstanceMask original,Box box,BitSet bits,List<Run> runs){
+   this.w=w;this.h=h;this.area=original.area();this.score=original.score();this.box=box;
+   this.bits=bits;this.words=bits.toLongArray();this.runs=runs;
+  }
  }
- record Candidate(int seed,Box box,List<Integer> members){}
+ record Candidate(int seed,Box box,List<Integer> members,List<Integer> matchedYolo){}
  private static final class G {
   int seed,support;Box box;double coverage,rank;BitSet mask;List<Integer> members=new ArrayList<>();
+  List<Integer> matched=List.of();
   G(int s,Box b){seed=s;box=b;members.add(s);}
-  Candidate freeze(){return new Candidate(seed,box,List.copyOf(members));}
+  Candidate freeze(){return new Candidate(seed,box,List.copyOf(members),List.copyOf(matched));}
  }
  static final class Ctx {
   final int w,h;final List<Mask> ms;final int[][] intersections;
@@ -44,6 +49,8 @@ final class EvidenceSamFusion {
  private static int overlap(BitSet a,BitSet b){BitSet q=(BitSet)a.clone();q.and(b);return q.cardinality();}
  private static double inter(Box a,Box b){return Math.max(0,Math.min(a.r,b.r)-Math.max(a.l,b.l))*(double)Math.max(0,Math.min(a.b,b.b)-Math.max(a.t,b.t));}
  private static double iou(Box a,Box b){double i=inter(a,b);return i/Math.max(1,a.area()+b.area()-i);}
+ private static double inter(Box a,GroupedSamKnown b){return Math.max(0,Math.min(a.r,b.getRight())-Math.max(a.l,b.getLeft()))*Math.max(0,Math.min(a.b,b.getBottom())-Math.max(a.t,b.getTop()));}
+ private static double iou(Box a,GroupedSamKnown b){double i=inter(a,b);return i/Math.max(1,a.area()+(b.getRight()-b.getLeft())*(b.getBottom()-b.getTop())-i);}
  private static double median(double[] values){if(values.length==0)return Double.NaN;double[] a=values.clone();Arrays.sort(a);return (a[(a.length-1)/2]+a[a.length/2])/2;}
  private static double band(double[] a,double lo,double hi){int l=(int)(a.length*lo),r=Math.max(l+1,(int)(a.length*hi));return median(Arrays.copyOfRange(a,l,r));}
  private static int root(int[] parent,int i){while(parent[i]!=i){parent[i]=parent[parent[i]];i=parent[i];}return i;}
@@ -238,6 +245,9 @@ final class EvidenceSamFusion {
   return bands[2]>.85*width&&bands[3]>.85*width;
  }
  static List<Candidate> select(int w,int h,List<Mask> masks){
+  return select(w,h,masks,List.of());
+ }
+ static List<Candidate> select(int w,int h,List<Mask> masks,List<GroupedSamKnown> named){
   if(w<=0||h<=0)throw new IllegalArgumentException("image dimensions");Ctx c=new Ctx(w,h,masks);
   List<Integer> solids=new ArrayList<>();for(int i=0;i<masks.size();i++)if(coherent(c,i))solids.add(i);
   Set<Integer> containers=new HashSet<>();for(int i=0;i<masks.size();i++)if(sceneContainer(c,i,solids))containers.add(i);
@@ -248,6 +258,7 @@ final class EvidenceSamFusion {
    // object from a moderate-score edge patch; an existing shape seed may stay.
    double clippedThreshold=m.box.t>1&&m.box.b<h-1?.80:.85; // both closed caps remain visible for side-only clipping
    if((m.box.l<=1||m.box.t<=1||m.box.r>=w-1||m.box.b>=h-1)&&m.score<clippedThreshold){boolean previousSeed=false;for(G g:old)if(g.seed==i){previousSeed=true;break;}if(!previousSeed)return true;}
+   for(GroupedSamKnown b:named)if(inter(m.box,b)>.85*m.box.area())return true;
    for(G g:originalParents){Mask parent=masks.get(g.seed);if(g.seed!=i&&!containers.contains(g.seed)&&m.area<.8*parent.area&&m.area>.15*parent.area&&c.overlap(i,g.seed)>.8*m.area)return true;}
    return false;});
   for(int i:solids){boolean existing=false;for(G g:old)if(g.seed==i){g.box=masks.get(i).box;existing=true;break;}if(!existing)old.add(new G(i,masks.get(i).box));}
@@ -257,19 +268,27 @@ final class EvidenceSamFusion {
     else if(inter(g.box,q.box)/Math.max(1,g.box.area())>.70||iou(g.box,q.box)>.45){hidden=true;break;}}
    if(!hidden){boolean duplicate=false;for(G q:base)if(iou(g.box,q.box)>.65&&c.overlap(g.seed,q.seed)>.8*Math.min(masks.get(g.seed).area,masks.get(q.seed).area)){duplicate=true;break;}if(!duplicate)base.add(g);}}
   List<G> out=base;
+  if(!named.isEmpty()){
+   out=new ArrayList<>();
+   for(G g:base){boolean known=false;for(GroupedSamKnown b:named)if(iou(g.box,b)>.45){known=true;break;}if(!known)out.add(g);}
+   for(G g:parents){List<Integer> matches=new ArrayList<>();for(int j=0;j<named.size();j++)if(iou(g.box,named.get(j))>.45)matches.add(j);
+    if(matches.isEmpty()||g.support<2||g.coverage<.5)continue;boolean dup=false;
+    for(G q:out)if(c.overlap(g.seed,q.seed)/(double)Math.max(1,Math.min(masks.get(g.seed).area,masks.get(q.seed).area))>.85){dup=true;break;}
+    if(!dup){g.matched=matches;out.add(g);}}
+  }
   Set<Integer> surfaceIds=surfaces(c,protectedIds);
   Set<Integer> openGroundIds=new HashSet<>();for(G g:out)if(openGroundSeed(c,g.seed))openGroundIds.add(g.seed);
   // Glass cabinets and other structured solids may also be clipped and occluded.
   // Without depth, preserve independently supported assemblies rather than
   // interpreting that ambiguous 2D evidence as proof of background.
   out.removeIf(g->(surfaceIds.contains(g.seed)||openGroundIds.contains(g.seed))&&!strongClosedEvidence(c,g.seed,protectedIds)
-      &&!(g.support>=2&&g.coverage>=.25));
+      &&g.matched.isEmpty()&&!(g.support>=2&&g.coverage>=.25));
   // Unlike the existing occlusion-backed policy, do not propagate a new empty-
   // floor label into nested masks: an included foreground object must survive.
   surfaceIds.addAll(openGroundIds);
   Set<Integer> owned=new HashSet<>(surfaceIds);for(G g:out)owned.addAll(g.members);List<Contact> all=new ArrayList<>();
   for(int i=0;i<out.size();i++){G g=out.get(i);Mask m=masks.get(g.seed);Box b=g.box;double A=m.area,fill=A/Math.max(1,b.area()),ratio=b.w()/Math.max(1,b.h());
-   if(g.support<1||g.coverage<.45||!(.12<fill&&fill<.65)||ratio>.75)continue;BitSet expanded=dilate(m,3);
+   if(!g.matched.isEmpty()||g.support<1||g.coverage<.45||!(.12<fill&&fill<.65)||ratio>.75)continue;BitSet expanded=dilate(m,3);
    for(int j=0;j<masks.size();j++){Mask q=masks.get(j);if(owned.contains(j)||q.score<.35||!(.03*A<=q.area&&q.area<=.8*A))continue;Box bb=q.box;
     if(bb.l>b.r+3||bb.r<b.l-3||bb.t>b.b+3||bb.b<b.t-3||c.overlap(g.seed,j)/Math.max(1,Math.min(A,q.area))>.4)continue;int touch=overlap(expanded,q.bits);
     if(touch>=Math.max(6,.003*Math.min(A,q.area)))all.add(new Contact(touch/(double)Math.max(1,q.area),i,j,touch));}

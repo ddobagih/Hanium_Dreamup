@@ -10,6 +10,7 @@ import java.net.URLEncoder
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -718,52 +719,84 @@ private fun validateTurnGuideCompleteness(route: WalkingRoute, projectedGuideDis
         }
     }
 
-    val allEdges = ArrayList<RouteTurnEdge>()
+    val allEdges = ArrayList<RouteTurnEdge>(route.polyline.lastIndex)
     var traveledM = 0.0
-    route.polyline.zipWithNext().forEach { (start, end) ->
-        val lengthM = routePointDistanceM(start, end)
-        if (lengthM > 0.0) {
-            allEdges += RouteTurnEdge(start, end, lengthM, traveledM, traveledM + lengthM)
-        }
+    for (index in 1 until route.polyline.size) {
+        val start = route.polyline[index - 1]
+        val end = route.polyline[index]
+        val northM = Math.toRadians(end.latitude - start.latitude) * EARTH_RADIUS_M
+        val eastM = Math.toRadians(LocalGeodesy.wrapLongitudeDegrees(end.longitude - start.longitude)) *
+            EARTH_RADIUS_M * cos(Math.toRadians((start.latitude + end.latitude) / 2.0))
+        val lengthM = hypot(eastM, northM)
+        if (lengthM == 0.0) continue
         traveledM += lengthM
+        allEdges += RouteTurnEdge(end, eastM, northM, lengthM, traveledM)
     }
-    fun checkHeadingRuns(edges: List<RouteTurnEdge>) {
-        val headingRuns = ArrayList<ArrayList<RouteTurnEdge>>()
-        edges.forEach { edge ->
-            val currentRun = headingRuns.lastOrNull()
-            val previous = currentRun?.lastOrNull()
-            if (previous == null ||
-                edge.startDistanceM - previous.endDistanceM > TURN_GUIDE_MAX_GAP_M ||
-                routeTurnAngleDeg(previous.start, previous.end, edge.start, edge.end) >= TURN_GUIDE_MIN_ANGLE_DEG
+
+    // Follow the server's geometry contract: a local kink starts a new heading run,
+    // but only a turn between the net directions of two long runs requires a guide.
+    val turnCosine = cos(Math.toRadians(TURN_GUIDE_MIN_ANGLE_DEG))
+    fun checkHeadingRuns(minEdgeLengthM: Double) {
+        var lastEdge: RouteTurnEdge? = null
+        var runEast = 0.0
+        var runNorth = 0.0
+        var runLength = 0.0
+        var previousRunEnd: RouteTurnEdge? = null
+        var previousEast = 0.0
+        var previousNorth = 0.0
+        var previousLength = 0.0
+        var previousNetLength = 0.0
+        var skippedLength = 0.0
+
+        for (index in 0..allEdges.size) {
+            val edge = allEdges.getOrNull(index)
+            if (edge != null && edge.lengthM < minEdgeLengthM) continue
+            val last = lastEdge
+            if (last != null && (edge == null ||
+                    last.eastM * edge.eastM + last.northM * edge.northM <=
+                    turnCosine * last.lengthM * edge.lengthM)
             ) {
-                headingRuns.add(arrayListOf(edge))
-            } else {
-                currentRun!!.add(edge)
+                val netLength = hypot(runEast, runNorth)
+                if (runLength >= TURN_GUIDE_MIN_EDGE_DISTANCE_M && netLength >= TURN_GUIDE_MIN_EDGE_DISTANCE_M) {
+                    val corner = previousRunEnd
+                    if (corner != null && skippedLength <= TURN_GUIDE_MIN_EDGE_DISTANCE_M &&
+                        previousLength >= TURN_GUIDE_MIN_STEP_DISTANCE_M && runLength >= TURN_GUIDE_MIN_STEP_DISTANCE_M &&
+                        previousEast * runEast + previousNorth * runNorth <= turnCosine * previousNetLength * netLength &&
+                        !hasGuideAt(corner.end, corner.endDistanceM)
+                    ) {
+                        throw GatewayResponseProtocolException("route_guidance_incomplete")
+                    }
+                    previousRunEnd = last
+                    previousEast = runEast
+                    previousNorth = runNorth
+                    previousLength = runLength
+                    previousNetLength = netLength
+                    skippedLength = 0.0
+                } else {
+                    skippedLength += runLength
+                }
+                runEast = 0.0
+                runNorth = 0.0
+                runLength = 0.0
             }
-        }
-        headingRuns.zipWithNext().forEach { (before, after) ->
-            val incoming = before.last()
-            val outgoing = after.first()
-            if (before.sumOf { it.lengthM } < TURN_GUIDE_MIN_STEP_DISTANCE_M ||
-                after.sumOf { it.lengthM } < TURN_GUIDE_MIN_STEP_DISTANCE_M ||
-                outgoing.startDistanceM - incoming.endDistanceM > TURN_GUIDE_MAX_GAP_M
-            ) return@forEach
-            if (!hasGuideAt(incoming.end, incoming.endDistanceM)) {
-                throw GatewayResponseProtocolException("route_guidance_incomplete")
+            if (edge != null) {
+                runEast += edge.eastM
+                runNorth += edge.northM
+                runLength += edge.lengthM
+                lastEdge = edge
             }
         }
     }
-    // Long edges ignore a tiny diagonal seam that might spread one turn into two small angles.
-    // All edges also catch a genuine turn made of many individually sub-meter segments.
-    checkHeadingRuns(allEdges.filter { it.lengthM >= TURN_GUIDE_MIN_EDGE_DISTANCE_M })
-    checkHeadingRuns(allEdges)
+    // The raw pass sees finely sliced legs; the material pass ignores tiny seams.
+    checkHeadingRuns(0.0)
+    checkHeadingRuns(TURN_GUIDE_MIN_EDGE_DISTANCE_M)
 }
 
 private data class RouteTurnEdge(
-    val start: RoutePoint,
     val end: RoutePoint,
+    val eastM: Double,
+    val northM: Double,
     val lengthM: Double,
-    val startDistanceM: Double,
     val endDistanceM: Double,
 )
 

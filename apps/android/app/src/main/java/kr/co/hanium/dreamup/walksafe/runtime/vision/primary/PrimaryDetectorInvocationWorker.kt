@@ -10,6 +10,8 @@ import kr.co.hanium.dreamup.walksafe.inference.AndroidDetectorTiming
 import kr.co.hanium.dreamup.walksafe.inference.InferencePacingTicket
 import kr.co.hanium.dreamup.walksafe.inference.NativeDetectorFlight
 import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.note
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
 /** Immutable request facts, produced at the original AR/CameraX admission stage. No live Frame/Image. */
@@ -112,6 +114,8 @@ internal class PrimaryDetectorInvocationWorker(
                 try {
                     invocation.detectorInvoked = true
                     invocation.detectorStartedAtElapsedRealtimeMs = elapsedRealtimeMs()
+                    detectorOwner.recognitionDiagnostics.note(request.frameGeneration.toLong(),
+                        RecognitionStageReason.PRIMARY_INVOKED)
                     val result = if (onPartial == null) {
                         detectorOwner.detectOriented(ownedFrame, request.timestampMs, request.quarterTurns)
                     } else {

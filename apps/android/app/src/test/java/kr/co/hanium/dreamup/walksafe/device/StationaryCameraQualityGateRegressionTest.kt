@@ -104,15 +104,19 @@ class StationaryCameraQualityGateRegressionTest {
     }
 
     @Test
-    fun realMountAngleFailureImmediatelyEndsAnExistingCameraQualityGrace() {
+    fun realMountAngleFailureCannotBorrowAnExistingCameraQualityGrace() {
         val gate = RuntimeMeasuredQualityGate(maximumTransientFailureMs = CAMERA_GRACE_MS)
         val pass = evidence(NOW_MS)
         gate.observe(pass, NOW_MS)
         assertEquals(pass, gate.observe(evidence(NOW_MS + 100L, CameraFrameQualityReason.FRAME_UNAVAILABLE), NOW_MS + 100L))
         val physicalFault = evidence(NOW_MS + 200L, CameraFrameQualityReason.MOUNT_ANGLE_OUTSIDE_APPROVED_RANGE)
         assertEquals(EnvironmentEvidenceStatus.FAIL, physicalFault.status)
-        assertEquals(physicalFault, gate.observe(physicalFault, NOW_MS + 200L))
-        assertNull(gate.pendingFailureDeadlineElapsedRealtimeMs())
+        val recheck = gate.observe(physicalFault, NOW_MS + 200L)
+        assertEquals(EnvironmentEvidenceStatus.FAIL, recheck.status)
+        assertEquals(CameraFrameQualityReason.MOUNT_ANGLE_RECHECK_PENDING.name, recheck.detail)
+        val dark = evidence(NOW_MS + 300L, CameraFrameQualityReason.BRIGHTNESS_OUTSIDE_APPROVED_RANGE)
+        assertEquals(dark, gate.observe(dark, NOW_MS + 300L))
+        assertEquals(NOW_MS + 100L + CAMERA_GRACE_MS, gate.pendingFailureDeadlineElapsedRealtimeMs())
     }
 
     private fun evidence(time: Long, reason: CameraFrameQualityReason = CameraFrameQualityReason.PASSED) =

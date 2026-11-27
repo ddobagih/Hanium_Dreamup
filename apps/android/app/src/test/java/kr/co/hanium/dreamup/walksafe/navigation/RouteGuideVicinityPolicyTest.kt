@@ -23,7 +23,9 @@ class RouteGuideVicinityPolicyTest {
             if (enabled) {
                 assertNotNull(nav.currentAcceptedRouteMatchFor(1_000L))
                 assertFalse(update.directionOnly)
-                assertTrue(update.instruction.orEmpty().contains("3시 방향으로 꺾으세요"))
+                assertEquals(0, update.guideIndex)
+                assertNotNull(update.instruction)
+                assertFalse(update.instruction.orEmpty().contains("꺾으세요"))
             } else {
                 assertNull(nav.currentAcceptedRouteMatchFor(1_000L))
             }
@@ -105,10 +107,61 @@ class RouteGuideVicinityPolicyTest {
         assertNull(update(nav, outgoing, nowMs = 10_000L, heading = 180.0).guideIndex)
     }
 
+    @Test fun completedClockTurnDoesNotRepeatAndSplitOutgoingLegAdvancesByMeasurement() {
+        val route = cornerRoute().copy(
+            polyline = listOf(point(0.0), point(80.0), point(80.0, -2.0), point(80.0, -80.0)),
+            guidePoints = listOf(guide(77, 13),
+                WalkingRouteGuidePoint(1, point(80.0, -40.0), null, 120, 40, turnType = 11)),
+        )
+        val nav = navigator(route)
+        val approach = update(nav, point(60.0))
+        assertFalse(approach.instruction.orEmpty().contains("꺾으세요"))
+        val vertex = update(nav, point(80.0), nowMs = 3_000L)
+        assertTrue(vertex.instruction, vertex.instruction.orEmpty().contains("3시 방향으로 꺾으세요"))
+        nav.reserveInstruction(vertex)
+        nav.acknowledgeInstruction(vertex, 3_100L)
+
+        // Turning in place must not consume the guide or trigger the old periodic turn cue.
+        val rotated = update(nav, point(80.0), nowMs = 16_000L, heading = 180.0)
+        assertNull(rotated.instruction)
+        assertEquals("guidance_already_completed", rotated.reason)
+        fun heading(atMs: Long, degrees: Double) = RouteFacingObservation(degrees, 5.0, atMs)
+        assertNull(nav.retryGuidance(16_200L, heading(16_200L, 90.0))?.instruction)
+        assertNull(nav.retryGuidance(16_400L, heading(16_400L, 180.0))?.instruction)
+        assertNull(nav.retryGuidance(16_600L, heading(16_400L, 180.0))?.instruction)
+        val aligned = requireNotNull(nav.retryGuidance(16_650L, heading(16_650L, 180.0)))
+        assertEquals(0, aligned.guideIndex)
+        assertEquals("방향이 맞았습니다. 12시 방향으로 가세요.", aligned.instruction)
+        assertTrue(nav.reserveInstruction(aligned))
+        assertFalse(nav.isInstructionCurrent(aligned, 16_700L, heading(16_700L, 90.0)))
+        assertTrue(nav.isInstructionCurrent(aligned, 16_750L, heading(16_750L, 180.0)))
+        assertTrue(nav.isInstructionStartContextCurrent(aligned, 16_750L))
+        nav.acknowledgeInstruction(aligned, 16_900L)
+        assertNull(nav.retryGuidance(17_050L, heading(17_050L, 180.0))?.instruction)
+
+        // Both fixes are on the second piece of the real outbound leg, but just 8m
+        // beyond the provider's offset label (not far enough for the generic passage margin).
+        val next = update(nav, point(80.0, -5.0), nowMs = 19_000L, heading = 180.0)
+        assertEquals(1, next.guideIndex)
+        assertNotNull(next.instruction)
+        assertFalse(next.instruction.orEmpty().contains("3시 방향으로 꺾으세요"))
+    }
+
+    @Test fun liningUpBeforeTheActualCornerDoesNotAuthorizeWalkingStraight() {
+        val nav = navigator(cornerRoute())
+        val beforeCorner = update(nav, point(72.0))
+        assertTrue(beforeCorner.instruction.orEmpty().contains("3시 방향으로 꺾으세요"))
+        assertTrue(nav.reserveInstruction(beforeCorner))
+        nav.acknowledgeInstruction(beforeCorner, 1_100L)
+        for (atMs in listOf(1_250L, 1_500L)) {
+            assertNull(nav.retryGuidance(atMs, RouteFacingObservation(180.0, 5.0, atMs))?.instruction)
+        }
+    }
+
     @Test fun overshootOutsideVicinityKeepsCheckedPassageOverview() {
         val nav = navigator(cornerRoute())
         update(nav, point(70.0))
-        val raw = point(80.0, 11.0)
+        val raw = point(80.0, 16.0)
         val result = update(nav, raw, nowMs = 4_000L, filtered = point(80.0, -1.0), heading = 180.0)
         assertEquals(0, result.guideIndex)
         assertEquals("다음 안내 지점에는 경로 기준 3시 방향 회전이 있습니다. 안내 지점 통과 여부를 확인 중입니다.",

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.location.Location
 import android.location.LocationManager
-import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
 import kr.co.hanium.dreamup.walksafe.navigation.AndroidEarthOrientationTracker
@@ -37,7 +36,7 @@ internal class AndroidNavigationSources(
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, locationIntervalMs)
             .setMinUpdateIntervalMillis(fastestIntervalMs)
             .setGranularity(Granularity.GRANULARITY_FINE).setMaxUpdateAgeMillis(0L).build()
-        source.requestUpdates(request, Looper.getMainLooper(), Executor { runOnUiThread(it) })
+        source.requestUpdates(request, completionExecutor)
     }
     override fun captureRemoval(): (LocationCallback) -> com.google.android.gms.tasks.Task<Void> {
         val client = fusedClient()

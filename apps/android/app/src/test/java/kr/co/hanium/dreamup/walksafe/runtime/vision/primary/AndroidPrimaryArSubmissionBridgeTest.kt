@@ -78,12 +78,14 @@ class AndroidPrimaryArSubmissionBridgeTest {
         assertFalse(f.events.contains("worker")); assertFalse(f.owner.projection().workInFlight)
     }
 
-    @Test fun unavailableSourceReservationRunsRollbackAfterEvidenceButNeverLooksUpWorker() {
-        val f = Fixture(); f.tracker.clear(); f.submit()
-        assertTrue(f.events.indexOf("tactile") < f.events.indexOf("motion"))
-        assertTrue(f.events.indexOf("motion") < f.events.indexOf("navigation"))
-        assertTrue(f.events.indexOf("navigation") < f.events.indexOf("tmap"))
-        assertEquals(1, f.bridgeFinishes); assertFalse(f.events.contains("worker"))
+    @Test fun unavailableTrackingReservationStillProcessesTheExactOriginalFrame() {
+        val f = Fixture(); f.tracker.clear(); f.submit(); f.lane.runNext()
+        val result = f.publications.single { !it.result.partial }
+        assertTrue(result.result.inferenceCompleted)
+        assertEquals(f.key.frameId, result.identity.captureFrameId)
+        assertSame(f.depth, result.depthEvidence())
+        assertNull(result.visualSourceLease)
+        assertTrue(result.allowOriginalCaptureOnly)
         assertFalse(f.owner.projection().workInFlight)
     }
 

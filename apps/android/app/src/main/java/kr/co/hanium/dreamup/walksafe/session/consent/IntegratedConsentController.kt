@@ -402,7 +402,32 @@ internal class IntegratedConsentController(
         persistIntegratedConsentDraft(announce = true)
     }
 
+    fun canRetryPendingMobileGrant(): Boolean = pendingMobileGrantOwnerOrNull() != null
+
+    private fun pendingMobileGrantOwnerOrNull(): GatewayFieldSession? {
+        if (synchronized(integratedConsentLock) { integratedConsentRequestInFlight } ||
+            integratedConsentSession.status(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER) != PurposeConsentSyncState.GRANT_PENDING
+        ) return null
+        val mutation = pendingIntegratedConsentMutation ?: return null
+        val session = GatewaySessionProcessCoordinator.snapshot().session ?: return null
+        return session.takeIf {
+            isCurrentIntegratedConsentMutation(mutation, it) &&
+                gateway.configuredOrigin() != null &&
+                !sensitivePrefs.isBlocked() &&
+                existingIntegratedConsentControlSecretOrNull() != null
+        }
+    }
+
     fun onMobileNetworkPreferenceButtonClicked() {
+        if (synchronized(integratedConsentLock) { integratedConsentRequestInFlight }) return
+        if (integratedConsentSession.status(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER) ==
+            PurposeConsentSyncState.GRANT_PENDING
+        ) {
+            // Retry the durable grant, not the inverse of the selected draft.
+            val owner = pendingMobileGrantOwnerOrNull() ?: return
+            retryPendingIntegratedConsentMutation(announce = true, manualMobileGrantOwner = owner)
+            return
+        }
         updateIntegratedConsentDraft(
             IntegratedConsentItem.MOBILE_NETWORK_TRANSFER,
             granted = !integratedConsentDraft.mobileNetworkTransfer,
@@ -1141,6 +1166,7 @@ internal class IntegratedConsentController(
     private fun retryPendingIntegratedConsentMutation(
         announce: Boolean = false,
         casRecoveryAttempts: Int = 0,
+        manualMobileGrantOwner: GatewayFieldSession? = null,
     ) {
         if (integratedConsentHttpBlocked()) return
         val mutation = pendingIntegratedConsentMutation ?: return
@@ -1148,13 +1174,17 @@ internal class IntegratedConsentController(
             integratedConsentSession.markPendingRetry()
             return
         }
-        val gatewaySession = gateway.sessionOrNull(
+        val gatewaySession = manualMobileGrantOwner ?: gateway.sessionOrNull(
             reason = "integrated_consent_retry",
             speak = false,
         ) ?: run {
             integratedConsentSession.markPendingRetry()
             return
         }
+        if (manualMobileGrantOwner != null &&
+            (!mutation.desiredSelections.mobileNetworkTransfer ||
+                !isCurrentIntegratedConsentMutation(mutation, manualMobileGrantOwner))
+        ) return
         if (
             mutation.actorSha256 !=
             integratedConsentActorSha256(gatewaySession)
@@ -1180,7 +1210,9 @@ internal class IntegratedConsentController(
                 integratedConsentDraft = mutation.desiredSelections
                 integratedConsentClientRevision =
                     maxOf(integratedConsentClientRevision, mutation.clientRevision)
-                applyImmediateConsentWithdrawals(mutation.withdrawalItems)
+                // A manual grant retry only replays the durable request. Its recorded
+                // withdrawals are already fenced; it does not create a new withdrawal.
+                if (manualMobileGrantOwner == null) applyImmediateConsentWithdrawals(mutation.withdrawalItems)
                 startIntegratedConsentRequest(
                     call = remote.saveCall(
                         gatewayBaseUrl = gatewayOrigin,
@@ -1198,9 +1230,11 @@ internal class IntegratedConsentController(
                     completeOnboarding = false,
                     announce = announce,
                     expectedSession = gatewaySession,
-                    bootstrapOnCasConflict = true,
+                    // Manual retry is exact replay, not automatic CAS reconciliation.
+                    bootstrapOnCasConflict = manualMobileGrantOwner == null,
                     expectedMutation = accepted,
                     casRecoveryAttempts = casRecoveryAttempts,
+                    requireIdle = manualMobileGrantOwner != null,
                 )
             },
         )
@@ -1231,6 +1265,7 @@ internal class IntegratedConsentController(
         bootstrapOnCasConflict: Boolean = false,
         expectedMutation: PendingIntegratedConsentMutation? = null,
         casRecoveryAttempts: Int = 0,
+        requireIdle: Boolean = false,
     ): Boolean {
         if (
             integratedConsentHttpBlocked() ||
@@ -1242,6 +1277,10 @@ internal class IntegratedConsentController(
         }
         val processGeneration = GatewaySessionProcessCoordinator.snapshot().generation
         val generation = synchronized(integratedConsentLock) {
+            if (requireIdle && integratedConsentRequestInFlight) {
+                call.cancel()
+                return false
+            }
             integratedConsentCall?.cancel()
             integratedConsentBootstrapCall?.cancel()
             integratedConsentRequestGeneration += 1L

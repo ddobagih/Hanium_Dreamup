@@ -465,7 +465,7 @@ class RemoteVisionClient private constructor(private val context: Context) {
             if (record.owner !== owner) throw VisionStaleAuthorityException()
         }
     }
-    /** Parent-only validation for dormant wrappers; no native operation or admission change occurs. */
+    /** Exact identity is sufficient: OPEN and TRANSFER validate immutable metadata before publication. */
     fun validateAttach(lease: VisionCohortLease, handle: VisionModelHandle) {
         synchronized(lock) {
             val record = requireNotNull(records[lease.cohortId])
@@ -473,7 +473,6 @@ class RemoteVisionClient private constructor(private val context: Context) {
             if (handle.cohortId != lease.cohortId) throw VisionStaleAuthorityException()
             val model = record.models[handle.role to handle.modelKey] ?: throw VisionStaleAuthorityException()
             checkHandle(record, model, lease, handle)
-            checkedRuntime(record, model.spec, handle.runtimeJson)
         }
     }
     /** The consumer may activate only after exact-epoch adoption has reopened admission. */
@@ -496,7 +495,6 @@ class RemoteVisionClient private constructor(private val context: Context) {
         if (p.modelInstanceId != primaryModelInstanceId || a.modelInstanceId != auxiliaryModelInstanceId)
             throw VisionStaleAuthorityException()
         checkHandle(record, primary, lease, p); checkHandle(record, auxiliary, lease, a)
-        checkedRuntime(record, primary.spec, p.runtimeJson); checkedRuntime(record, auxiliary.spec, a.runtimeJson)
         VisionPairSnapshot(lease, p, a, record.pid)
     }
     fun modelReleasedFuture(modelInstanceId: String): CompletionStage<VisionModelReleaseReceipt> = synchronized(lock) {

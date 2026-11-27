@@ -8,6 +8,39 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AdaptiveInferencePacingPolicyTest {
+    @Test fun transientVisualDenialRetriesWithANewFrameWithoutChargingNativeInference() {
+        val policy = AdaptiveInferencePacingPolicy().apply { configureMinimumInterval(400L) }
+        val ran = checkNotNull(policy.tryStart(1_000L))
+        assertTrue(policy.complete(ran, 1_040L))
+        assertNull(policy.tryStart(1_399L))
+        val denied = checkNotNull(policy.tryStart(1_400L))
+        policy.permitVisualAdmissionRetry(ran)
+        assertEquals(1_800L, policy.snapshot().nextEligibleAtElapsedRealtimeMs)
+        policy.permitVisualAdmissionRetry(denied)
+        assertNull(policy.tryStart(1_401L))
+        assertTrue(policy.cancel(denied))
+        assertNull(policy.tryStart(1_400L))
+        val retry = checkNotNull(policy.tryStart(1_401L))
+        assertTrue(policy.complete(retry, 1_441L))
+        assertNull(policy.tryStart(1_800L))
+        assertNotNull(policy.tryStart(1_801L))
+    }
+
+    @Test fun transientVisualDenialDoesNotShortenThermalOrLoadBackoff() {
+        for (thermal in listOf(true, false)) {
+            val policy = AdaptiveInferencePacingPolicy()
+            val first = checkNotNull(policy.tryStart(1_000L))
+            assertTrue(policy.complete(first, 1_040L, thermalThrottled = thermal,
+                loadObservation = if (thermal) null else InferenceLoadObservation(1_040L,
+                    uiDispatchDelayMs = 60L, uiDispatchBudgetMs = 20L)))
+            val denied = checkNotNull(policy.tryStart(policy.snapshot().nextEligibleAtElapsedRealtimeMs))
+            val before = policy.snapshot().nextEligibleAtElapsedRealtimeMs
+            policy.permitVisualAdmissionRetry(denied)
+            assertTrue(policy.cancel(denied))
+            assertEquals(before, policy.snapshot().nextEligibleAtElapsedRealtimeMs)
+        }
+    }
+
     @Test fun auxiliaryAdmissionWaitsForFourFreshPrimaryCompletionsAfterOverload() {
         val policy = AdaptiveInferencePacingPolicy().apply { configureMinimumInterval(400) }
         completeNext(policy, 801)

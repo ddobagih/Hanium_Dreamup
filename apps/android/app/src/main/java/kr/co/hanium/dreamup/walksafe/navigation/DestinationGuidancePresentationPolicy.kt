@@ -10,6 +10,7 @@ data class GuidanceFeatureDisplayInput(
     val preparationRunning: Boolean,
     val unavailableReasonKo: String?,
     val availableMessageKo: String? = null,
+    val automaticallyRecheckingLocation: Boolean = false,
 )
 
 /** Touch presentation only; confirmation always rechecks the current session token. */
@@ -22,6 +23,7 @@ data class DestinationGuidancePresentation(
     val cameraMessageKo: String,
     val retryAvailable: Boolean,
     val resumeAction: DestinationGuidanceResumeAction = DestinationGuidanceResumeAction.NONE,
+    val locationRecoveryNotice: String? = null,
 )
 
 object DestinationGuidancePresentationPolicy {
@@ -32,9 +34,11 @@ object DestinationGuidancePresentationPolicy {
         arrivalConfirmed: Boolean = false,
         arrivalConfirmationPending: Boolean = false,
     ): DestinationGuidancePresentation {
-        val routeAvailable = route.outputRunning && route.unavailableReasonKo.isNullOrBlank()
+        val locationRecoveryNotice = if (route.automaticallyRecheckingLocation && !arrivalConfirmed &&
+            !arrivalConfirmationPending) "위치 확인 중. 새 위치가 확인되면 안내를 자동으로 이어갑니다." else null
+        val routeAvailable = locationRecoveryNotice == null && route.outputRunning && route.unavailableReasonKo.isNullOrBlank()
         val cameraAvailable = camera.outputRunning && camera.unavailableReasonKo.isNullOrBlank()
-        val preparing = route.preparationRunning || camera.preparationRunning
+        val preparing = locationRecoveryNotice != null || route.preparationRunning || camera.preparationRunning
         val blocked = !route.unavailableReasonKo.isNullOrBlank() ||
             !camera.unavailableReasonKo.isNullOrBlank()
         val stage = when {
@@ -58,6 +62,7 @@ object DestinationGuidancePresentationPolicy {
             },
             routeMessageKo = "위치·경로: " + when {
                 arrivalConfirmed -> "도착했습니다. 안내를 종료합니다"
+                locationRecoveryNotice != null -> locationRecoveryNotice
                 !route.unavailableReasonKo.isNullOrBlank() -> route.unavailableReasonKo
                 routeAvailable -> route.availableMessageKo?.takeIf { it.isNotBlank() }
                     ?: "현재 위치와 선택한 목적지의 경로가 준비되었습니다."
@@ -69,7 +74,8 @@ object DestinationGuidancePresentationPolicy {
                 cameraAvailable -> "실제 객체인식 안내를 사용할 수 있습니다."
                 else -> "카메라 측정과 객체인식 실행을 준비하고 있습니다."
             },
-            retryAvailable = retryAvailable && !arrivalConfirmed && !arrivalConfirmationPending,
+            retryAvailable = retryAvailable && locationRecoveryNotice == null && !arrivalConfirmed && !arrivalConfirmationPending,
+            locationRecoveryNotice = locationRecoveryNotice,
         )
     }
 }

@@ -99,6 +99,25 @@ class PrimaryDetectionPublisherTest {
         assertSame(published, f.frames.detectionSnapshot)
     }
 
+    @Test fun arCompletionKeepsOriginalEvidenceWhenTheTrackingLeaseIsRetired() {
+        val f = Fixture()
+        f.tracker.offerFrame(GrayTrackingFrame.copyOf(f.key, 2, 2, byteArrayOf(1, 2, 3, 4)))
+        val lease = requireNotNull(f.frames.reservePendingSourceFrame(f.key))
+        f.tracker.clear()
+        f.now = 568L // S26 trace: capture-to-native-result 468 ms.
+        val event = f.event().copy(frameEvidence = f.evidence.copy(visualFrameKey = f.key),
+            visualSourceLease = lease, allowOriginalCaptureOnly = true, reportImage = byteArrayOf(1))
+        val completed = requireNotNull(f.publisher.publish(event))
+        assertSame(completed, f.frames.detectionSnapshot)
+        assertEquals(f.key.frameId, completed.captureFrameId)
+        assertEquals(f.evidence.depthSnapshot, completed.frameEvidence?.depthSnapshot)
+        assertNull(completed.frameEvidence?.visualFrameKey)
+        assertNull(completed.reportCaptureFacts)
+        assertNull(completed.reportImage)
+        assertFalse(f.frames.hasFreshVisualSource(f.now))
+        assertNull(f.publisher.publish(event))
+    }
+
     @Test fun lateNativeFlightDoesNotInstallAndRequestsItsOneStopAfterReleasingTheFrameLock() {
         val f = Fixture()
         val flight = requireNotNull(f.detector.beginNativeFlight(f.epoch, 0))

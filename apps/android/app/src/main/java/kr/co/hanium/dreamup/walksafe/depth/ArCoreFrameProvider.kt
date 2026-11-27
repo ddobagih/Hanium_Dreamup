@@ -44,6 +44,14 @@ class ArCoreFrameProvider(
     private val preflightAcquisitionFailures = linkedMapOf<String, Int>()
     private val runtimeAcquisitionFailures = DepthAcquisitionFailureCounters()
     private var lastRawPairMismatchLogMs = -1_000L
+    private var rawPairClockSequence: RawPairClockSequence? = null
+
+    @Synchronized
+    internal fun enableRawPairClockSequence() {
+        if (BuildConfig.DEBUG && !closed && rawPairClockSequence == null) {
+            rawPairClockSequence = RawPairClockSequence()
+        }
+    }
 
     fun configureDepthMode(): Boolean {
         val config = session.config
@@ -207,17 +215,28 @@ class ArCoreFrameProvider(
         cameraImageTimestampNs: Long?,
         fullDepthTimingObserver: ((FullDepthTiming) -> Unit)?,
     ): ArCoreDepthBundle {
-        val rawPair = acquireMatchingRawDepthPair(
-            acquireRawDepth = { tryAcquire(DepthAcquisitionStage.RAW_DEPTH) { frame.acquireRawDepthImage16Bits() } },
-            acquireRawConfidence = {
-                tryAcquire(DepthAcquisitionStage.RAW_CONFIDENCE) { frame.acquireRawDepthConfidenceImage() }
-            },
-            isMatchingPair = ::matchingRawConfidenceImages,
-            onPairMismatch = { raw, confidence ->
-                runtimeAcquisitionFailures.record(DepthAcquisitionStage.RAW_PAIR, DepthAcquisitionFailureReason.PAIR_MISMATCH)
-                if (BuildConfig.DEBUG) logRawPairMismatch(frame, cameraImageTimestampNs, raw, confidence)
-            },
-        )
+        val sequence = rawPairClockSequence?.takeIf { it.begin(frame.timestamp, cameraImageTimestampNs) }
+        val rawPair = try {
+            acquireMatchingRawDepthPair(
+                acquireRawDepth = {
+                    tryAcquire(DepthAcquisitionStage.RAW_DEPTH) { frame.acquireRawDepthImage16Bits() }
+                        .also { if (it == null) sequence?.missingRaw() }
+                },
+                acquireRawConfidence = {
+                    tryAcquire(DepthAcquisitionStage.RAW_CONFIDENCE) { frame.acquireRawDepthConfidenceImage() }
+                        .also { if (it == null) sequence?.missingConfidence() }
+                },
+                isMatchingPair = { raw, confidence -> matchingRawConfidenceImages(raw, confidence, sequence) },
+                onPairMismatch = { raw, confidence ->
+                    runtimeAcquisitionFailures.record(DepthAcquisitionStage.RAW_PAIR, DepthAcquisitionFailureReason.PAIR_MISMATCH)
+                    if (BuildConfig.DEBUG) logRawPairMismatch(frame, cameraImageTimestampNs, raw, confidence)
+                },
+            )
+        } finally {
+            if (sequence != null && sequence.end()) {
+                runCatching { sequence.logSealed { message -> Log.d("WalkSafeDepthCheck", message) } }
+            }
+        }
         val rawDepth = rawPair?.first
         val rawConfidence = rawPair?.second
         val needsFullDepth = includeFullDepthWhenRawAvailable || rawDepth == null || rawConfidence == null
@@ -667,10 +686,17 @@ private fun closeDepthImages(
     primaryFailure?.let { throw it }
 }
 
-private fun matchingRawConfidenceImages(raw: Image, confidence: Image): Boolean =
-    rawConfidenceObservationMatches(
-        raw.timestamp, confidence.timestamp, raw.width, raw.height, confidence.width, confidence.height,
-    )
+private fun matchingRawConfidenceImages(raw: Image, confidence: Image, sequence: RawPairClockSequence? = null): Boolean {
+    val rawTime = raw.timestamp
+    val confidenceTime = confidence.timestamp
+    val rawWidth = raw.width
+    val rawHeight = raw.height
+    val confidenceWidth = confidence.width
+    val confidenceHeight = confidence.height
+    val matches = rawConfidenceObservationMatches(rawTime, confidenceTime, rawWidth, rawHeight, confidenceWidth, confidenceHeight)
+    sequence?.compared(rawTime, confidenceTime, rawWidth, rawHeight, confidenceWidth, confidenceHeight, matches)
+    return matches
+}
 
 data class ArCoreDepthBundle(
     val frameTimestampNs: Long,

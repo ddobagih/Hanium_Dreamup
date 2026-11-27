@@ -14,11 +14,23 @@ import org.junit.Test
 
 class SettingsPrivacyPresenterTest {
     @Test
-    fun grantPendingNeverDisplaysActiveMobileTransferOrAnEnabledToggle() {
+    fun pendingMobileGrantOffersRetryOnlyWhenAvailableAndIdle() {
         val result = consent(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER, PurposeConsentSyncState.GRANT_PENDING)
         assertEquals("모바일 데이터 사용: 허용 확인 중 (아직 활성 아님) · 현재 Wi-Fi만", result.text)
         assertFalse(result.enabled)
         assertTrue(result.contentDescription!!.contains("계정 로그인·인증·동의 변경·계정 삭제·외부 개인정보 권리 요청"))
+        val item = IntegratedConsentItem.MOBILE_NETWORK_TRANSFER
+        val facts = SettingsPrivacyPresenter.ConsentFacts(
+            PurposeConsentSyncState.GRANT_PENDING, requestInFlight = false, canRetryPendingMobileGrant = true,
+        )
+        val retry = SettingsPrivacyPresenter.consentButtonPresentation(item, facts)
+        assertTrue(retry.enabled)
+        assertEquals("${result.text} · 다시 확인", retry.text)
+        assertEquals(result.contentDescription!!.replace(result.text, retry.text), retry.contentDescription)
+        assertEquals(result, SettingsPrivacyPresenter.consentButtonPresentation(item, facts.copy(requestInFlight = true)))
+        IntegratedConsentItem.entries.filter { it != item }.forEach {
+            assertFalse(SettingsPrivacyPresenter.consentButtonPresentation(it, facts).enabled)
+        }
     }
 
     @Test

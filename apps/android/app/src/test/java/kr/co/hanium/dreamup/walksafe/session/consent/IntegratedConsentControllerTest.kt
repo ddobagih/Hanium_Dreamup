@@ -31,6 +31,61 @@ class IntegratedConsentControllerTest {
         GatewaySessionProcessCoordinator.clear(GatewaySessionProcessCoordinator.snapshot().generation)
     }
 
+    @Test fun mobileGrantManualRetryResendsTheDurableRequestWithoutTogglingOrGrantingEarly() {
+        val f = Fixture().confirmed(mobileGranted = false)
+        val item = IntegratedConsentItem.MOBILE_NETWORK_TRANSFER
+        f.saveFailure = java.io.IOException("connection lost")
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertFalse(f.controller.canRetryPendingMobileGrant())
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        val originalCall = requireNotNull(f.lastSave)
+        assertFalse(originalCall.cancelled)
+        assertEquals(1, f.saveRequests.size)
+        f.runSaveWorker()
+        f.runAllMain()
+
+        val pending = requireNotNull(f.controller.screenState().pendingMutation)
+        val durable = f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION]
+        assertNotNull(durable)
+        assertTrue(pending.desiredSelections.mobileNetworkTransfer)
+        assertEquals(PurposeConsentSyncState.GRANT_PENDING, f.authority.status(item))
+        assertTrue(f.controller.canRetryPendingMobileGrant())
+
+        f.saveFailure = null
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertFalse(f.controller.canRetryPendingMobileGrant())
+        assertEquals(listOf(f.saveRequests.first(), f.saveRequests.first()), f.saveRequests)
+        assertEquals(pending, f.controller.screenState().pendingMutation)
+        assertEquals(durable, f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION])
+        assertFalse(f.store.values.containsKey(PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED))
+        assertFalse(f.authority.isAllowed(item))
+        assertEquals(MobileNetworkPreference.WIFI_ONLY, f.policy.snapshot().mobileNetworkPreference)
+        f.runSaveWorker()
+        f.runAllMain()
+        assertTrue(f.authority.isAllowed(item))
+        assertNull(f.controller.screenState().pendingMutation)
+    }
+
+    @Test fun mobileGrantManualRetryDoesNotRunAfterTheOwningSessionIsLost() {
+        val f = Fixture().confirmed(mobileGranted = false)
+        f.saveFailure = java.io.IOException("connection lost")
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        f.runSaveWorker()
+        f.runAllMain()
+        val pending = requireNotNull(f.controller.screenState().pendingMutation)
+        val durable = f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION]
+        clearProcess()
+
+        assertFalse(f.controller.canRetryPendingMobileGrant())
+        f.controller.onMobileNetworkPreferenceButtonClicked()
+        assertTrue(f.work.isEmpty())
+        assertEquals(1, f.saveRequests.size)
+        assertEquals(pending, f.controller.screenState().pendingMutation)
+        assertEquals(durable, f.store.values[PREF_PENDING_INTEGRATED_CONSENT_MUTATION])
+        assertFalse(f.store.values.containsKey(PREF_LOCAL_WITHDRAWAL_FAIL_CLOSED))
+        assertFalse(f.authority.isAllowed(IntegratedConsentItem.MOBILE_NETWORK_TRANSFER))
+    }
+
     @Test fun failedAutomaticCleanupIsDurableAndRegrantWaitsForWorkerCompletion() {
         val f = Fixture(productionSensitiveSpec()).confirmed()
         f.automaticCleanupSucceeded = false
@@ -386,6 +441,16 @@ class IntegratedConsentControllerTest {
             get(null) as SensitivePreferenceSpec
         }
 
+    private data class SaveRequest(
+        val session: GatewayFieldSession,
+        val installationId: String,
+        val controlSecret: String,
+        val requestId: String,
+        val clientRevision: Long,
+        val selections: IntegratedConsentSelections,
+        val expectedPreviousReceipt: String?,
+    )
+
     private class Fixture(sensitiveSpec: SensitivePreferenceSpec? = null) : IntegratedConsentController.Remote, IntegratedConsentController.Gateway,
         IntegratedConsentController.Actor, IntegratedConsentController.Activity, IntegratedConsentController.SpeechStorage,
         IntegratedConsentController.Reports, IntegratedConsentController.RawStorage, IntegratedConsentController.Network,
@@ -402,6 +467,7 @@ class IntegratedConsentControllerTest {
         var initial = confirmation()
         var nextFetch: FakeCall<IntegratedConsentConfirmation?>? = null
         var lastSave: FakeCall<IntegratedConsentConfirmation?>? = null
+        val saveRequests = mutableListOf<SaveRequest>()
         var saveFailure: Exception? = null
         var bootstrap = IntegratedConsentBootstrap(IntegratedConsentBootstrapStatus.RECONSENT_REQUIRED, IntegratedConsentBootstrapSource.NONE, DEVICE, 0L, null, null, null)
         var onboarding = false
@@ -430,12 +496,15 @@ class IntegratedConsentControllerTest {
                 PREF_INTEGRATED_CONSENT_GATEWAY_AUDIT_SHA256 to initial.gatewayAuditRecordSha256,
                 PREF_INTEGRATED_CONSENT_ACTOR_SHA256 to actorHash(session), PREF_INTEGRATED_CONSENT_CONTROL_SECRET to initial.controlSecret,
                 "report_privacy_consent_granted" to initial.selections.rawSourceCollection,
-                "automatic_report_consent_granted" to initial.selections.automaticReporting, "mobile_network_preference" to "allow_cellular",
+                "automatic_report_consent_granted" to initial.selections.automaticReporting,
+                "mobile_network_preference" to if (initial.selections.mobileNetworkTransfer) MobileNetworkPreference.ALLOW_CELLULAR.wireValue else MobileNetworkPreference.WIFI_ONLY.wireValue,
                 "training_reuse_consent_granted" to initial.selections.trainingReuse))
             return this
         }
-        fun confirmed(rawGranted: Boolean = true): Fixture {
-            initial = initial.copy(selections = initial.selections.copy(rawSourceCollection = rawGranted))
+        fun confirmed(rawGranted: Boolean = true, mobileGranted: Boolean = true): Fixture {
+            initial = initial.copy(selections = initial.selections.copy(
+                rawSourceCollection = rawGranted, mobileNetworkTransfer = mobileGranted,
+            ))
             seedStoredConfirmation()
             controller.restoreDraftAndClientFloorFromStorage()
             controller.restoreConsentState()
@@ -466,7 +535,10 @@ class IntegratedConsentControllerTest {
             saveFailure?.let { throw it }
             initial.copy(requestId = requestId, clientRevision = clientRevision, revision = 2L,
                 selections = selections, backendConsentReceiptSha256 = "b".repeat(64))
-        }.also { lastSave = it }.call
+        }.also {
+            lastSave = it
+            saveRequests += SaveRequest(session, installationId, controlSecret, requestId, clientRevision, selections, expectedPreviousBackendReceiptSha256)
+        }.call
         override fun configuredOrigin() = ORIGIN
         override fun installationId() = DEVICE
         override fun sessionOrNull(reason: String, speak: Boolean) = session

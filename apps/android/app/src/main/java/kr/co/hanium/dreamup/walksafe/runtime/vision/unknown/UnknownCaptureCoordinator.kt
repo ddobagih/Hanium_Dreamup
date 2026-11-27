@@ -21,6 +21,10 @@ import kr.co.hanium.dreamup.walksafe.inference.AuxiliaryInferenceAdmission
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamResult
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.GroupedSamDisplay
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.GroupedSamJoin
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.GroupedSamLane
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.GroupedSamPanel
 import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.runtime.vision.loggedDistanceConfidence
 import kr.co.hanium.dreamup.walksafe.inference.unknown.tuning.UnknownRuntimeAttachment
@@ -52,9 +56,20 @@ internal class UnknownCaptureCoordinator(
     private val diagnostics: RecognitionStageDiagnostics = RecognitionStageDiagnostics.NONE,
     private val warningLog: ((String) -> Unit)? = null,
     private val exactCaptureProximity: Boolean = false,
+    private val groupedSamPanel: () -> GroupedSamPanel? = { null },
     private val detectionInFlight: () -> Boolean,
 ) {
     private val recognitionLog = warningLog?.let { ObstacleRecognitionLog(it, "AR") }
+    private val groupedLane = GroupedSamLane(clock::elapsedRealtimeNanos)
+
+    fun groupedSamDisplay(panel: Long, cameraTimestampNs: Long): GroupedSamDisplay? =
+        groupedLane.display(panel, cameraTimestampNs)
+
+    fun clearGroupedSamPanel() = synchronized(frameStateLock) {
+        unknownProcessingContext?.grouped?.join?.retire()
+        unknownProcessingContext?.grouped = null
+        groupedLane.clear()
+    }
     @Volatile private var unknownFrameCopyOwner: UnknownFrameCopyClaim? = null
     @Volatile private var physicalFrameCopyOwner: UnknownFrameCopyClaim? = null
     @Volatile private var recoveryClaim: UnknownFrameCopyClaim? = null
@@ -159,6 +174,7 @@ internal class UnknownCaptureCoordinator(
         }
         @Volatile var activeAttempt: UnknownCaptureAttempt? = null
         var tactileJoin: UnknownTactileJoin? = null
+        @Volatile var grouped: GroupedCapture? = null
         @Volatile var historicalSam: HistoricalSamObservation? = null
     }
 
@@ -171,6 +187,8 @@ internal class UnknownCaptureCoordinator(
         val geometryVersion: Long,
     )
 
+    private class GroupedCapture(val panel: GroupedSamPanel, val join: GroupedSamJoin, val current: () -> Boolean)
+
     private data class UnknownFrameAttachment(
         val context: UnknownProcessingContext,
         val capture: FrozenUnknownDepthCapture,
@@ -181,12 +199,14 @@ internal class UnknownCaptureCoordinator(
         val geometryVersion: Long,
         val modelGeneration: Long,
         val tactileJoin: UnknownTactileJoin? = null,
+        val grouped: GroupedCapture? = null,
     ) : UnknownRuntimeAttachment
 
     private class UnknownFrameCopyClaim(
         val context: UnknownProcessingContext,
         val feedbackGeneration: Int,
         val recovery: Boolean,
+        val panel: GroupedSamPanel?,
     ) {
         @Volatile var consumerDrain: CompletableFuture<Void>? = null
         val consumerHasDrained get() = consumerDrain?.let { it.isDone && !it.isCompletedExceptionally } == true
@@ -387,6 +407,7 @@ internal class UnknownCaptureCoordinator(
         var submitted = false
         var unattachedLease: UnknownMaterialPointCaptureLease? = null
         var tactileJoin: UnknownTactileJoin? = null
+        var grouped: GroupedCapture? = null
         try {
             if (!token.isFreshAt(clock.elapsedRealtimeNanos(), MAX_DEPTH_DETECTION_SOURCE_AGE_MS)) {
                 handleUnknownFrameDiscard(token, "stale_before_copy")
@@ -409,6 +430,19 @@ internal class UnknownCaptureCoordinator(
                 ) return
                 unattachedLease = null // The attempt now owns release on every terminal path.
                 val receipt = input.timestampEvidence
+                val panel = claim.panel
+                if (panel != null && panel.current()) {
+                    val model = evidence.modelGeneration
+                    val join = GroupedSamJoin(receipt, token, evidence.imageQuarterTurns, geometryVersion)
+                    grouped = GroupedCapture(panel, join) {
+                        val scope = scopeReader.runtime()
+                        panel.current() && isUnknownCaptureOwnerCurrent(context) && scope.epoch == epoch &&
+                            scope.modelGeneration == model && scope.geometryVersion == geometryVersion &&
+                            latestInferenceThermalThrottled != true
+                    }
+                    context.grouped?.join?.retire()
+                    context.grouped = grouped
+                }
                 val config = reportRuntimeConfig
                 if (receipt != null && config != null && evidence.modelGeneration == detectorLoadGeneration &&
                     receipt.cameraImageTimestampNs == token.cpuImageTimestampNs
@@ -427,7 +461,7 @@ internal class UnknownCaptureCoordinator(
             val admission = submitReservedUnknownFrame(reserved) {
                 service.submitArgbIfCurrent(rgb.width, rgb.height, rgb.pixels, token,
                     UnknownFrameAttachment(context, capture, attempt, evidence.processingLease, reserved,
-                        claim.feedbackGeneration, geometryVersion, evidence.modelGeneration, tactileJoin), attempt.admissionFence)
+                        claim.feedbackGeneration, geometryVersion, evidence.modelGeneration, tactileJoin, grouped), attempt.admissionFence)
             }
             submitted = admission == FastSamRuntimeService.Admission.ACCEPTED ||
                 admission == FastSamRuntimeService.Admission.REPLACED_PENDING
@@ -448,6 +482,7 @@ internal class UnknownCaptureCoordinator(
         } finally {
             if (!submitted) {
                 tactileJoin?.let(::cancelUnknownTactileJoin)
+                grouped?.join?.retire()
                 // A reservation rejected before attachment still belongs to this submit scope.
                 unattachedLease?.close()
                 cancelAttempt(context, attempt)
@@ -532,6 +567,16 @@ internal class UnknownCaptureCoordinator(
             val obstacleMasks = walkingObstacleMasks(result.masks)
             if (exactCaptureProximity) context.historicalSam = HistoricalSamObservation(
                 attachment.modelGeneration, attachment.geometryVersion, HistoricalSamDisplay(capturedAtMs, obstacleMasks.size))
+            attachment.grouped?.let { grouping ->
+                try {
+                    val input = grouping.join.takeMasks(attachment.capture, token, result.masks)
+                    if (input != null) groupedLane.offer(grouping.panel.id, input, grouping.current) {
+                        note(it, context.detectorGeneration)
+                    }
+                } catch (_: RuntimeException) {
+                    note(RecognitionStageReason.SAM_GROUP_FAILURE, context.detectorGeneration)
+                }
+            }
             if ((!strict && !exactCaptureProximity) || !completionOwnerIsCurrent(context, attachment,
                     if (strict) MAX_DEPTH_DETECTION_SOURCE_AGE_MS else DEMO_MEASURED_WARNING_MAX_AGE_MS)) return
             if (strict) attachment.tactileJoin?.let { join ->
@@ -688,6 +733,7 @@ internal class UnknownCaptureCoordinator(
         val now = clock.elapsedRealtimeMs()
         val context = synchronized(frameStateLock) {
             val active = unknownProcessingContext ?: return
+            active.grouped?.join?.takeIf { sameCapture(it.token, token) }?.retire()
             active.tactileJoin?.takeIf { sameCapture(it.capture.semanticCapture.token, token) }
                 ?.let(::cancelUnknownTactileJoin)
             val attempt = active.activeAttempt ?: return
@@ -782,6 +828,14 @@ internal class UnknownCaptureCoordinator(
     fun recordCompletedNamedTactileCapture(
         input: UnknownCaptureFrameInput, snapshot: DetectionSnapshot, result: AndroidDetectionResult,
     ) {
+        val context = unknownProcessingContext
+        if (context != null && input.unknownLuma?.service === context.service) context.grouped?.let { grouping ->
+            try {
+                if (grouping.current()) grouping.join.recordNamed(input.timestampEvidence, snapshot, result)
+            } catch (_: RuntimeException) {
+                note(RecognitionStageReason.SAM_GROUP_FAILURE, context.detectorGeneration)
+            }
+        }
         val join = synchronized(frameStateLock) { unknownProcessingContext?.tactileJoin } ?: return
         if (input.timestampEvidence !== join.capture.semanticCapture.imageReceipt ||
             input.unknownLuma?.service !== join.context.service
@@ -856,7 +910,7 @@ internal class UnknownCaptureCoordinator(
                 val admission = unknownFrameCaptureAdmissionLocked(capturedElapsedMs)
                 selectUnknownAvailableFrameForQueue(admission != null) {
                     val recovery = admission == AuxiliaryInferenceAdmission.LOAD_RECOVERY
-                    claim = UnknownFrameCopyClaim(context, feedbackLifecycleGeneration, recovery).also {
+                    claim = UnknownFrameCopyClaim(context, feedbackLifecycleGeneration, recovery, groupedSamPanel()).also {
                         unknownFrameCopyOwner = it
                         lastAuxiliaryClaimAtMs = capturedElapsedMs
                         if (recovery) recoveryClaim = it
@@ -923,6 +977,8 @@ internal class UnknownCaptureCoordinator(
     ) = synchronized(frameStateLock) {
         val invalidatedContext = unknownProcessingContext
         invalidatedContext?.tactileJoin?.let(::cancelUnknownTactileJoin)
+        invalidatedContext?.grouped?.join?.retire()
+        groupedLane.clear()
         unknownProcessingContext = null
         latestUnknownFeedback = null
         var resetSchedulingFailure: RuntimeException? = null

@@ -84,7 +84,7 @@ class MainActivityDirectRouteStartBehaviorTest {
         val update = nav.update(current, 1_000L, false, facingObservation = facing())
         assertFalse(nav.isWaitingForInitialRouteJoin())
         assertNotNull(nav.currentAcceptedRouteMatchFor(current.elapsedRealtimeMs))
-        val summary = routeStartAnnouncementKo("목적지", route().summary.distanceM, true, route().priority)
+        val summary = "목적지까지 안내를 시작합니다."
         val coordinator = MainActivityControllerTestFixture.field("installedRouteStartSpeechCoordinator")
             .apply { isAccessible = true }.get(main) as InstalledRouteStartSpeechCoordinator
         coordinator.install(summary) { true }

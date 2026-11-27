@@ -80,16 +80,51 @@ class PhoneMountingBoundaryRecheckTest {
         assertFalse("sustained angle failure retains the explicit correction requirement", mount(camera(5_900L), state).canStartOrResumeDetection)
     }
 
-    @Test fun aNinetyDegreeDeskPoseAndMoreThanFiveDegreesExcessAreImmediatelyHard() {
+    @Test fun aLargeTiltIsRecoverableOnlyAfterARuntimePassAndStillNeedsANewerGoodFrame() {
         for (pitch in listOf(-90.0, 90.0, -50.01, 50.01)) {
-            val gate = RuntimeMeasuredQualityGate(4_500L)
-            gate.observe(camera(1_000L).asMeasuredEnvironmentEvidence(), 1_000L)
+            val pass = camera(1_000L)
             val raw = camera(1_100L, pitch)
+            val rawEvidence = raw.asMeasuredEnvironmentEvidence()
             assertEquals(CameraFrameQualityReason.MOUNT_ANGLE_OUTSIDE_APPROVED_RANGE, raw.reason)
-            assertEquals(raw.asMeasuredEnvironmentEvidence(), gate.observe(raw.asMeasuredEnvironmentEvidence(), 1_100L))
-            assertNull(gate.pendingFailureDeadlineElapsedRealtimeMs())
+            assertEquals(rawEvidence, RuntimeMeasuredQualityGate(4_500L).observe(rawEvidence, 1_100L))
             assertTrue(mount(raw, initial()).nextState.requiresExplicitCorrection)
+
+            val gate = RuntimeMeasuredQualityGate(4_500L)
+            gate.observe(pass.asMeasuredEnvironmentEvidence(), 1_000L)
+            val selected = gate.observe(rawEvidence, 1_200L)
+            assertEquals(EnvironmentEvidenceStatus.FAIL, selected.status)
+            assertEquals(CameraFrameQualityReason.MOUNT_ANGLE_RECHECK_PENDING.name, selected.detail)
+            assertEquals(5_600L, gate.pendingFailureDeadlineElapsedRealtimeMs())
+            val pending = raw.copy(reason = CameraFrameQualityReason.MOUNT_ANGLE_RECHECK_PENDING)
+            val suitable = mount(pass, initial())
+            val paused = mount(pending, suitable.nextState, 1_500L)
+            assertFalse(paused.canStartOrResumeDetection)
+            assertFalse(paused.nextState.requiresExplicitCorrection)
+            assertFalse(mount(camera(1_100L), paused.nextState, 1_500L).canStartOrResumeDetection)
+            assertTrue(mount(camera(1_300L), paused.nextState, 1_500L).canStartOrResumeDetection)
+
+            val delayed = mount(pending, suitable.nextState, 6_200L)
+            assertFalse(delayed.canStartOrResumeDetection)
+            assertFalse(delayed.nextState.requiresExplicitCorrection)
+            assertTrue(mount(camera(6_000L), delayed.nextState, 6_200L).canStartOrResumeDetection)
         }
+    }
+
+    @Test fun aSustainedLargeTiltEscalatesAtTheOriginalDeadline() {
+        val gate = RuntimeMeasuredQualityGate(4_500L)
+        val pass = camera(1_000L)
+        val tilt = camera(1_100L, 60.0)
+        gate.observe(pass.asMeasuredEnvironmentEvidence(), 1_000L)
+        val pending = gate.observe(tilt.asMeasuredEnvironmentEvidence(), 1_100L)
+        val paused = mount(tilt.copy(reason = CameraFrameQualityReason.valueOf(pending.detail)),
+            mount(pass, initial()).nextState)
+        assertFalse(paused.nextState.requiresExplicitCorrection)
+        val stillTilted = camera(5_600L, 60.0)
+        val selected = gate.observe(stillTilted.asMeasuredEnvironmentEvidence(), 5_600L)
+        assertEquals(stillTilted.asMeasuredEnvironmentEvidence(), selected)
+        val hard = mount(stillTilted, paused.nextState)
+        assertTrue(hard.nextState.requiresExplicitCorrection)
+        assertFalse(mount(camera(5_700L), hard.nextState).canStartOrResumeDetection)
     }
 
     @Test fun positiveAndNegativeNearBoundaryEdgesRemainFailedWhileRechecking() {
@@ -178,6 +213,7 @@ class PhoneMountingBoundaryRecheckTest {
     private fun camera(at: Long, pitch: Double = 44.0) = CameraFrameQualityPolicy.assess(epoch, at,
         CameraFrameQualityObservation(epoch, at, true, .6, 0.0, 0.0, pitch), cameraProfile)
     private fun initial() = PhoneMountingPolicy.initialState(epoch, mountProfile)
-    private fun mount(camera: CameraFrameQualityAssessment, state: PhoneMountingRuntimeState) = PhoneMountingPolicy.assess(
-        PhoneMountingAssessmentPhase.ACTIVE, epoch, requireNotNull(camera.observedAtElapsedRealtimeMs), confirmation, camera, state)
+    private fun mount(camera: CameraFrameQualityAssessment, state: PhoneMountingRuntimeState,
+        now: Long = requireNotNull(camera.observedAtElapsedRealtimeMs)) = PhoneMountingPolicy.assess(
+        PhoneMountingAssessmentPhase.ACTIVE, epoch, now, confirmation, camera, state)
 }

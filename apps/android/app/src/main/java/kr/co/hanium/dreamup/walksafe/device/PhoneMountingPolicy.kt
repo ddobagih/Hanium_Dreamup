@@ -404,15 +404,18 @@ object PhoneMountingPolicy {
                     reason = failureReason,
                 )
             }
+            val cameraOnlyFailure = isRecoverableCameraOnlyFailure(runtimeReason, cameraFrameQuality, state, nowElapsedRealtimeMs)
             return correctionOrStop(
-                nowElapsedRealtimeMs = nowElapsedRealtimeMs,
+                // A queued recheck must not supersede a good frame captured later on the
+                // camera thread. Its measurement time, not UI delivery, defines ordering.
+                faultAtElapsedRealtimeMs = if (cameraOnlyFailure &&
+                    cameraFrameQuality?.reason == CameraFrameQualityReason.MOUNT_ANGLE_RECHECK_PENDING
+                ) requireNotNull(cameraFrameQuality.observedAtElapsedRealtimeMs) else nowElapsedRealtimeMs,
                 profile = profile,
                 previousState = state,
                 reason = runtimeReason,
                 runtimeRetryRequested = runtimeRetryRequested,
-                cameraOnlyFailure = isRecoverableCameraOnlyFailure(
-                    runtimeReason, cameraFrameQuality, state, nowElapsedRealtimeMs,
-                ),
+                cameraOnlyFailure = cameraOnlyFailure,
             )
         }
 
@@ -498,8 +501,10 @@ object PhoneMountingPolicy {
         val maximumAge = measured.maximumEvidenceAgeMs ?: return false
         val knownPriorPass = measured.status == EnvironmentEvidenceStatus.PASS &&
             measured.reason == CameraFrameQualityReason.PASSED
+        val qualifiedAngleRecheck = measured.status == EnvironmentEvidenceStatus.FAIL &&
+            measured.reason == CameraFrameQualityReason.MOUNT_ANGLE_RECHECK_PENDING
         return reason == PhoneMountingReason.CAMERA_EVIDENCE_STALE &&
-            (knownPriorPass || cameraOnlyQualityFailure &&
+            (knownPriorPass || qualifiedAngleRecheck || cameraOnlyQualityFailure &&
                 previousState.correctionRequiredSinceElapsedRealtimeMs != null &&
                 !previousState.requiresExplicitCorrection) && observedAt >= 0L &&
             nowMs >= observedAt && maximumAge >= 0L
@@ -599,7 +604,7 @@ object PhoneMountingPolicy {
     }
 
     private fun correctionOrStop(
-        nowElapsedRealtimeMs: Long,
+        faultAtElapsedRealtimeMs: Long,
         profile: ApprovedPhoneMountingProfile,
         previousState: PhoneMountingRuntimeState,
         reason: PhoneMountingReason,
@@ -631,9 +636,8 @@ object PhoneMountingPolicy {
         }
         val nextState = previousState.copy(
             correctionRequiredSinceElapsedRealtimeMs = maxOf(
-                previousState.correctionRequiredSinceElapsedRealtimeMs
-                    ?: nowElapsedRealtimeMs,
-                nowElapsedRealtimeMs,
+                previousState.correctionRequiredSinceElapsedRealtimeMs ?: faultAtElapsedRealtimeMs,
+                faultAtElapsedRealtimeMs,
             ),
             failedRuntimeRetryAttempts = retryAttempts,
             requiresExplicitCorrection = !cameraOnlyFailure,

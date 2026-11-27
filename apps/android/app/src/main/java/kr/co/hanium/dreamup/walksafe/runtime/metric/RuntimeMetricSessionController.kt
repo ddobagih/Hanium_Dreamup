@@ -553,28 +553,30 @@ internal class RuntimeMetricSessionController<L, Q, S : Any>(
         frameTimestampNanos: Long,
         tracking: Boolean,
     ): Boolean = synchronized(runtimeMetricStateLock) {
-        if (!tracking || frameTimestampNanos <= 0L ||
-            frameTimestampNanos != runtimeMetricLastFrameTimestampNanos || !native.observe().matchesLease(lease)
-        ) return@synchronized false
-        if (currentRuntimeMetricOutputAllowsWork(lease.generation)) return@synchronized true
-        scope.onboardingComplete &&
-            scope.runtimeActive &&
-            scope.foreground &&
-            scope.cameraOutputsAllowed &&
-            scope.mountingOutputsAllowed &&
-            native.purpose == runtimePurpose &&
-            native.sessionPresent && native.providerPresent &&
-            runtimeVisualDepthFrameTracking &&
-            runtimeMetricActivationSession == null &&
-            scope.metricDistanceAllowed == true &&
-            scope.startupConfirmed &&
-            allowsRuntimeDepthGapProcessing(
-                frameTimestampNanos = frameTimestampNanos,
-                latestFrameTimestampNanos = runtimeMetricLastFrameTimestampNanos,
+        tracking && frameTimestampNanos == runtimeMetricLastFrameTimestampNanos &&
+            runtimeCameraVisualLeaseAllowsWorkLocked(lease)
+    }
+
+    /** Queued detection keeps its own capture identity; only the camera lease must still be current. */
+    fun currentRuntimeCameraVisualLeaseAllowsWork(lease: RuntimeMetricArObservation<Q>): Boolean =
+        synchronized(runtimeMetricStateLock) { runtimeCameraVisualLeaseAllowsWorkLocked(lease) }
+
+    private fun runtimeCameraVisualLeaseAllowsWorkLocked(lease: RuntimeMetricArObservation<Q>): Boolean {
+        val timestampNs = runtimeMetricLastFrameTimestampNanos
+        if (timestampNs <= 0L || !runtimeVisualDepthFrameTracking || lease.purpose != runtimePurpose ||
+            !native.observe().matchesLease(lease) || native.cleanupPending ||
+            !scope.onboardingComplete || !scope.runtimeActive || !scope.foreground ||
+            !scope.cameraOutputsAllowed || !scope.mountingOutputsAllowed ||
+            scope.metricDistanceAllowed != true || !scope.startupConfirmed
+        ) return false
+        return (runtimeMetricOutputAllowed && runtimeMetricEvidenceFreshLocked()) ||
+            (runtimeMetricActivationSession == null && allowsRuntimeDepthGapProcessing(
+                frameTimestampNanos = timestampNs,
+                latestFrameTimestampNanos = timestampNs,
                 observedAtElapsedRealtimeMs = elapsedRealtimeMs(),
                 lastValidFrameAtElapsedRealtimeMs = runtimeMetricLastValidFrameAtMs,
-                tracking = tracking,
-            )
+                tracking = true,
+            ))
     }
 
     /** Native publication calls this with its newly issued generation and original start clock. */

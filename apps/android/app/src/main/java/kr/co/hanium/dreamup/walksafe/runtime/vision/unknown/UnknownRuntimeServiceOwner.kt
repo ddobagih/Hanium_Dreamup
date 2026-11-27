@@ -471,6 +471,15 @@ internal class UnknownRuntimeServiceOwner(
     private fun walkingCurrent(request: WalkingRequest): Boolean = walkingRequest === request &&
         request.source.isCurrent() && authority.mayStartWalkingService() && !authority.destroyedOrDetectorClosing()
 
+    /** A prepared model is not itself permission to submit from a camera owner. */
+    fun serviceForWalkingSource(source: UnknownWalkingSource): FastSamRuntimeService<UnknownRuntimeAttachment>? {
+        val active = synchronized(ownerLock) { activeWalkingService } ?: return null
+        if (!source.sameOwner(active.request.source) || !source.isCurrent() || !walkingCurrent(active.request)) return null
+        return synchronized(ownerLock) {
+            active.service.takeIf { activeWalkingService === active && unknownRuntimeService === it && it.isReady }
+        }
+    }
+
     private fun continueWalkingPreparation() {
         if (detachedPair != null) return
         val request = walkingRequest ?: return

@@ -120,5 +120,7 @@ class VisionNativeAdmissionAndroidTest {
         val current = requireNotNull(lease)
         assertNotNull(authority.modelRef(current.cohortId, current.ownerEpoch, handle.modelInstanceId))
         client.validateAttach(current, handle)
+        assertThrows(VisionStaleAuthorityException::class.java) { client.validateAttach(current, handle.copy()) }
+        assertThrows(VisionStaleAuthorityException::class.java) { client.validateAttach(current, handle.copy(runtimeJson = "{}")) }
     }
 }

@@ -525,7 +525,7 @@ class ContinuousGpsRecoveryPeriodsTest {
         override fun restrictGpsNavigationAndCancelFeedback() = Unit
         override fun resumeGpsNavigation() = Unit
         override fun cancelPendingFeedbackDeliveries() = Unit
-        override fun cancelVoiceAndFeedbackActuator() = Unit
+        override fun suspendFeedbackForEnvironmentRecheck() = Unit
         override fun showStatus(title: String, detail: String) = Unit
         override fun speakStatusExplanation(message: String) = Unit
         override fun failureSpeech(assessment: OfficialEnvironmentAssessment,

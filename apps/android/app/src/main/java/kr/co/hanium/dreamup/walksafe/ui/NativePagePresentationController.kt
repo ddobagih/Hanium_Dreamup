@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.ui
 
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidancePresentation
+import kr.co.hanium.dreamup.walksafe.navigation.DestinationGuidanceResumeAction
 import kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController
 import kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage
 
@@ -34,7 +35,7 @@ internal class NativePagePresentationController(
     interface Phases {
         fun renderGuidanceStatus(presentation: DestinationGuidancePresentation, measurements: String)
         fun renderPreview(frame: NativeScreenPresenter.FrameFacts)
-        fun renderVoiceFirst(homeAvailable: Boolean)
+        fun renderVoiceFirst(homeAvailable: Boolean, locationNotice: String?)
         fun updatePaneTitle(homeAvailable: Boolean, settingsVisible: Boolean)
         fun updateHomeGeometry()
         fun clearSearchFocusAndHideKeyboard()
@@ -57,8 +58,12 @@ internal class NativePagePresentationController(
                 workflow().pendingUiDestination != null && queries.destinationStartAvailable(),
             )
         }
+        var locationNotice: String? = null
         if (workflow().nativeUiPage == NativeUiPage.GUIDANCE) {
             val presentation = queries.currentGuidancePresentation()
+            locationNotice = presentation.locationRecoveryNotice.takeIf {
+                presentation.resumeAction == DestinationGuidanceResumeAction.NONE
+            }
             screen().renderGuidanceDestination(queries.destinationConfirmationMessage())
             phases.renderGuidanceStatus(presentation, queries.walkingCalibrationStatusMessage())
             screen().renderGuidanceActions(presentation, queries.activityForeground())
@@ -69,7 +74,7 @@ internal class NativePagePresentationController(
             screen().renderFramePreparation(frame, preparing)
         }
         phases.renderPreview(frame)
-        phases.renderVoiceFirst(frame.homeAvailable)
+        phases.renderVoiceFirst(frame.homeAvailable, locationNotice)
         phases.updatePaneTitle(frame.homeAvailable, frame.settingsVisible)
         phases.updateHomeGeometry()
     }

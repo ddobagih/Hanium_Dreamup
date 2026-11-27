@@ -61,7 +61,7 @@ internal class RouteGeometryCache(polyline: List<RoutePoint>) {
         if (!turnDeg.isFinite() || abs(turnDeg) < TURN_CODE_TOLERANCE_DEG ||
             abs(turnDeg - expectedDeg) > TURN_CODE_TOLERANCE_DEG
         ) return null
-        return RouteDirectionalTurn(corner, vertexProgressM)
+        return RouteDirectionalTurn(corner, vertexProgressM, outgoing.toDouble())
     }
 
     private fun segmentIndexAt(progressM: Double): Int {
@@ -87,7 +87,7 @@ internal class RouteGeometryCache(polyline: List<RoutePoint>) {
     }
 }
 
-internal data class RouteDirectionalTurn(val point: RoutePoint, val progressM: Double)
+internal data class RouteDirectionalTurn(val point: RoutePoint, val progressM: Double, val outgoingBearingDegrees: Double)
 
 internal data class RouteGeometrySegment(
     val index: Int,

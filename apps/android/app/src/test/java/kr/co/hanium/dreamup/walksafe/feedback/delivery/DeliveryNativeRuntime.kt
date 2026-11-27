@@ -15,6 +15,7 @@ import kr.co.hanium.dreamup.walksafe.voice.KoreanOfflineVoiceSelection
         var stops = 0
         var acceptsVibration = false
         var vibrationCalls = 0
+        var onSpeak: (() -> Unit)? = null
         override fun vibrate(patternMs: LongArray): Boolean { vibrationCalls++; return acceptsVibration }
         private var initialized: ((Int) -> Unit)? = null
         private var listener: FeedbackSpeechRuntime.Listener? = null
@@ -33,6 +34,7 @@ import kr.co.hanium.dreamup.walksafe.voice.KoreanOfflineVoiceSelection
         }
         override fun speak(message: String, queueMode: Int, utteranceId: String): Int {
             spoken += Spoken(message, utteranceId, queueMode)
+            onSpeak?.invoke()
             return TextToSpeech.SUCCESS
         }
         override fun stop() { stops += 1 }

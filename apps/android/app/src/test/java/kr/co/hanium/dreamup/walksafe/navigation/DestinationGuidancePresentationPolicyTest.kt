@@ -156,4 +156,19 @@ class DestinationGuidancePresentationPolicyTest {
         }
     }
 
+    @Test
+    fun automaticLocationRecoveryDoesNotOfferManualRetryAndClearsWhenRouteOutputReturns() {
+        val result = DestinationGuidancePresentationPolicy.present(
+            input(reason = "위치 정보가 잠시 지연됨").copy(automaticallyRecheckingLocation = true),
+            input(reason = "카메라 확인 필요"), retryAvailable = true,
+        )
+        assertEquals(DestinationGuidanceDisplayStage.PREPARING, result.stage)
+        assertTrue(result.routeMessageKo.contains("위치 확인 중"))
+        assertFalse(result.retryAvailable)
+        val ready = DestinationGuidancePresentationPolicy.present(input(running = true),
+            input(reason = "카메라 확인 필요"), retryAvailable = false)
+        assertEquals(DestinationGuidanceDisplayStage.PARTIALLY_AVAILABLE, ready.stage)
+        assertEquals(null, ready.locationRecoveryNotice)
+    }
+
 }

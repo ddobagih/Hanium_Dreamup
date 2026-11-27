@@ -171,7 +171,7 @@ class MainActivityOnCreateHomeDestinationIntegrationAndroidTest {
                         arrayOf(FusedLocationProviderClient::class.java)) { proxy, method, arguments ->
                         when (method.name) {
                             "requestLocationUpdates" -> {
-                                registeredCallback = requireNotNull(arguments?.getOrNull(1)) as LocationCallback
+                                registeredCallback = requireNotNull(arguments).filterIsInstance<LocationCallback>().single()
                                 registrationCompletion.task
                             }
                             "getCurrentLocation" -> TaskCompletionSource<Location>().also {

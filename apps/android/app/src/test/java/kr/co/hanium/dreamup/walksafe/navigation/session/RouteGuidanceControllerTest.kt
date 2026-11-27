@@ -70,25 +70,17 @@ class RouteGuidanceControllerTest {
         for (turnType in listOf(13, 14, 213)) {
             val f = GuidanceFixture(vicinityEnabled = true)
             f.installTurn(turnType = turnType)
-            val disclosure = requireNotNull(routeScopeDisclosureKo("STAIR_AVOID"))
-            f.installedStart.install("Installed route summary. $disclosure", disclosure) { true }
+            f.installedStart.install("Installed route summary.") { true }
             f.controller.updateRouteGuidance(f.fix)
             assertTrue(f.installedSent.isEmpty())
             val urgent = f.sent.single()
             assertTrue(urgent.current())
             assertEquals(turnType == 13, urgent.mappedTurn)
             f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
-            assertTrue("The scope notice must not start while the ACTION is reserved", f.installedSent.isEmpty())
+            assertTrue(f.installedSent.isEmpty())
             urgent.done()
-            if (turnType == 14) f.nav.onPositioningEvidenceInterrupted() // No next cue to dispatch.
             f.runNextSpeechCallback()
-
-            val scope = f.installedSent.single()
-            assertEquals(disclosure, scope.message)
-            assertTrue(scope.current())
-            scope.done()
-            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
-            assertEquals("A completed disclosure must not repeat", listOf(scope), f.installedSent)
+            assertTrue("A preempted introduction must not replay out of band", f.installedSent.isEmpty())
         }
     }
 
@@ -96,8 +88,7 @@ class RouteGuidanceControllerTest {
         for (turnType in listOf(13, 213)) {
             val f = GuidanceFixture(vicinityEnabled = true)
             f.installTurn(turnType = turnType)
-            val disclosure = requireNotNull(routeScopeDisclosureKo("STAIR_AVOID"))
-            f.installedStart.install("Installed route summary. $disclosure", disclosure) { true }
+            f.installedStart.install("Installed route summary.") { true }
             assertTrue(f.controller.holdRouteInstructionsForStartAnnouncement(locationReady = { true }))
             val summary = f.installedSent.single()
             assertTrue(summary.current())
@@ -110,65 +101,25 @@ class RouteGuidanceControllerTest {
             assertTrue(urgent.current())
             assertEquals(listOf("ROUTE_START_SPEECH_REQUESTED", "ROUTE_START_SPEECH_TERMINAL"), f.startStages)
 
-            // A delayed DONE from the retired summary cannot consume the disclosure.
+            val replacement = f.installedStart.install("Replacement summary") { true }
             summary.done()
             summary.failed()
-            urgent.done()
-            f.runNextSpeechCallback()
-            val cancelled = f.installedSent.last()
-            assertEquals(disclosure, cancelled.message)
-            f.externalSpeechBusy = true
-            cancelled.failed()
-            assertFalse(cancelled.current())
-            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
-            assertSame("A STOP or other active speech keeps the disclosure pending", cancelled, f.installedSent.last())
-            f.externalSpeechBusy = false
-            f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
-            val retried = f.installedSent.last()
-            assertNotSame(cancelled, retried)
-            cancelled.done()
-            assertTrue(retried.current())
-
-            val replacement = f.installedStart.install("Replacement summary") { true }
-            assertFalse(retried.current())
-            retried.done()
-            assertSame(replacement, f.installedStart.pending)
+            assertSame("Late terminal from the retired introduction cannot clear a new route", replacement, f.installedStart.pending)
             assertEquals(2, f.startStages.size)
         }
     }
 
-    @Test fun completedCombinedAnnouncementDoesNotLeaveAStandaloneDisclosure() {
+    @Test fun completedIntroductionDoesNotAddIdleSpeechAfterTheFirstDirection() {
         val f = GuidanceFixture(vicinityEnabled = true)
         f.installTurn()
-        val scope = requireNotNull(routeScopeDisclosureKo("STAIR_AVOID"))
-        val summary = routeStartAnnouncementKo("편의점", 200, true, "STAIR_AVOID")
-        f.installedStart.install(summary, scope) { true }
+        val summary = routeStartAnnouncementKo("편의점")
+        f.installedStart.install(summary) { true }
         assertTrue(f.controller.holdRouteInstructionsForStartAnnouncement(locationReady = { true }))
         f.installedSent.single().also { assertEquals(summary, it.message); it.done() }
         f.controller.updateRouteGuidance(f.fix)
         f.sent.single().done()
         f.runNextSpeechCallback()
         assertEquals(listOf(summary), f.installedSent.map { it.message })
-    }
-
-    @Test fun pendingDisclosureCannotStartAfterWalkExit() {
-        val f = GuidanceFixture(vicinityEnabled = true)
-        f.installTurn()
-        val scope = requireNotNull(routeScopeDisclosureKo("STAIR_AVOID"))
-        val epoch = f.epoch
-        f.installedStart.install("Installed route summary. $scope", scope) {
-            f.lifecycle.isRuntimeEpochCurrent(epoch)
-        }
-        f.controller.updateRouteGuidance(f.fix)
-        f.sent.single().done()
-        f.runNextSpeechCallback()
-        val queuedScope = f.installedSent.single()
-        assertTrue(queuedScope.current())
-        f.lifecycle.handle(WalkSessionEvent.EnteredBackground)
-        assertFalse(queuedScope.current())
-        queuedScope.done()
-        queuedScope.failed()
-        assertEquals(listOf(queuedScope), f.installedSent)
     }
 
     @Test fun nonImminentGuidanceStillWaitsForInstalledSummaryTerminal() {
@@ -240,7 +191,7 @@ class RouteGuidanceControllerTest {
             cue.done()
 
             var recoveryDelivered = 0
-            f.controller.restrictGpsNavigation {}
+            f.controller.restrictGpsNavigation()
             f.controller.resumeGpsNavigation {}
             f.controller.updateRouteRecoverySpeech(emitAnnouncements = true) {
                 RouteGuidanceController.RouteRecoverySpeech({ true }, { recoveryDelivered++ })

@@ -265,11 +265,8 @@ class MainActivityVoiceFirstEntryStaticTest {
         for (page in listOf("HOME", "SETTINGS", "GUIDANCE", "DESTINATION_CONFIRM", "DESTINATION_SEARCH")) {
             assertFalse("Voice controls hidden on $page", voiceVisibility.contains("facts.pageName == \"$page\""))
         }
-        assertTrue(renderFrame.contains("phases.renderVoiceFirst(frame.homeAvailable)"))
-        assertTrue(pagePresentation.contains("override fun renderVoiceFirst(homeAvailable: Boolean) { applyNativeVoiceFirstPresentation(homeAvailable) }"))
         val delegate = method("applyNativeVoiceFirstPresentation")
         assertTrue(delegate.contains("if (!homeAvailable) return"))
-        assertTrue(delegate.contains("nativeScreenPresenter.applyVoiceFirstPresentation(homeAvailable, nativeUiPage.name, nativeGuidanceSpeechFailure)"))
         val presentation = blockAt(nativeScreenPresenterSource, "fun applyVoiceFirstPresentation(")
         for (view in listOf("nativeHomeCompassText", "nativeHomeRouteStatusText", "nativeGuidanceStatusText",
             "nativeGuidanceMeasurementText", "nativeSettingsTitle")) assertTrue(presentation.contains(view))

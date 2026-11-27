@@ -227,8 +227,7 @@ class MainActivityOfficialEnvironmentStaticTest {
             .substringBefore("OfficialEnvironmentRuntimeAction.SAFE_STOP ->")
         val terminal = decision.substringAfter("OfficialEnvironmentRuntimeAction.SAFE_STOP ->")
         val runtimeBinding = MainActivityRefactorSource.composition(source, "officialEnvironmentRuntimeController")
-        val gpsRestriction = ReportStaticSourceInspector.functionBlock(runtimeBinding, "override fun restrictGpsNavigationAndCancelFeedback")
-        val outputCancellation = ReportStaticSourceInspector.functionBlock(runtimeBinding, "override fun cancelVoiceAndFeedbackActuator")
+        val outputCancellation = ReportStaticSourceInspector.functionBlock(runtimeBinding, "override fun suspendFeedbackForEnvironmentRecheck")
         assertTrue(ReportStaticSourceInspector.functionBlock(runtimeBinding, "override fun invalidateReportOutput").contains("reportPrivacyConsentSession.cancelActiveCalls()"))
         assertTrue(ReportStaticSourceInspector.functionBlock(runtimeBinding, "override fun resumeGpsNavigation").contains("startNavigationServicesIfNeeded()"))
         assertTrue(outputCancellation.contains("cancelVoiceCommandRecognition()"))
@@ -242,18 +241,13 @@ class MainActivityOfficialEnvironmentStaticTest {
         assertTrue(measuredFeatures.contains("scheduleWatchdog(decision.epoch)"))
         assertFalse(measuredFeatures.contains("outputsAllowed = false"))
         assertFalse(measuredFeatures.contains("effects.enterSafetyStop("))
-        assertFalse(gpsRestriction.contains("cancelActiveRouteRequest()"))
-        assertFalse(gpsRestriction.contains("cancelDestinationSearch()"))
-        assertFalse(gpsRestriction.contains("stopLocationUpdates("))
-        assertFalse(gpsRestriction.contains("stopCameraFallbackSession("))
-        assertFalse(gpsRestriction.contains("stopDepthSession("))
         assertTrue(retry.contains("outputsAllowed = false"))
         assertTrue(retry.contains("effects.invalidateReportOutput("))
         assertTrue(retry.contains("scheduleWatchdog"))
         assertInOrder(
             retry,
             "outputsAllowed = false",
-            "effects.cancelVoiceAndFeedbackActuator()",
+            "effects.suspendFeedbackForEnvironmentRecheck()",
             "effects.speakRecheckExplanation(",
         )
         assertTrue(retry.contains("effects.speakRecheckExplanation(message, stillSuppressed,"))

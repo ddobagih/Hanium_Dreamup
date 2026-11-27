@@ -5,6 +5,8 @@ import android.content.Context
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryDetectorExecutionOwner
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryRuntimeCalibrationOwner
 import kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.*
+import kr.co.hanium.dreamup.walksafe.runtime.camera.CameraXSamAttachment
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.GroupedSamPanel
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageDiagnostics
 
 /** Activity interaction at the existing auxiliary preparation event; no retained UI or lifetime facts. */
@@ -34,6 +36,7 @@ internal class VisionUnknownComposition<S : Any>(
     private val diagnostics: () -> RecognitionStageDiagnostics = { RecognitionStageDiagnostics.NONE },
     private val exactCaptureProximity: Boolean = false,
     private val warningLog: () -> ((String) -> Unit)? = { null },
+    private val groupedSamPanel: () -> GroupedSamPanel? = { null },
 ) {
     val services: Lazy<UnknownRuntimeServiceOwner> = lazy {
         UnknownRuntimeServiceOwner(
@@ -45,7 +48,10 @@ internal class VisionUnknownComposition<S : Any>(
             mainDispatcher = onMain,
             invalidateObservations = invalidateObservations,
             // Capturing the Lazy, rather than a receiver method reference, keeps the original cycle cold.
-            onResult = { capture.value.consumeUnknownObjectResult(it) },
+            onResult = { result ->
+                val cameraX = result.attachment as? CameraXSamAttachment
+                if (cameraX != null) cameraX.deliver(result) else capture.value.consumeUnknownObjectResult(result)
+            },
             onDiscard = { token, reason -> capture.value.handleUnknownFrameDiscard(token, reason) },
             onEvent = ::onServiceEvent,
             exactCaptureProximity = exactCaptureProximity,
@@ -64,6 +70,7 @@ internal class VisionUnknownComposition<S : Any>(
             diagnostics = diagnostics(),
             warningLog = warningLog(),
             exactCaptureProximity = exactCaptureProximity,
+            groupedSamPanel = groupedSamPanel,
         )
     }
 

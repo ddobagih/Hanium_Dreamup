@@ -53,6 +53,8 @@ internal data class DetectionSnapshot(
     val frameEvidence: DetectionFrameEvidence?,
     val capturedAtElapsedRealtimeMs: Long? = null,
     val reportCaptureFacts: ReportFrameCaptureFacts? = null,
+    /** Valid original capture, but not licensed for tracking, tactile joins, or reports. */
+    val originalCaptureOnly: Boolean = false,
 ) {
     val captureFrameId: Long? get() = identity.captureFrameId
 

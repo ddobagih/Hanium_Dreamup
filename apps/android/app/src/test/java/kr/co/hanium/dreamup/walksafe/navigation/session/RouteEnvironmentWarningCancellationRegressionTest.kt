@@ -170,7 +170,6 @@ class RouteEnvironmentWarningCancellationRegressionTest {
         val noticeRequests = mutableListOf<NoticeRequest>()
         private var cameraFramesAvailable = true
         private var warningRequests = 0
-        private var closeRequests = 0
         var warningDeliveries = 0
             private set
         lateinit var action: GuidanceFixture.Submission
@@ -247,12 +246,10 @@ class RouteEnvironmentWarningCancellationRegressionTest {
         }
 
         private fun assertWarningWaitsForOriginalAction() {
-            assertEquals(2, g.feedbackGeneration)
-            assertEquals(1, closeRequests)
             assertEquals(1, warningRequests)
             assertFalse(action.current())
-            assertTrue("The asynchronous close has not released the actual ACTION yet", g.nav.hasPendingInstruction())
-            assertTrue("The new warning must wait behind that reservation", g.statusSent.isEmpty())
+            assertTrue("The original ACTION has not delivered a terminal yet", g.nav.hasPendingInstruction())
+            assertTrue("The warning must wait behind that reservation", g.statusSent.isEmpty())
             assertEquals(0, warningDeliveries)
             assertTrue("Waiting on ACTION should be resumed by its terminal, not artificial polling", g.pending.isEmpty())
         }
@@ -345,21 +342,12 @@ class RouteEnvironmentWarningCancellationRegressionTest {
         override fun mountingCameraRestricted(epoch: WalkRuntimeEpoch) = false
         override fun reassessMountingWithoutExplicitRetry() = Unit
         override fun invalidateReportOutput(reason: String) = Unit
-        override fun restrictGpsNavigationAndCancelFeedback() {
-            // Same relevant order as Main. The fake actuator retains the native terminal so
-            // the runtime can queue its new-generation explanation before that terminal arrives.
-            g.controller.restrictGpsNavigation {
-                g.feedbackGeneration++
-                closeRequests++
-            }
-        }
+        override fun restrictGpsNavigationAndCancelFeedback() = g.controller.restrictGpsNavigation()
         override fun resumeGpsNavigation() = fail("This scenario supplies no recovery location")
         override fun cancelPendingFeedbackDeliveries() = Unit
-        override fun cancelVoiceAndFeedbackActuator() {
+        override fun suspendFeedbackForEnvironmentRecheck() {
             assertFalse("All-output cancellation requires the camera to be unavailable too",
                 requireNotNull(runtime.guard).decision().cameraOutputsAllowed)
-            g.feedbackGeneration++
-            closeRequests++
         }
         override fun showStatus(title: String, detail: String) = Unit
         override fun speakStatusExplanation(message: String) = fail("Active route must use its shared warning queue")

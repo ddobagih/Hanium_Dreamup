@@ -2067,8 +2067,7 @@ internal class RouteAcquisitionController(
                                 presentation.navigationStatus(
                                     "navigation=route_ready distance=${route.summary.distanceM}m priority=${route.priority}",
                                 )
-                                // A sensor pass is not a route start. Announce the captured destination only
-                                // after the validated route was installed; retain its accessibility limits.
+                                // Keep route limitations visible without delaying directions on the speech channel.
                                 val scopeRouteGeneration = routeRequestGeneration
                                 val installedRouteId = routeNavigator.currentRouteId()
                                 fun startAnnouncementCurrent(): Boolean = facts.foreground &&
@@ -2076,10 +2075,9 @@ internal class RouteAcquisitionController(
                                     routeRequestGeneration == scopeRouteGeneration && currentDestination == destination &&
                                     routeNavigator.currentRouteId() == installedRouteId
                                 if (reason == "off_route") installedStartSpeech.clearPending() else {
+                                    routeScopeDisclosureKo(route.priority)?.let { presentation.status("경로 준비 완료", it) }
                                     installedStartSpeech.install(
-                                        message = routeStartAnnouncementKo(
-                                            requestedDestinationName, route.summary.distanceM, true, route.priority),
-                                        scopeDisclosure = routeScopeDisclosureKo(route.priority),
+                                        message = routeStartAnnouncementKo(requestedDestinationName),
                                         current = ::startAnnouncementCurrent,
                                     )
                                 }

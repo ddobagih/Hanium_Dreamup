@@ -13,8 +13,12 @@ import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.depth.Trend
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
 import kr.co.hanium.dreamup.walksafe.depth.UserFacingDepth
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyDecision
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyDisposition
+import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyStopCause
 import kr.co.hanium.dreamup.walksafe.inference.WalkMateClassPolicy
 import kr.co.hanium.dreamup.walksafe.navigation.CrosswalkReferencePolicy
+import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
 private val warningDistanceM = MessagePolicyConfig().warningDistanceM
 private val checkedRiskMinConfidence = FeedbackPolicyConfig().minConfidence
@@ -36,6 +40,16 @@ internal data class SelectedMeasuredWarning(
 ) {
     enum class Model(val label: String) { YOLO("YOLO"), FASTSAM("FastSAM") }
 }
+
+/** Only for proximity warnings with their own current camera, capture and depth evidence. */
+internal fun WalkRuntimeSafetyDecision.permitsMeasuredProximityWarning(expectedEpoch: WalkRuntimeEpoch): Boolean =
+    epoch == expectedEpoch && when (disposition) {
+        WalkRuntimeSafetyDisposition.ALLOW_SAFETY_OUTPUT,
+        WalkRuntimeSafetyDisposition.NOT_CONFIGURED -> true
+        WalkRuntimeSafetyDisposition.AWAITING_EVIDENCE -> WalkRuntimeSafetyStopCause.INVALID_TIME !in causes
+        WalkRuntimeSafetyDisposition.IGNORED_OBSERVATION,
+        WalkRuntimeSafetyDisposition.SAFE_STOP_LATCHED -> false
+    }
 
 internal fun FeedbackAction.isMeasuredProximityWarning(): Boolean =
     level == MessageLevel.WARNING && message == PROXIMITY_WARNING_MESSAGE && reason == MEASURED_PROXIMITY_WARNING_REASON

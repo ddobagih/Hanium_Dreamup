@@ -4,12 +4,10 @@ package kr.co.hanium.dreamup.walksafe.navigation
 internal class InstalledRouteStartSpeechCoordinator {
     class PendingStart internal constructor(
         val message: String,
-        val scopeDisclosure: String?,
         val isCurrent: () -> Boolean,
     )
 
     private class PendingState(val start: PendingStart) {
-        var disclosureOnly = false
         var terminal: SpeechTerminal? = null
     }
 
@@ -49,16 +47,12 @@ internal class InstalledRouteStartSpeechCoordinator {
 
     private var state: PendingState? = null
     private var waitingFailure: WaitingFailure? = null
-    // The optional disclosure alone must not keep the route in the start-pending UI state.
-    val pending: PendingStart? get() = state?.takeUnless { it.disclosureOnly }?.start
-    val hasDeferredDisclosure: Boolean get() = state?.let {
-        it.disclosureOnly && it.start.scopeDisclosure != null
-    } == true
+    val pending: PendingStart? get() = state?.takeUnless { it.terminal?.retiring == true }?.start
     val failureOwner: PendingStart? get() = waitingFailure?.owner
 
-    fun install(message: String, scopeDisclosure: String? = null, current: () -> Boolean): PendingStart {
+    fun install(message: String, current: () -> Boolean): PendingStart {
         val previous = state
-        return PendingStart(message, scopeDisclosure, current).also {
+        return PendingStart(message, current).also {
             state = PendingState(it)
             previous?.terminal?.retire()
         }
@@ -96,35 +90,9 @@ internal class InstalledRouteStartSpeechCoordinator {
         verifiedTurnApproach: () -> Boolean,
     ): Boolean {
         val submitted = current.terminal
-        if (submitted?.retiring == true || (current.disclosureOnly && submitted == null) ||
-            !verifiedTurnApproach()) return false
-        current.disclosureOnly = true
-        if (submitted != null) submitted.retire()
-        else if (current.start.scopeDisclosure == null) state = null
+        if (submitted?.retiring == true || !verifiedTurnApproach()) return false
+        if (submitted != null) submitted.retire() else state = null
         return true
-    }
-
-    /** Retry from a live route callback, never by holding or polling for ordinary directions. */
-    fun offerDeferredDisclosure(
-        canPlay: () -> Boolean,
-        submitSpeech: (String, () -> Boolean, () -> Unit) -> Boolean,
-    ) {
-        val current = currentState() ?: return
-        if (!current.disclosureOnly || current.terminal != null) return
-        val owner = current.start
-        val disclosure = owner.scopeDisclosure ?: return
-        if (!canPlay()) return
-        lateinit var terminal: SpeechTerminal
-        fun ready() = state === current && current.terminal === terminal &&
-            !terminal.retiring && owner.isCurrent() && canPlay()
-        terminal = SpeechTerminal { completed ->
-            if (state === current) {
-                current.terminal = null
-                if (completed || !owner.isCurrent()) state = null
-            }
-        }
-        current.terminal = terminal
-        if (!submitSpeech(disclosure, ::ready, terminal)) terminal()
     }
 
     fun hold(
@@ -139,7 +107,7 @@ internal class InstalledRouteStartSpeechCoordinator {
         verifiedTurnApproach: () -> Boolean = { false },
     ): Boolean {
         val pendingState = currentState() ?: return false
-        if (preemptForVerifiedApproach(pendingState, verifiedTurnApproach) || pendingState.disclosureOnly) return false
+        if (preemptForVerifiedApproach(pendingState, verifiedTurnApproach) || pendingState.terminal?.retiring == true) return false
         val owner = pendingState.start
         fun canPlay() = state === pendingState && owner.isCurrent() && locationReady()
         if (pendingState.terminal != null) return true
@@ -158,16 +126,10 @@ internal class InstalledRouteStartSpeechCoordinator {
         }
         lateinit var terminal: SpeechTerminal
         fun ready() = pendingState.terminal === terminal && !terminal.retiring && canPlay()
-        terminal = SpeechTerminal { completed ->
+        terminal = SpeechTerminal {
             if (state === pendingState) {
-                val wasPreempted = pendingState.disclosureOnly
-                val resume = !wasPreempted && ready()
-                pendingState.terminal = null
-                if (!completed && owner.scopeDisclosure != null && owner.isCurrent()) {
-                    pendingState.disclosureOnly = true
-                } else {
-                    state = null
-                }
+                val resume = ready()
+                state = null
                 onStage("ROUTE_START_SPEECH_TERMINAL")
                 if (resume) resumeInstructions()
             }

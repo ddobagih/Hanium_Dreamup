@@ -13,14 +13,8 @@ fun routeScopeDisclosureKo(priority: String): String? =
         null
     }
 
-/** Disclose the route's limits when announcing a ready route, not while waiting for a fix. */
-fun routeStartAnnouncementKo(destinationName: String?, distanceM: Int, locationReady: Boolean, priority: String): String {
-    require(distanceM >= 0)
+/** Spoken only after installing a route and verifying the current location. */
+fun routeStartAnnouncementKo(destinationName: String?): String {
     val name = destinationName?.trim()?.takeIf { it.isNotEmpty() } ?: "목적지"
-    if (!locationReady) {
-        return "${name}까지 약 ${distanceM}미터의 경로를 찾았습니다. 현재 위치를 확인하면 이동 방향을 안내하겠습니다."
-    }
-    val start = "${name}까지 안내를 시작합니다. 경로 거리는 약 ${distanceM}미터입니다."
-    val disclosure = routeScopeDisclosureKo(priority) ?: return start
-    return "$start $disclosure"
+    return "${name}까지 안내를 시작합니다."
 }

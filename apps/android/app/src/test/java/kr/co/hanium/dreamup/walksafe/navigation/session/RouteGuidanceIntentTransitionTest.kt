@@ -59,11 +59,11 @@ class RouteGuidanceIntentTransitionTest {
         val f = Fixture().apply { install() }
         val routeId = f.navigator.currentRouteId()
         val version = f.navigator.currentTactileRouteProgress().routeVersion
-        f.guidance.restrictGpsNavigation {
+        f.onNavigationCancel = {
             assertTrue(f.guidance.resumePending)
             assertEquals("environment_gps_quality", f.run.directionPauseReason)
-            f.events += "cancel"
         }
+        f.guidance.restrictGpsNavigation()
         assertTrue(f.run.active)
         assertTrue(f.run.onRoute)
         assertEquals(routeId, f.navigator.currentRouteId())
@@ -77,7 +77,7 @@ class RouteGuidanceIntentTransitionTest {
         for (installed in listOf(false, true)) {
             val f = Fixture()
             if (installed) { f.install(); f.run.markInactive() } else f.run.markRequestActive()
-            f.guidance.restrictGpsNavigation { f.events += "cancel" }
+            f.guidance.restrictGpsNavigation()
             assertFalse(f.guidance.resumePending)
             assertEquals("environment_gps_quality", f.run.directionPauseReason)
             assertEquals(listOf("cancel"), f.events)
@@ -86,11 +86,11 @@ class RouteGuidanceIntentTransitionTest {
 
     @Test fun environmentRecoveryDoesNotClearAnUnrelatedProviderPause() {
         val f = Fixture().apply { install() }
-        f.guidance.restrictGpsNavigation {}
         f.run.pauseDirection("tmap_unavailable")
+        f.guidance.restrictGpsNavigation()
         f.guidance.resumeGpsNavigation(f::startServices)
         assertEquals("tmap_unavailable", f.run.directionPauseReason)
-        assertEquals(listOf("services:true:tmap_unavailable"), f.events)
+        assertEquals(listOf("cancel", "services:true:tmap_unavailable"), f.events)
         assertTrue(f.guidance.resumePending)
     }
 
@@ -134,9 +134,16 @@ class RouteGuidanceIntentTransitionTest {
         var now = 1_000L
         var navigationAllowed = true
         val events = mutableListOf<String>()
+        var onNavigationCancel: () -> Unit = {}
         val navigator = RouteNavigator(RouteNavigatorConfig(offRouteConfirmSamples = 1), nowElapsedRealtimeMs = { now })
         val run = NavigationRunState(navigator)
-        val guidance = RouteGuidanceController(run, unused(), unused(), unused(), unused(),
+        val guidance = RouteGuidanceController(run, unused(), unused(), unused(),
+            port { name, _ ->
+                check(name == "cancelNavigation") { "Unexpected speech effect $name" }
+                onNavigationCancel()
+                events += "cancel"
+                null
+            },
             port { name, args ->
                 events += when (name) {
                     "decisionActions" -> "decision:${args[0]}:${run.onRoute}:${run.directionPauseReason}"

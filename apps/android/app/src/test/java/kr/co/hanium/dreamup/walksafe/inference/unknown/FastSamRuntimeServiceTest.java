@@ -8,6 +8,42 @@ import org.junit.Test;
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.VisionPurpose;
 
 public final class FastSamRuntimeServiceTest {
+    @Test public void readinessDoesNotWaitForFrameAdmissionOnAnotherThread()throws Exception {
+        long nowNs=1_000_000_000L;
+        FastSamRuntimeOptions options=new FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU,1,false,
+            nowNs+TimeUnit.SECONDS.toNanos(60),800,false);
+        CountDownLatch admissionEntered=new CountDownLatch(1), releaseAdmission=new CountDownLatch(1);
+        AtomicReference<Thread> frameThread=new AtomicReference<>();
+        ExecutorService workers=Executors.newFixedThreadPool(2);
+        FastSamEngine.Factory factory=new FastSamEngine.Factory(){
+            public FastSamEngine create(){return new Engine(options);}
+            public boolean canAdmit(){
+                if(Thread.currentThread()==frameThread.get()){
+                    admissionEntered.countDown();
+                    try { assertTrue(releaseAdmission.await(3,TimeUnit.SECONDS)); }
+                    catch(InterruptedException error) { Thread.currentThread().interrupt(); throw new AssertionError(error); }
+                }
+                return true;
+            }
+        };
+        FastSamRuntimeService<Void> service=new FastSamRuntimeService<>(12,options,result->{},factory,()->nowNs);
+        try {
+            service.start().get(3,TimeUnit.SECONDS);
+            Future<FastSamRuntimeService.Admission> submission=workers.submit(()->{
+                frameThread.set(Thread.currentThread());
+                return service.submitArgb(2,1,new int[2],timedToken(1,FastSamFrameToken.Source.LIVE_CAMERA,nowNs),null);
+            });
+            await(admissionEntered);
+            assertTrue(workers.submit(service::isReady).get(2,TimeUnit.SECONDS));
+            releaseAdmission.countDown();
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,submission.get(3,TimeUnit.SECONDS));
+        } finally {
+            releaseAdmission.countDown();
+            workers.shutdownNow();
+            service.closeAsync().get(3,TimeUnit.SECONDS);
+        }
+    }
+
     @Test public void a900msLiveSampleIsSoftDiscardedWithoutClosingItsPreparedNativeModel()throws Exception {
         AtomicLong clock=new AtomicLong(1_000_000_000L);
         FastSamRuntimeOptions o=new FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU,1,false,
@@ -93,6 +129,40 @@ public final class FastSamRuntimeServiceTest {
             assertEquals(List.of("2:retired_before_inference"),discarded);
             assertTrue(service.isReady());
         } finally {release.countDown();service.closeAsync().get(3,TimeUnit.SECONDS);}
+    }
+
+    @Test public void cameraXSourceClocksDoNotAdvanceThePreparedArServicesWatermarks()throws Exception {
+        long now=1_000_000_000L;
+        FastSamRuntimeOptions o=new FastSamRuntimeOptions(FastSamRuntimeOptions.Backend.CPU,1,false,
+            now+TimeUnit.SECONDS.toNanos(60),800,false);
+        FastSamRuntimeService<Void> service=new FastSamRuntimeService<>(12,o,result->{},()->new Engine(o),()->now);
+        try {
+            service.start().get(3,TimeUnit.SECONDS);
+            var live=FastSamFrameToken.Source.LIVE_CAMERA;
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,
+                service.submitArgb(2,1,new int[2],timedToken(100,live,now),null));
+            service.consumerIdleFuture().get(3,TimeUnit.SECONDS);
+            assertTrue(service.isConsumerIdle());
+
+            var first=new FastSamRuntimeService.AdmissionFence(true);
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,
+                service.submitOwnedArgbIfCurrent(2,1,new int[2],timedToken(1,live,now),null,first));
+            service.consumerIdleFuture().get(3,TimeUnit.SECONDS);
+            assertEquals(FastSamRuntimeService.Admission.OUT_OF_ORDER,
+                service.submitOwnedArgbIfCurrent(2,1,new int[2],timedToken(1,live,now),null,first));
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,
+                service.submitOwnedArgbIfCurrent(2,1,new int[2],timedToken(200,live,now),null,first));
+            service.consumerIdleFuture().get(3,TimeUnit.SECONDS);
+            first.retire();
+            assertEquals(FastSamRuntimeService.Admission.RETIRED,
+                service.submitOwnedArgbIfCurrent(2,1,new int[2],timedToken(201,live,now),null,first));
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,
+                service.submitOwnedArgbIfCurrent(2,1,new int[2],timedToken(1,live,now),null,
+                    new FastSamRuntimeService.AdmissionFence(true)));
+            service.consumerIdleFuture().get(3,TimeUnit.SECONDS);
+            assertEquals(FastSamRuntimeService.Admission.ACCEPTED,
+                service.submitArgb(2,1,new int[2],timedToken(101,live,now),null));
+        } finally {service.closeAsync().get(3,TimeUnit.SECONDS);}
     }
 
     @Test public void pairSampleReadinessWaitsForTheWholeConsumerInsteadOfOnlyModelReady()throws Exception {

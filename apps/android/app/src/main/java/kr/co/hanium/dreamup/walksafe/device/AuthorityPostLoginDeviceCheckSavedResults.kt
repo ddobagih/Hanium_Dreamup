@@ -242,10 +242,9 @@ internal class AuthorityPostLoginDeviceCheckSavedResults(
     override fun runtimeReady(binding: PostLoginDeviceCheckBinding): Boolean {
         if (!isCurrent(binding)) return false
         val runtime = readyRuntime()?.takeIf { it.binding == binding } ?: return false
-        if (!validRuntime(runtime)) return false
         return when (val read = currentRead()) {
             is DeviceCheckAuthorityRead.Ready -> matches(runtime, read)
-            is DeviceCheckAuthorityRead.NeedsCheck -> synchronized(lock) {
+            is DeviceCheckAuthorityRead.NeedsCheck -> validRuntime(runtime) && synchronized(lock) {
                 attempt?.takeIf { it.binding == binding && it.cancelled == null }?.ref
             }?.let { authority.checkAttempt(it, nowMs()) } == true
             else -> false

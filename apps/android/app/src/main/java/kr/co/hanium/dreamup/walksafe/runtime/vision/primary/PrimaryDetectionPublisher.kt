@@ -4,6 +4,8 @@ import kr.co.hanium.dreamup.walksafe.inference.NativeDetectorFlight
 import kr.co.hanium.dreamup.walksafe.runtime.DetectionSnapshot
 import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.FrameSynthesisController
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.note
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 
 internal fun interface PrimaryPublicationAuthority {
@@ -26,15 +28,27 @@ internal class PrimaryDetectionPublisher(
     override fun publish(event: PrimarySnapshotPublication): DetectionSnapshot? {
         var stalledFlight: NativeDetectorFlight? = null
         val published = synchronized(frameStateLock) {
-            if (event.generation != detectorOwner.projection().frameGeneration || detectorOwner.nativeWorkBlocked() ||
-                (event.frameEvidence.geometryVersion != null && event.frameEvidence.geometryVersion != frameOwner.geometryVersion) ||
-                (event.expectedEpoch != null && !authority.epochAllowsPublication(event.expectedEpoch))) return@synchronized null
+            fun reject(reason: RecognitionStageReason): Nothing? {
+                if (!event.result.partial && event.result.inferenceCompleted) {
+                    detectorOwner.recognitionDiagnostics.note(event.generation.toLong(), reason)
+                }
+                return null
+            }
+            if (event.generation != detectorOwner.projection().frameGeneration)
+                return@synchronized reject(RecognitionStageReason.PRIMARY_PUBLISH_OWNER_REJECTED)
+            if (detectorOwner.nativeWorkBlocked())
+                return@synchronized reject(RecognitionStageReason.PRIMARY_PUBLISH_WATCHDOG_REJECTED)
+            if (event.frameEvidence.geometryVersion != null && event.frameEvidence.geometryVersion != frameOwner.geometryVersion)
+                return@synchronized reject(RecognitionStageReason.PRIMARY_PUBLISH_GEOMETRY_REJECTED)
+            if (event.expectedEpoch != null && !authority.epochAllowsPublication(event.expectedEpoch))
+                return@synchronized reject(RecognitionStageReason.PRIMARY_PUBLISH_CAMERA_REJECTED)
             val snapshot = DetectionSnapshot.published(event.result, event.identity, event.capturedAtWallTimeMs,
                 event.startedAtWallTimeMs, event.completedAtWallTimeMs, event.imageWidth, event.imageHeight,
                 event.reportImage, event.frameEvidence, event.capturedAtElapsedRealtimeMs,
                 event.reportCaptureFacts?.takeIf { it.walkEpoch == event.expectedEpoch })
             fun install() = frameOwner.publishSourceSnapshot(snapshot, event.frameEvidence.visualFrameKey,
-                event.visualSourceLease)
+                event.visualSourceLease, allowOriginalCaptureOnly = event.allowOriginalCaptureOnly &&
+                    event.expectedEpoch != null && event.nativeFlight == null && event.result.inferenceCompleted)
             val flight = event.nativeFlight
             if (flight != null) {
                 var installed = false
@@ -42,10 +56,19 @@ internal class PrimaryDetectionPublisher(
                     if (detectorOwner.nativeWorkBlocked()) stalledFlight = flight
                     return@synchronized null
                 }
-            } else if (!install()) return@synchronized null
-            snapshot
+            } else if (!install()) return@synchronized reject(RecognitionStageReason.PRIMARY_PUBLISH_SOURCE_REJECTED)
+            frameOwner.detectionSnapshot
         }
         stalledFlight?.let(detectorOwner::requestNativeStall)
+        if (!event.result.partial && event.result.inferenceCompleted) {
+            val stage = when {
+                published == null -> RecognitionStageReason.DISPLAY_FINAL_PUBLISH_REJECTED
+                published.originalCaptureOnly -> RecognitionStageReason.DISPLAY_FINAL_ORIGINAL_CAPTURE_ONLY
+                published.detections.isEmpty() -> RecognitionStageReason.DISPLAY_FINAL_INSTALLED_EMPTY
+                else -> RecognitionStageReason.DISPLAY_FINAL_INSTALLED_NONEMPTY
+            }
+            detectorOwner.recognitionDiagnostics.note(event.generation.toLong(), stage)
+        }
         if (published != null && !published.partial && event.result.inferenceCompleted) {
             recognition?.let { log ->
                 val capturedAt = published.capturedAtElapsedRealtimeMs ?: return@let

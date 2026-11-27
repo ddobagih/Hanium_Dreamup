@@ -207,7 +207,7 @@ class OfficialEnvironmentRuntimeControllerTest {
         override fun restrictGpsNavigationAndCancelFeedback() { events += "gps_restrict" }
         override fun resumeGpsNavigation() { events += "gps_resume" }
         override fun cancelPendingFeedbackDeliveries() { events += "feedback_cancel" }
-        override fun cancelVoiceAndFeedbackActuator() { events += "voice_cancel" }
+        override fun suspendFeedbackForEnvironmentRecheck() { events += "voice_cancel" }
         override fun showStatus(title: String, detail: String) { events += "status"; lastStatus = title to detail }
         override fun speakStatusExplanation(message: String) { events += "speech"; lastSpeech = message }
         override fun speakRecheckExplanation(message: String, current: () -> Boolean, delivered: () -> Unit) {

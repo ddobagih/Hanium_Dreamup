@@ -1,5 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.primary
 
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.note
 import java.util.concurrent.RejectedExecutionException
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.device.ApprovedCameraFrameQualityProfile
@@ -63,6 +65,7 @@ internal data class PrimarySnapshotPublication(
     val nativeFlight: NativeDetectorFlight? = null,
     val visualSourceLease: InterFrameDetectionTracker.PendingSourceLease? = null,
     val reportCaptureFacts: ReportFrameCaptureFacts? = null,
+    val allowOriginalCaptureOnly: Boolean = false,
 )
 
 internal fun interface PrimarySnapshotPublisher {
@@ -153,6 +156,7 @@ internal class PrimaryArDetectorWorker<L>(
         try {
             detectorOwner.nativeLane.execute { run(work) }
             submitted = true
+            note(work, RecognitionStageReason.PRIMARY_SUBMITTED)
         } catch (_: RejectedExecutionException) {
             Unit
         } finally {
@@ -169,13 +173,27 @@ internal class PrimaryArDetectorWorker<L>(
         lease?.let { synchronized(frameStateLock) { sourceRelease.release(it) } }
     }
 
+    private fun note(work: PrimaryArDetectionWork<L>, reason: RecognitionStageReason) =
+        detectorOwner.recognitionDiagnostics.note(work.generation.toLong(), reason)
+
     private fun run(work: PrimaryArDetectionWork<L>) {
         var invocation: PrimaryDetectorInvocation? = null
         try {
-            if (!authority.frameIsCurrent(work.generation, work.epoch)) return
+            if (!authority.frameIsCurrent(work.generation, work.epoch)) {
+                note(work, RecognitionStageReason.GENERATION_RETIRED)
+                return
+            }
             quality.observe(work.input.qualityObservation)
-            if (!FrameRecognitionAdmission.allowsVisualWork(work.input.cameraTimestampNs,
-                    work.frameEvidence.frameId, work.depthSnapshot) { authority.visualLeaseAllowsWork(work.lease) }) return
+            if (!FrameRecognitionAdmission.matchesDepth(work.input.cameraTimestampNs,
+                    work.frameEvidence.frameId, work.depthSnapshot)) {
+                note(work, RecognitionStageReason.PRIMARY_CAPTURE_MISMATCH)
+                return
+            }
+            if (!authority.visualLeaseAllowsWork(work.lease)) {
+                note(work, RecognitionStageReason.PRIMARY_VISUAL_REJECTED)
+                detectorOwner.permitVisualAdmissionRetry(work.ticket)
+                return
+            }
             val rawAllowed = images.rawCollectionAllowed()
             val reportAllowed = images.reportCollectionGranted()
             val debugAllowed = work.captureRequested && rawAllowed && images.sensitiveDebugTransferAllowed()
@@ -204,16 +222,19 @@ internal class PrimaryArDetectorWorker<L>(
                     }
                 },
                 onNativeOutput = { output ->
+                    note(work, RecognitionStageReason.PRIMARY_NATIVE_RETURNED)
                     supervisor.onDetectorOutput(DetectorWorkClaim(work.generation, work.epoch, work.ticket),
                         output.result, work.capturedAtElapsedRealtimeMs, output.completedAtElapsedRealtimeMs)
                         .action == DetectorRuntimeFailureAction.SAFE_STOP
                 }, onRuntimeFailure = { timing.failure(it, work.generation, work.epoch) })
             val observed = prepared.observe()
             if (observed.admission?.detectorInvocationAllowed != true) {
+                note(work, RecognitionStageReason.PRIMARY_QUALITY_REJECTED)
                 wallTimeMs() // Original rejected-admission completion wall observation, before task cancellation.
                 return
             }
             if (observed.detectorOutputExpired) {
+                note(work, RecognitionStageReason.DISPLAY_FINAL_EXPIRED)
                 timing.failure(DetectorValidOutputExpired(), work.generation, work.epoch)
                 return
             }
@@ -221,16 +242,25 @@ internal class PrimaryArDetectorWorker<L>(
             if (observed.detectorSucceeded) {
                 val at = elapsedRealtimeMs()
                 if (!timing.observe(work.epoch, work.capturedAtElapsedRealtimeMs, at,
-                        observed.result.timing.totalMs ?: (at - observed.detectorStartedAtElapsedRealtimeMs))) return
+                        observed.result.timing.totalMs ?: (at - observed.detectorStartedAtElapsedRealtimeMs))) {
+                    note(work, RecognitionStageReason.DISPLAY_FINAL_TIMING_REJECTED)
+                    return
+                }
             }
-            if (!observed.result.inferenceCompleted) return
+            if (!observed.result.inferenceCompleted) {
+                note(work, if (observed.detectorInvoked) RecognitionStageReason.PRIMARY_NATIVE_FAILURE
+                    else RecognitionStageReason.SUBMISSION_REJECTED)
+                return
+            }
             val completedAt = requireNotNull(observed.completedAtWallTimeMs)
             val published = publisher.publish(publication(work, observed.result, startedAt, completedAt,
-                currentReportImage(), sourceLease = work.visualSourceLease))
+                if (work.frameEvidence.visualFrameKey != null && work.visualSourceLease == null) null
+                else currentReportImage(), sourceLease = work.visualSourceLease))
             if (published != null) {
-                recording.namedCapture(work.input, published, observed.result)
+                if (!published.originalCaptureOnly) recording.namedCapture(work.input, published, observed.result)
                 recording.completed(PrimaryCompletedInference(work.epoch, observed.result, observed.result.timing.totalMs ?: (completedAt - startedAt)))
-                fun debugAuthorized() = debugAllowed && images.rawCollectionAllowed() && images.sensitiveDebugTransferAllowed()
+                fun debugAuthorized() = !published.originalCaptureOnly && debugAllowed &&
+                    images.rawCollectionAllowed() && images.sensitiveDebugTransferAllowed()
                 val captureImage = if (authority.frameIsCurrent(work.generation, work.epoch) && debugAuthorized()) {
                     images.encodeDebug(work.input.cameraFrame) ?: currentReportImage()
                 } else null
@@ -257,5 +287,6 @@ internal class PrimaryArDetectorWorker<L>(
         sourceLease: InterFrameDetectionTracker.PendingSourceLease? = null) = PrimarySnapshotPublication(result,
         work.generation, work.identity, work.capturedAtWallTimeMs, startedAt, completedAt,
         work.imageWidth, work.imageHeight, reportImage, work.frameEvidence, work.epoch,
-        work.capturedAtElapsedRealtimeMs, flight, sourceLease, work.reportCaptureFacts)
+        work.capturedAtElapsedRealtimeMs, flight, sourceLease, work.reportCaptureFacts,
+        allowOriginalCaptureOnly = flight == null && result.inferenceCompleted)
 }

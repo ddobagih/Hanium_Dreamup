@@ -51,7 +51,7 @@ class MainActivityCompassSchedulerAndroidTest {
             arrayOf(FusedLocationProviderClient::class.java)) { proxy, method, arguments ->
             when (method.name) {
                 "requestLocationUpdates" -> {
-                    registered = arguments!![1] as LocationCallback
+                    registered = requireNotNull(arguments).filterIsInstance<LocationCallback>().single()
                     locationRegistrations.incrementAndGet()
                     TaskCompletionSource<Void>().also { it.setResult(null) }.task
                 }

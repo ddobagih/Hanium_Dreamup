@@ -441,21 +441,22 @@ class AndroidFeedbackActuator private constructor(
         }
     }
 
-    fun emit(
+    internal fun emit(
         action: FeedbackAction,
         onSpeechCompleted: (() -> Unit)?,
         onSpeechFailed: (() -> Unit)?,
         isStillValidAtStart: () -> Boolean,
         onSpeechCancelled: (() -> Unit)? = null,
         distanceAfterWarning: (() -> ObstacleDistanceSpeech?)? = null,
+        onSpeechAccepted: (() -> Unit)?,
     ): RiskFeedbackDispatchResult {
         val policyOwner = action.deliveryOwner
         if (policyOwner != null && (!policyOwner.matches(action) || !policyOwner.isClaimed())) {
             return RiskFeedbackDispatchResult(NavigationSpeechDispatchResult.SUPPRESSED, false)
         }
         val generation = outputGate.generation()
-        val supplementalObstacleWarning =
-            policyOwner?.usesObstacleSpeechSlot == true || action.isMeasuredProximityWarning()
+        val measuredWarning = action.isMeasuredProximityWarning()
+        val supplementalObstacleWarning = policyOwner?.usesObstacleSpeechSlot == true || measuredWarning
         val current = {
             outputGate.isCurrent(generation, action.validUntilMs) &&
                 (!supplementalObstacleWarning || policyOwner?.isClaimed() != false) &&
@@ -499,15 +500,31 @@ class AndroidFeedbackActuator private constructor(
             messageFamily = SpeechMessageFamily.RISK,
             supplementalObstacleWarning = supplementalObstacleWarning,
         )
+        if (speech == NavigationSpeechDispatchResult.ACCEPTED) onSpeechAccepted?.invoke()
+        var sourceRejected = false
         val vibrationCurrent = {
-            (policyOwner == null || policyOwner.isClaimed()) && current() &&
+            val valid = (policyOwner == null || policyOwner.isClaimed()) && current() &&
                 (policyOwner == null || policyOwner.isClaimed())
+            sourceRejected = !valid
+            valid
         }
         val vibrationAccepted = vibrate(action.vibrationPatternMs, rank = action.level.ordinal,
             validUntilMs = action.validUntilMs, isStillValid = vibrationCurrent, generation = generation,
-            eventId = action.deliveryKey.takeIf { action.level == MessageLevel.STOP })
+            eventId = action.deliveryKey.takeIf { action.level == MessageLevel.STOP },
+            traceObstacle = measuredWarning)
+        if (measuredWarning && sourceRejected) logSpeechEvent("obstacle_vibration_source_rejected")
         return RiskFeedbackDispatchResult(speech, vibrationAccepted)
     }
+
+    fun emit(
+        action: FeedbackAction,
+        onSpeechCompleted: (() -> Unit)?,
+        onSpeechFailed: (() -> Unit)?,
+        isStillValidAtStart: () -> Boolean,
+        onSpeechCancelled: (() -> Unit)? = null,
+        distanceAfterWarning: (() -> ObstacleDistanceSpeech?)? = null,
+    ): RiskFeedbackDispatchResult = emit(action, onSpeechCompleted, onSpeechFailed, isStillValidAtStart,
+        onSpeechCancelled, distanceAfterWarning, onSpeechAccepted = null)
 
     /**
      * Cancels only this issued risk's speech; the caller decides when its guidance is invalid.
@@ -678,6 +695,16 @@ class AndroidFeedbackActuator private constructor(
 
     /** Gives a spoken accessibility service sole ownership before it announces a risk. */
     fun prepareForExternalRiskAnnouncement() {
+        cancelActiveSpeech()
+    }
+
+    /** Keep this engine ready for a safety notice and for guidance after new evidence. */
+    internal fun cancelFeedbackForEnvironmentRecheck() {
+        cancelActiveSpeech()
+        runCatching { speechRuntime.cancelVibration() }
+    }
+
+    private fun cancelActiveSpeech() {
         val watchdogs: List<Runnable>
         val advisoryFailures: List<() -> Unit>
         val strictTrainingFailures: List<() -> Unit>
@@ -1603,16 +1630,27 @@ class AndroidFeedbackActuator private constructor(
         generation: Long = outputGate.generation(),
         dedupe: Boolean = true,
         eventId: String? = null,
+        traceObstacle: Boolean = false,
     ): Boolean {
-        if (!hapticAllowed()) return false
+        if (!hapticAllowed()) {
+            if (traceObstacle) logSpeechEvent("obstacle_vibration_capability_rejected")
+            return false
+        }
         var interruptedTraining: Pair<Runnable?, (() -> Unit)?>? = null
+        var outcome = "obstacle_vibration_output_gate_rejected"
         val accepted = outputGate.vibrate(patternMs, rank, generation, validUntilMs, isStillValid,
             eventId = eventId) { pattern ->
             val nowMs = elapsedRealtime()
             if (dedupe && pattern.contentEquals(lastVibrationPattern ?: longArrayOf()) &&
                 nowMs - lastVibrationAtMs < VIBRATION_DUP_WINDOW_MS
-            ) return@vibrate false
-            if (!speechRuntime.vibrate(pattern.copyOf())) return@vibrate false
+            ) {
+                outcome = "obstacle_vibration_duplicate"
+                return@vibrate false
+            }
+            if (!speechRuntime.vibrate(pattern.copyOf())) {
+                outcome = "obstacle_vibration_platform_unavailable"
+                return@vibrate false
+            }
             if (cancelPriorityUserTraining) {
                 interruptedTraining = takePriorityUserTrainingVibration()
             }
@@ -1624,6 +1662,7 @@ class AndroidFeedbackActuator private constructor(
         // Retire its ownership with the haptic effect, then notify outside the output gate.
         interruptedTraining?.first?.let(mainHandler::removeCallbacks)
         interruptedTraining?.second?.invoke()
+        if (traceObstacle) logSpeechEvent(if (accepted) "obstacle_vibration_requested" else outcome)
         return accepted
     }
 

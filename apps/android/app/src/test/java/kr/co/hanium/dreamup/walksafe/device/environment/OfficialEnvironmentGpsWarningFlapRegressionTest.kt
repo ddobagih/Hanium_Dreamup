@@ -337,7 +337,7 @@ class OfficialEnvironmentGpsWarningFlapRegressionTest {
         override fun restrictGpsNavigationAndCancelFeedback() { gpsRestrictions++ }
         override fun resumeGpsNavigation() { gpsResumptions++ }
         override fun cancelPendingFeedbackDeliveries() = Unit
-        override fun cancelVoiceAndFeedbackActuator() { outputCancellations++ }
+        override fun suspendFeedbackForEnvironmentRecheck() { outputCancellations++ }
         override fun showStatus(title: String, detail: String) = Unit
         override fun speakStatusExplanation(message: String) { notices += Notice(message, now) }
         override fun speakRecheckExplanation(message: String, current: () -> Boolean, delivered: () -> Unit) {

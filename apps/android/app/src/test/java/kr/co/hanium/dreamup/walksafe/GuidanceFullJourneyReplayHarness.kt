@@ -448,11 +448,8 @@ import kr.co.hanium.dreamup.walksafe.device.environment.*
     override fun reassessMountingWithoutExplicitRetry()=Unit
     override fun invalidateReportOutput(reason:String){log("ENVIRONMENT_REPORT_INVALIDATED","reason" to reason)}
     override fun restrictGpsNavigationAndCancelFeedback(){
-     graph.guidance.value.restrictGpsNavigation {
-      feedbackGeneration++
-      output.closeActuator()
-      log("ENVIRONMENT_GPS_RESTRICTED")
-     }
+     graph.guidance.value.restrictGpsNavigation()
+     log("ENVIRONMENT_GPS_RESTRICTED")
     }
     override fun resumeGpsNavigation(){
      graph.guidance.value.resumeGpsNavigation {
@@ -463,7 +460,10 @@ import kr.co.hanium.dreamup.walksafe.device.environment.*
      }
     }
     override fun cancelPendingFeedbackDeliveries()=Unit
-    override fun cancelVoiceAndFeedbackActuator(){feedbackGeneration++;output.closeActuator()}
+    override fun suspendFeedbackForEnvironmentRecheck(){
+     output.cancelCommandSpeechResponse()
+     output.currentActuatorOrNull()?.cancelFeedbackForEnvironmentRecheck()
+    }
     override fun showStatus(title:String,detail:String){log("ENVIRONMENT_STATUS","title" to title,"detail" to detail)}
     override fun speakStatusExplanation(message:String){output.speakCommandResponse(message,statusExplanation=true)}
     override fun speakRecheckExplanation(message:String,current:()->Boolean,delivered:()->Unit){

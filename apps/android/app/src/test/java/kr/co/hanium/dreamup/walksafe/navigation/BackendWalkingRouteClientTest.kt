@@ -620,6 +620,25 @@ class BackendWalkingRouteClientTest {
     }
 
     @Test
+    fun shortLateralKinkInAnOtherwiseStraightRouteDoesNotRequireATurnGuide() {
+        val line = JSONArray()
+            .put(routePointJson(37.0, 127.0))
+            .put(routePointJson(37.0002, 127.0))
+            .put(routePointJson(37.0002, 127.00002))
+            .put(routePointJson(37.00023, 127.000058))
+            .put(routePointJson(37.00043, 127.000058))
+        val payload = singleStepGuideResponse(37.00043, 127.000058)
+        payload.put("polyline", line)
+        payload.getJSONArray("steps").getJSONObject(0).put("points", line).put("distance_m", 51)
+        payload.getJSONObject("summary").put("distance_m", 51)
+        payload.getJSONArray("guide_points").getJSONObject(0).put("remaining_distance_m", 51)
+
+        val route = parseWalkingRoute(payload, requestForRoute(payload))
+        assertEquals(5, route.polyline.size)
+        assertEquals(1, route.guidePoints.size)
+    }
+
+    @Test
     fun manySubMeterEdgesCannotHideATurnOnEitherSideOfTheCorner() {
         listOf(19, 20).forEach { northEdges ->
             val summaryM = if (northEdges == 19) 23 else 24

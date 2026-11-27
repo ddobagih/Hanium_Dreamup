@@ -83,6 +83,30 @@ class SpeechOutputDiagnosticsTest {
     }
 
     @Test
+    fun environmentRecheckCancelsAnInFlightUtteranceAndResumesOnTheSameEngine() {
+        val f = Fixture()
+        var cancelled = 0
+        var completed = 0
+        val readyEngine = requireNotNull(f.actuator.readySpeechEngineGenerationOrNull())
+        f.actuator.speakNavigation("현재 경로를 따라가세요.", onCompleted = { completed++ },
+            requiresExplicitTerminalCallback = true, onCancelled = { cancelled++ })
+        val retired = f.runtime.spoken.last().id
+        f.runtime.start(retired)
+        f.actuator.cancelFeedbackForEnvironmentRecheck()
+        f.runtime.done(retired)
+        assertEquals(1, cancelled)
+        assertEquals(0, completed)
+        assertEquals(readyEngine, f.actuator.readySpeechEngineGenerationOrNull())
+
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED,
+            f.actuator.speakNavigation("새 위치에서 안내를 이어갑니다.", onCompleted = { completed++ }))
+        val recovery = f.runtime.spoken.last().id
+        f.runtime.start(recovery)
+        f.runtime.done(recovery)
+        assertEquals(1, completed)
+    }
+
+    @Test
     fun aThrowingListenerNeverBreaksSpeechAndNoListenerRecordsNothing() {
         val f = Fixture(listener = { error("sink failure") })
         assertEquals(NavigationSpeechDispatchResult.ACCEPTED, f.actuator.speakNavigation("turn left"))

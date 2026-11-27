@@ -85,10 +85,32 @@ internal class FrameSynthesisController(
     fun reservePendingSourceFrame(key: VisualFrameKey) = visualFrameTracker.reservePendingSourceFrame(key)
     fun releasePendingSourceFrame(lease: InterFrameDetectionTracker.PendingSourceLease) = visualFrameTracker.releasePendingSourceFrame(lease)
     fun publishSourceSnapshot(snapshot: DetectionSnapshot, sourceKey: VisualFrameKey?,
-        sourceLease: InterFrameDetectionTracker.PendingSourceLease?): Boolean {
-        if (!snapshot.partial && sourceKey != null && (sourceLease == null || sourceLease.sourceKey != sourceKey ||
-                !visualFrameTracker.publishPendingSourceFrame(sourceLease))) return false
-        latestDetectionSnapshot = snapshot
+        sourceLease: InterFrameDetectionTracker.PendingSourceLease?,
+        allowOriginalCaptureOnly: Boolean = false,
+    ): Boolean {
+        if (snapshot.partial || sourceKey == null || (sourceLease?.sourceKey == sourceKey &&
+                visualFrameTracker.publishPendingSourceFrame(sourceLease))) {
+            latestDetectionSnapshot = snapshot
+            return true
+        }
+        // Optical history and original-capture evidence have separate lifetimes. An evicted
+        // tracking origin cannot license a box on a different frame or consume a report lease.
+        if (!allowOriginalCaptureOnly || snapshot.completedAtMs == null) return false
+        val evidence = snapshot.frameEvidence ?: return false
+        val capturedAt = snapshot.capturedAtElapsedRealtimeMs ?: return false
+        val frameId = snapshot.captureFrameId ?: return false
+        if (frameId <= 0L || evidence.frameId != frameId || evidence.frameTimestampMs != snapshot.frameTimestampMs ||
+            evidence.depthSnapshot.frameTimestampNs != frameId || evidence.tactileContext.captureFrameId != frameId ||
+            evidence.geometryVersion != visualGeometryVersion || sourceKey != evidence.visualFrameKey ||
+            sourceKey.frameId != frameId || sourceKey.capturedAtElapsedRealtimeMs != capturedAt ||
+            sourceKey.geometryVersion != visualGeometryVersion ||
+            sourceKey.cameraTimestampNs != evidence.depthSnapshot.cameraImageTimestampNs ||
+            elapsedRealtimeMs() - capturedAt !in 0L..DEMO_MEASURED_WARNING_MAX_AGE_MS
+        ) return false
+        val previous = latestDetectionSnapshot
+        if (previous.captureFrameId?.let { it > frameId || it == frameId && !previous.partial } == true) return false
+        latestDetectionSnapshot = snapshot.copy(frameEvidence = evidence.copy(visualFrameKey = null),
+            reportImage = null, reportCaptureFacts = null, originalCaptureOnly = true)
         return true
     }
     fun admitRuntimeFrame(generation: Int, epoch: WalkRuntimeEpoch, frameId: () -> Long): Boolean = synchronized(frameStateLock) {
@@ -189,7 +211,7 @@ internal class FrameSynthesisController(
     fun hasFreshVisualSource(nowElapsedRealtimeMs: Long): Boolean {
         val source = latestDetectionSnapshot
         val capturedAt = source.capturedAtElapsedRealtimeMs ?: return false
-        return !source.partial && source.detections.isNotEmpty() &&
+        return !source.partial && !source.originalCaptureOnly && source.detections.isNotEmpty() &&
             source.frameEvidence?.visualFrameKey != null &&
             nowElapsedRealtimeMs - capturedAt in 0L..MAX_DEPTH_DETECTION_SOURCE_AGE_MS
     }

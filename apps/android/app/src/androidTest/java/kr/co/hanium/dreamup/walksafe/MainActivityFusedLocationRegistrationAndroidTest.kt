@@ -257,13 +257,13 @@ class MainActivityFusedLocationRegistrationAndroidTest {
             when (method.name) {
                 "requestLocationUpdates" -> {
                     check(arguments != null && arguments.size == 3 && arguments[0] is LocationRequest &&
-                        arguments[1] is LocationCallback && arguments[2] === Looper.getMainLooper())
+                        arguments[1] is java.util.concurrent.Executor && arguments[2] is LocationCallback)
                     val request = arguments[0] as LocationRequest
                     check(request.priority == Priority.PRIORITY_HIGH_ACCURACY)
                     check(request.granularity == Granularity.GRANULARITY_FINE)
                     check(request.maxUpdateAgeMillis == 0L)
                     val completion = TaskCompletionSource<Void>()
-                    requests += Registration(arguments[1] as LocationCallback, completion)
+                    requests += Registration(arguments[2] as LocationCallback, completion)
                     completion.task
                 }
                 "removeLocationUpdates" -> {

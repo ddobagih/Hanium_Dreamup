@@ -105,7 +105,7 @@ internal class AndroidPrimaryArSubmissionBridge<L>(
                     requestGeometryVersion != synthesis().geometryVersion
                 ) return
                 frameEvidence.visualFrameKey?.let { key ->
-                    synthesis().reservePendingSourceFrame(key) ?: return
+                    synthesis().reservePendingSourceFrame(key)
                 }
             }
             reservedVisualSource = visualSourceLease

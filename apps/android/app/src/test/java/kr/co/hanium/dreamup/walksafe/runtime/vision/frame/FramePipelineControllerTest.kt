@@ -197,6 +197,78 @@ class FramePipelineControllerTest {
         assertNull(f.report?.automaticOutput)
     }
 
+    @Test fun originalCaptureFallbackDoesNotWarnForTheSameObjectMeasuredOutsideTheCorridor() {
+        val f = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            publishExactPerson(capturedAtMs = 99_900L, wallAgeMs = 100L)
+        }
+        val detection = f.synthesis.detectionSnapshot
+        val original = f.synthesis.exactCapturedProximity(detection, checkNotNull(detection.frameEvidence),
+            99_900L, null, 4, f.epoch).single()
+        val outside = original.copy(outsideMeasuredWalkingCorridor = true)
+        fun fallback(current: List<TrackedObjectDepth>) =
+            originalCaptureWarningFallback(original, 2, current, 100_000L) { true }
+        assertEquals(PROXIMITY_WARNING_MESSAGE, fallback(emptyList())?.userFacing?.message)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, fallback(listOf(outside.copy(sourceDetectionIndex = 1)))?.userFacing?.message)
+        assertNull(fallback(listOf(outside)))
+    }
+
+    @Test fun activeCameraShowsRecentDetectionNameWithoutFakingABoxOrWarning() {
+        val f = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            cameraVisible = true
+            recognitionGeneration = 1L
+            publishExactPerson(capturedAtMs = 99_600L, wallAgeMs = 400L, depthMm = 0)
+        }
+        f.draw()
+        f.drainUi()
+        val display = requireNotNull(f.recognitionDisplay)
+        assertEquals(1, display.count)
+        val person = display.items.single()
+        assertEquals("사람", person.name)
+        assertNull(person.rect)
+        assertNull(person.distanceM)
+        assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+    }
+
+    @Test fun successfulOriginalYoloCaptureOutlivesTrackingLeaseWithoutAuthorizingReports() {
+        val f = Fixture(exactCaptureProximity = true).apply {
+            frame.tracking = true
+            cameraVisible = true
+            recognitionGeneration = 1L
+            assertTrue(publishExactPerson(capturedAtMs = 99_532L, wallAgeMs = 468L, lostVisualSource = true))
+        }
+        f.draw()
+        f.drainUi()
+        val person = requireNotNull(f.recognitionDisplay).items.single()
+        assertEquals("사람", person.name)
+        assertNull(person.rect)
+        val warning = requireNotNull(f.dispatched).guidance.outputs.single()
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, warning.source)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, warning.userFacing.message)
+        assertEquals(99_532L, warning.sourceObservedAtElapsedRealtimeMs)
+        assertEquals(101_532L, warning.sourceValidUntilElapsedRealtimeMs)
+        assertFalse(f.trace.contains("frozen"))
+        assertTrue(requireNotNull(f.result).guidance.outputs.isEmpty())
+        assertNull(f.report?.automaticOutput)
+    }
+
+    @Test fun expiredOrDifferentGeometryOriginalCaptureCannotReplaceWaitingDisplay() {
+        for ((captureAt, version) in listOf(97_999L to 0L, 99_900L to 1L)) {
+            val f = Fixture(exactCaptureProximity = true).apply {
+                frame.tracking = true
+                cameraVisible = true
+                recognitionGeneration = 1L
+            }
+            assertFalse(f.publishExactPerson(captureAt, 100_000L - captureAt, geometryVersion = version,
+                lostVisualSource = true))
+            f.draw()
+            f.drainUi()
+            assertNull(requireNotNull(f.recognitionDisplay).count)
+            assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+        }
+    }
+
     @Test fun allZeroFullOnTheOriginalYoloCaptureCannotCreateAMeasuredWarning() {
         val f = Fixture(exactCaptureProximity = true).apply {
             frame.tracking = true
@@ -516,7 +588,8 @@ class FramePipelineControllerTest {
             exactCaptureProximity = exactCaptureProximity)
 
         fun publishExactPerson(capturedAtMs: Long, wallAgeMs: Long, geometryVersion: Long = 0L,
-                               rawYoloClassId: Int = 20, boxX: Float = .25f, mapCapture: Boolean = true, depthMm: Int = 2_000) {
+                               rawYoloClassId: Int = 20, boxX: Float = .25f, mapCapture: Boolean = true,
+                               depthMm: Int = 2_000, lostVisualSource: Boolean = false): Boolean {
             val id = 900_000_000L
             val cameraImageId = 890_000_000L
             if (mapCapture) geometry.captureScreenMapping(FakeFrame().apply { timeNs = id }, id, capturedAtMs, geometryVersion)
@@ -525,14 +598,16 @@ class FramePipelineControllerTest {
             val mapper = FrozenImageToTextureCoordinateMapper(id, requireNotNull(FrozenImageToDepthTransform.create(id,
                 listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f))),
                 ImageSize(100, 100))
+            val key = if (lostVisualSource) VisualFrameKey(1L, id, cameraImageId, capturedAtMs, geometryVersion) else null
             val evidence = DetectionFrameEvidence(id, 900L, depth, mapper,
                 TactileProjectionContext(id, null, null, null, null, null, null, null, capturedAtMs),
-                MotionContext(), false, false, geometryVersion = geometryVersion)
-            check(synthesis.publishSourceSnapshot(DetectionSnapshot.empty().copy(
+                MotionContext(), false, false, visualFrameKey = key, geometryVersion = geometryVersion)
+            return synthesis.publishSourceSnapshot(DetectionSnapshot.empty().copy(
                 detections = listOf(DetectionCandidate("person", .9f, RectNorm(boxX, .1f, .4f, .5f), rawYoloClassId = rawYoloClassId)),
                 identity = AndroidDetectionSnapshotFrameIdentity(id, 900L),
                 capturedAtMs = 7_000L - wallAgeMs, completedAtMs = 6_950L, imageWidth = 100, imageHeight = 100,
-                frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAtMs), null, null))
+                frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAtMs), key, null,
+                allowOriginalCaptureOnly = lostVisualSource)
         }
         fun publishUnavailablePerson(captureId: Long, capturedAt: Long) {
             visual = false

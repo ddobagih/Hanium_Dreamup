@@ -275,6 +275,17 @@ class AdaptiveInferencePacingPolicy(
     fun ownsSlot(ticket: InferencePacingTicket): Boolean =
         activeTicket === ticket && ticket.generation == generation
 
+    /** A live visual rejection did not run inference. Allow a newer capture without charging
+     * another native inference interval, unless native backoff is active. */
+    @Synchronized
+    internal fun permitVisualAdmissionRetry(ticket: InferencePacingTicket) {
+        if (activeTicket !== ticket || ticket.generation != generation || thermalHoldActive ||
+            observedLoadPressure > 0.0 || overFreshnessBudget == true ||
+            reason == InferencePacingReason.INVALID_TIMING) return
+        val retryAt = addSaturated(ticket.startedAtElapsedRealtimeMs, 1L)
+        nextEligibleAtElapsedRealtimeMs = minOf(nextEligibleAtElapsedRealtimeMs, retryAt)
+    }
+
     /** Releases an acquisition, admission or executor failure without treating it as a fast run. */
     @Synchronized
     fun cancel(ticket: InferencePacingTicket): Boolean {

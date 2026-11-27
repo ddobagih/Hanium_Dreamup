@@ -31,6 +31,10 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     /** Exact camera-attempt revocation. No caller lock or callback is taken on a native owner. */
     public static final class AdmissionFence {
         private volatile boolean retired;
+        private final boolean sourceLocalClock;
+        private long lastFrameId=-1,lastCpuTimestampNs=-1; // service lock; only one active service uses this source
+        public AdmissionFence(){this(false);}
+        public AdmissionFence(boolean sourceLocalClock){this.sourceLocalClock=sourceLocalClock;}
         public boolean isRetired(){return retired;}
         public void retire(){retired=true;}
     }
@@ -70,8 +74,8 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private enum TerminalMode { FINAL_CLOSE, TRANSFER_DRAIN }
     private TerminalMode terminalMode;
     private final boolean transferredConsumer;
-    private boolean activated;
-    private boolean started,stopping,inflight,copying,cpuPostTerminated;
+    private volatile boolean activated,stopping;
+    private boolean started,inflight,copying,cpuPostTerminated;
     private int discarding;
     private FrozenInput<T> pending;
     private PostJob<T> pendingPost;
@@ -175,7 +179,9 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
 
     /** Capture can skip tracking/copying during cold preparation without starting native work. */
     public boolean isReady() {
-        synchronized(lock){return !stopping && activated && ready.isDone() && !ready.isCompletedExceptionally() && factory.canAdmit();}
+        // Sensor and UI readers must never queue behind frame admission or lifecycle work.
+        return !stopping && activated && ready.isDone() && !ready.isCompletedExceptionally()
+            && factory.canAdmit() && !stopping;
     }
 
     /** Synchronous, stride-aware copy while the caller still owns an open Image. */
@@ -245,6 +251,17 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
 
     private Admission submitArgb(int width,int height,int[] argb,FastSamFrameToken token,T frozenAttachment,
             FastSamExecutionRequest request,AdmissionFence fence) {
+        return submitArgb(width,height,argb,token,frozenAttachment,request,fence,false);
+    }
+
+    /** Takes exclusive ownership of the pixels. The caller must not read or mutate them again. */
+    public Admission submitOwnedArgbIfCurrent(int width,int height,int[] argb,FastSamFrameToken token,
+            T frozenAttachment,AdmissionFence fence) {
+        return submitArgb(width,height,argb,token,frozenAttachment,defaultRequest(token),Objects.requireNonNull(fence),true);
+    }
+
+    private Admission submitArgb(int width,int height,int[] argb,FastSamFrameToken token,T frozenAttachment,
+            FastSamExecutionRequest request,AdmissionFence fence,boolean owned) {
         Objects.requireNonNull(argb,"argb");Objects.requireNonNull(token,"token");
         validateDimensions(token);
         validateRequest(token,request);
@@ -253,7 +270,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
         Admission gate=beginCopy(token,request,fence);if(gate!=null)return gate;
         long copyStarted=clock.getAsLong();
         try {
-            return publish(new FrozenInput<>(token,request,frozenAttachment,argb.clone(),(clock.getAsLong()-copyStarted)/1e6,fence));
+            return publish(new FrozenInput<>(token,request,frozenAttachment,owned?argb:argb.clone(),(clock.getAsLong()-copyStarted)/1e6,fence));
         }
         finally{synchronized(lock){copying=false;lock.notifyAll();}signalConsumerIdle();}
     }
@@ -280,20 +297,21 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private Admission beginCopy(FastSamFrameToken token,FastSamExecutionRequest request,AdmissionFence fence) {
         synchronized(lock) {
             if(fence!=null && fence.isRetired()){rejected++;return Admission.RETIRED;}
-            Admission gate=gate(token,request);
+            Admission gate=gate(token,request,fence);
             if(gate!=null){rejected++;return gate;}
             if(copying){rejected++;return Admission.COPY_BUSY;}
             if(consumerIdle.isDone())consumerIdle=new CompletableFuture<>();
             copying=true;return null;
         }
     }
-    private Admission gate(FastSamFrameToken token,FastSamExecutionRequest request) {
+    private Admission gate(FastSamFrameToken token,FastSamExecutionRequest request,AdmissionFence fence) {
         if(stopping)return Admission.CLOSED;
         if(!activated || !ready.isDone() || ready.isCompletedExceptionally() || !factory.canAdmit())return Admission.NOT_READY;
         if(token.sessionEpoch!=sessionEpoch)return Admission.WRONG_EPOCH;
         if(!isFresh(token,request))return Admission.STALE;
-        if(token.frameId<=lastFrameId || (token.source==FastSamFrameToken.Source.LIVE_CAMERA
-                && token.cpuImageTimestampNs<=lastCpuTimestampNs))return Admission.OUT_OF_ORDER;
+        boolean local=fence!=null && fence.sourceLocalClock;
+        if(token.frameId<=(local?fence.lastFrameId:lastFrameId) || (token.source==FastSamFrameToken.Source.LIVE_CAMERA
+                && token.cpuImageTimestampNs<=(local?fence.lastCpuTimestampNs:lastCpuTimestampNs)))return Admission.OUT_OF_ORDER;
         return null;
     }
     private boolean isFresh(FastSamFrameToken token,FastSamExecutionRequest request) {
@@ -310,12 +328,19 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private Admission publish(FrozenInput<T> input) {
         synchronized(lock) {
             if(input.isRetired()){rejected++;return Admission.RETIRED;}
-            Admission gate=gate(input.token,input.request);if(gate!=null){rejected++;return gate;}
-            if(temporalDiagnostics!=null && input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)
+            Admission gate=gate(input.token,input.request,input.fence);if(gate!=null){rejected++;return gate;}
+            boolean local=input.fence!=null && input.fence.sourceLocalClock;
+            if(!local && temporalDiagnostics!=null && input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)
                 input.temporalRevision=temporalDiagnostics.revisionFor(input.token);
             boolean replace=pending!=null;if(replace)replaced++;
-            pending=input;lastFrameId=input.token.frameId;
-            if(input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)lastCpuTimestampNs=input.token.cpuImageTimestampNs;
+            pending=input;
+            if(local){
+                input.fence.lastFrameId=input.token.frameId;
+                input.fence.lastCpuTimestampNs=input.token.cpuImageTimestampNs;
+            }else{
+                lastFrameId=input.token.frameId;
+                if(input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)lastCpuTimestampNs=input.token.cpuImageTimestampNs;
+            }
             admitted++;lock.notifyAll();return replace?Admission.REPLACED_PENDING:Admission.ACCEPTED;
         }
     }
@@ -520,8 +545,9 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     /** An idle boundary for already-admitted copy/invoke/decode/listener work. This does not close
      * admission, release a native model, prove successful inference, or acknowledge cohort death. */
     public CompletableFuture<Void> consumerIdleFuture(){synchronized(lock){return consumerIdle;}}
+    public boolean isConsumerIdle(){synchronized(lock){return !stopping && !copying && pending==null && !inflight && discarding==0;}}
     /** Reads actual prepared metadata only; never calls start, OPEN or native inference. */
-    public FastSamRuntimeInfo runtimeIfReady(){synchronized(lock){return isReady()?ready.getNow(null):null;}}
+    public FastSamRuntimeInfo runtimeIfReady(){return isReady()?ready.getNow(null):null;}
     public long getSessionEpoch(){return sessionEpoch;}
     /** Keep the warmed model. Inflight results retain their old token/attachment; the consumer's
      * walk/AR/geometry fence must reject them after pause or session replacement. */

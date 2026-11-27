@@ -185,8 +185,8 @@ class MainActivityAccountDeletionStorageFenceAndroidTest {
             when (method.name) {
                 "requestLocationUpdates" -> {
                     check(arguments != null && arguments.size == 3 && arguments[0] is LocationRequest &&
-                        arguments[1] is LocationCallback && arguments[2] === Looper.getMainLooper())
-                    callbacks += arguments[1] as LocationCallback
+                        arguments[1] is java.util.concurrent.Executor && arguments[2] is LocationCallback)
+                    callbacks += arguments[2] as LocationCallback
                     TaskCompletionSource<Void>().task
                 }
                 "removeLocationUpdates" -> TaskCompletionSource<Void>().also { it.setResult(null) }.task

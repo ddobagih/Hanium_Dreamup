@@ -20,6 +20,7 @@ class RuntimeMeasuredQualityGate(
 
     private var lastPass: MeasuredEnvironmentEvidence? = null
     private var failureStartedAtMs: Long? = null
+    private var cameraAngleRechecking = false
     private var gpsFailureConfirmed = false
     private var latestCandidate: MeasuredEnvironmentEvidence? = null
     private var newestObservationAtMs: Long? = null
@@ -131,6 +132,7 @@ class RuntimeMeasuredQualityGate(
         ) {
             lastPass = candidate
             failureStartedAtMs = null
+            cameraAngleRechecking = false
             gpsFailureConfirmed = false
             return candidate
         }
@@ -138,21 +140,30 @@ class RuntimeMeasuredQualityGate(
         val passing = lastPass
         if (candidate.factor == OfficialEnvironmentFactor.CAMERA_QUALITY &&
             candidate.status == EnvironmentEvidenceStatus.FAIL &&
-            candidate.detail == CameraFrameQualityReason.MOUNT_ANGLE_NEAR_BOUNDARY.name
+            (candidate.detail == CameraFrameQualityReason.MOUNT_ANGLE_NEAR_BOUNDARY.name ||
+                candidate.detail == CameraFrameQualityReason.MOUNT_ANGLE_OUTSIDE_APPROVED_RANGE.name)
         ) {
-            // Keep the current frame FAIL. Only the explicit-correction latch and warning wait;
-            // no rejected frame borrows PASS or becomes current safety-output evidence.
-            if (passing != null && passing.isFresh(nowElapsedRealtimeMs) &&
-                candidate.isFresh(nowElapsedRealtimeMs) &&
+            // Only a recent PASS from this camera can open a recheck. An out-of-range pose
+            // never supplies evidence for detection, even during the recheck.
+            if (passing != null && candidate.isFresh(nowElapsedRealtimeMs) &&
                 candidate.observedAtElapsedRealtimeMs!! > passing.observedAtElapsedRealtimeMs!!
             ) {
-                val started = failureStartedAtMs ?: nowElapsedRealtimeMs.also { failureStartedAtMs = it }
-                if (nowElapsedRealtimeMs - started in 0L until maximumTransientFailureMs) {
+                val started = failureStartedAtMs ?: candidate.observedAtElapsedRealtimeMs
+                    .takeIf { passing.isFresh(it) }?.also { failureStartedAtMs = it }
+                if (started != null && nowElapsedRealtimeMs - started in 0L until maximumTransientFailureMs) {
+                    cameraAngleRechecking = true
                     return candidate.copy(detail = CameraFrameQualityReason.MOUNT_ANGLE_RECHECK_PENDING.name)
                 }
             }
             clearPass()
             return candidate.copy(detail = CameraFrameQualityReason.MOUNT_ANGLE_OUTSIDE_APPROVED_RANGE.name)
+        }
+        if (candidate.factor == OfficialEnvironmentFactor.CAMERA_QUALITY && cameraAngleRechecking &&
+            candidate.isFresh(nowElapsedRealtimeMs) && candidate.isQualityFluctuation() &&
+            failureStartedAtMs?.let { nowElapsedRealtimeMs - it in 0L until maximumTransientFailureMs } == true
+        ) {
+            // A dark/missing frame after a tilt does not prove the phone is facing forward.
+            return candidate
         }
         val repeatedGpsRecheck = candidate.factor == OfficialEnvironmentFactor.GPS_QUALITY &&
             gpsFailureConfirmationPeriods > 1 && candidate.isQualityFluctuation()
@@ -248,6 +259,7 @@ class RuntimeMeasuredQualityGate(
     private fun clearPass() {
         lastPass = null
         failureStartedAtMs = null
+        cameraAngleRechecking = false
         gpsFailureConfirmed = false
     }
 
