@@ -78,7 +78,7 @@ class RouteFacingCompletedCueRegressionTest {
             val earlyChange = turning.retryGuidance(3_999L, facing(3_999L, 60.0))
             if (longitude == 127.0) assertNull(earlyChange?.instruction)
             val changed = requireNotNull(turning.retryGuidance(4_000L, facing(4_000L, 60.0)))
-            assertTrue(changed.instruction.orEmpty().contains("약 1시 방향"))
+            assertTrue(changed.instruction.orEmpty().contains("약간 오른쪽으로 방향을 맞춰 계속 가세요."))
             assertTrue(turning.reserveInstruction(changed))
             assertEquals("guidance_in_flight", turning.retryGuidance(4_050L, facing(4_050L, 60.0))?.reason)
             turning.acknowledgeInstruction(changed, 4_100L)

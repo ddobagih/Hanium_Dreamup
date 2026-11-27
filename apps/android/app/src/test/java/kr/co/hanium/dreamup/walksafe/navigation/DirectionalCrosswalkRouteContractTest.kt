@@ -136,17 +136,25 @@ class DirectionalCrosswalkRouteContractTest {
     }
 
     @Test
-    fun rawFixOutsideTenMetersCannotAuthorizeTheManeuverEvenWithACloseRouteMatch() {
+    fun crossingManeuverAllowsRawFixUpToFifteenMetersWhenTheRouteMatchIsClose() {
         val route = capturedRoute()
-        val navigator = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply { setRoute(route) }
         val crossing = route.guidePoints[1].point
         val close = interpolate(route.polyline[3], crossing, 0.32)
-        val raw = crossing.copy(latitude = crossing.latitude - 11.0 / 111_194.92664455874)
-        val update = navigator.update(TrustedLocation(raw.latitude, raw.longitude, 5f, 1_000L), 1_000L, false,
-            FilteredRoutePosition(close, 2.0, 1_000L), facingObservation = null)
-        assertNotNull(navigator.currentAcceptedRouteMatchFor(1_000L))
-        assertTrue(update.instruction.orEmpty(), update.instruction.orEmpty().contains("3시 방향에 횡단보도"))
-        assertNoCrossingCommand(update.instruction.orEmpty())
+        for (rawDistanceM in listOf(11.0, 15.0, 15.1)) {
+            val navigator = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply { setRoute(route) }
+            val raw = crossing.copy(latitude = crossing.latitude - rawDistanceM / 111_194.92664455874)
+            val update = navigator.update(TrustedLocation(raw.latitude, raw.longitude, 5f, 1_000L), 1_000L, false,
+                FilteredRoutePosition(close, 2.0, 1_000L), facingObservation = null)
+            assertNotNull(navigator.currentAcceptedRouteMatchFor(1_000L))
+            val text = requireNotNull(update.instruction)
+            if (rawDistanceM <= 15.0) {
+                assertTrue(text, text.contains("경로 기준 3시 방향으로 꺾으세요"))
+            } else {
+                assertTrue(text, text.contains("3시 방향에 횡단보도"))
+                assertNoCrossingCommand(text)
+                assertEquals("outside_raw_turn_radius", navigator.routeTurnDecision(update, 1_000L)?.get("reason"))
+            }
+        }
     }
 
     @Test

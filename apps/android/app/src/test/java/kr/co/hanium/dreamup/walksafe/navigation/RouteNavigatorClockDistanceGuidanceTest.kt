@@ -49,22 +49,55 @@ class RouteNavigatorClockDistanceGuidanceTest {
         assertFalse(requireNotNull(update.speechCueToken).requiresFacingEvidence)
     }
 
-    @Test fun changingClockStillNeedsTwoDistinctFreshObservationsAndWaitsWithoutCoarseCommands() {
+    @Test fun smallStraightHeadingCorrectionStillNeedsTwoDistinctFreshObservations() {
         val nav = navigator()
         val first = nav.update(fix(50.0), 1_000L, false, facingObservation = facing(90.0))
         assertTrue(requireNotNull(first.instruction).contains("약 12시 방향"))
         val edgeObservation = facing(75.0, 1_100L)
         val edge = requireNotNull(nav.currentGuidance(1_100L, edgeObservation))
-        assertFalse(edge.instruction.orEmpty().contains("약 1시 방향"))
+        assertFalse(edge.instruction.orEmpty().contains("약간 오른쪽으로"))
         assertFalse(edge.instruction.orEmpty().contains("시에서") || edge.instruction.orEmpty().contains("사이 방향"))
         val repeated = requireNotNull(nav.currentGuidance(1_150L, edgeObservation))
-        assertFalse(repeated.instruction.orEmpty().contains("약 1시 방향"))
+        assertFalse(repeated.instruction.orEmpty().contains("약간 오른쪽으로"))
         val stable = requireNotNull(nav.currentGuidance(1_200L, facing(75.0, 1_200L)))
         assertEquals(RouteClockReferenceKind.NOMINAL_TREND_CLOCK, stable.facingDiagnostic?.clockReferenceKind)
-        assertTrue(stable.instruction.orEmpty().contains("약 1시 방향, 다음 안내 지점까지 경로를 따라 약 50미터입니다."))
+        assertTrue(stable.instruction.orEmpty().contains("약간 오른쪽으로 방향을 맞춰 계속 가세요. 다음 안내 지점까지 경로를 따라 약 50미터입니다."))
         val precise = requireNotNull(nav.currentGuidance(1_300L, facing(60.0, 1_300L)))
         assertEquals(RouteClockReferenceKind.REPORTED_ERROR, precise.facingDiagnostic?.clockReferenceKind)
-        assertTrue(precise.instruction.orEmpty().contains("약 1시 방향"))
+        assertTrue(precise.instruction.orEmpty().contains("약간 오른쪽으로 방향을 맞춰 계속 가세요."))
+    }
+
+    @Test fun straightHeadingCorrectionPreservesTheUpcomingMappedBranch() {
+        for ((heading, side) in listOf(60.0 to "오른쪽", 120.0 to "왼쪽")) {
+            val update = navigator(turnType = 18).update(fix(50.0), 1_000L, false, facingObservation = facing(heading))
+            val text = requireNotNull(update.instruction)
+            assertTrue(text, text.contains("약간 ${side}으로 방향을 맞춰 계속 가세요."))
+            assertTrue(text, text.contains("다음 안내 지점에서 경로 기준으로 2시 방향 길로 이동하세요."))
+            assertFalse(text, text.contains("약 1시 방향") || text.contains("약 11시 방향"))
+            assertEquals(RouteFacingExpression.COARSE, update.facingDiagnostic?.expression)
+            assertTrue(requireNotNull(update.speechCueToken).requiresFacingEvidence)
+        }
+    }
+
+    @Test fun mappedTurnRelaxesOnlyTheRawFixAndDoesNotUseTheStraightHeadingCorrection() {
+        for ((rawEastM, filteredEastM, mustTurn) in listOf(
+            Triple(85.0, 94.0, true),
+            Triple(84.9, 94.0, false),
+            Triple(90.0, 89.9, false),
+        )) {
+            val nav = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply { setRoute(route()) }
+            val update = nav.update(fix(rawEastM, accuracyM = 5f), 1_000L, false,
+                filteredPosition = filtered(fix(filteredEastM)), facingObservation = facing(60.0))
+            assertNotNull(nav.currentAcceptedRouteMatchFor(1_000L))
+            val text = update.instruction.orEmpty()
+            assertEquals("$rawEastM / $filteredEastM: $text", mustTurn, update.speechCueToken?.isMappedTurn == true)
+            if (mustTurn) {
+                assertTrue(text, text.contains("경로 기준으로 3시 방향으로 꺾으세요."))
+                assertFalse(text, text.contains("계속 가세요"))
+            } else if (filteredEastM == 94.0) {
+                assertFalse(text, text.contains("계속 가세요"))
+            }
+        }
     }
 
     @Test fun presentCameraClockAndFutureProviderClockUseSeparateReferenceFrames() {

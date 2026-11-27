@@ -1485,7 +1485,7 @@ class RouteNavigatorTest {
         fun facing(degrees: Double, observedAtMs: Long) = RouteFacingObservation(degrees, 0.0, observedAtMs)
         fun guidance(nowMs: Long, degrees: Double, observedAtMs: Long = nowMs) =
             navigator.currentGuidance(nowMs, facing(degrees, observedAtMs))?.instruction
-        fun hasClock(instruction: String?) = instruction?.let { Regex("""약 (?:1[0-2]|[1-9])시 방향""").containsMatchIn(it) } == true
+        val correction = "약간 오른쪽으로 방향을 맞춰 계속 가세요."
 
         // S08-5: with no spoken sector yet, the first fresh sample is spoken; only a change waits.
         val first = navigator.update(locationNearStart(), 1_000L, false, facingObservation = facing(355.0, 1_000L))
@@ -1493,24 +1493,24 @@ class RouteNavigatorTest {
         assertTrue(guidance(1_001L, 355.0, 1_000L)?.contains("12시 방향") == true)
         assertTrue(guidance(1_002L, 355.0)?.contains("12시 방향") == true)
         assertTrue(guidance(1_003L, 335.0)?.contains("12시 방향") == true)
-        assertFalse(guidance(1_003L, 335.0, 1_003L)?.contains("약 1시 방향") == true)
+        assertFalse(guidance(1_003L, 335.0, 1_003L)?.contains(correction) == true)
         assertTrue(guidance(1_004L, 355.0)?.contains("12시 방향") == true)
         assertTrue(guidance(1_005L, 335.0)?.contains("12시 방향") == true)
         // Repeating the same sensor sample is not a second fresh observation of the new sector.
         assertTrue(guidance(1_006L, 335.0, 1_005L)?.contains("12시 방향") == true)
-        assertFalse(guidance(1_006L, 335.0, 1_005L)?.contains("약 1시 방향") == true)
-        assertTrue(guidance(1_007L, 335.0)?.contains("1시 방향") == true)
+        assertFalse(guidance(1_006L, 335.0, 1_005L)?.contains(correction) == true)
+        assertTrue(guidance(1_007L, 335.0)?.contains(correction) == true)
 
         val independent = RouteNavigator().apply { setRoute(route()) }
         assertTrue(independent.update(locationNearStart(), 1_000L, false,
-            facingObservation = facing(335.0, 1_000L)).instruction?.contains("1시 방향") == true)
+            facingObservation = facing(335.0, 1_000L)).instruction?.contains(correction) == true)
     }
 
     @Test
     fun invalidFacingAndRouteReplacementClearConfirmedClockSector() {
         val navigator = RouteNavigator().apply { setRoute(route()) }
         fun facing(observedAtMs: Long, degrees: Double = 355.0) = RouteFacingObservation(degrees, 0.0, observedAtMs)
-        fun hasClock(instruction: String?) = instruction?.let { Regex("""약 (?:1[0-2]|[1-9])시(?: 방향|에서 (?:1[0-2]|[1-9])시 사이 방향)""").containsMatchIn(it) } == true
+        val correction = "약간 오른쪽으로 방향을 맞춰 계속 가세요."
 
         navigator.update(locationNearStart(), 1_000L, false, facingObservation = facing(1_000L))
         val confirmed = requireNotNull(navigator.currentGuidance(1_001L, facing(1_001L)))
@@ -1520,8 +1520,8 @@ class RouteNavigatorTest {
         assertEquals(RouteDirectionGraceMode.GRACE_RETAINED, navigator.currentDirectionGraceSnapshot()?.mode)
         // S08-5: the invalid sample cleared 12 o'clock, so a different fresh sector is spoken at once
         // instead of waiting as a change from a sector that is no longer confirmed.
-        assertTrue(navigator.currentGuidance(1_003L, facing(1_003L, 335.0))?.instruction?.contains("1시 방향") == true)
-        assertTrue(navigator.currentGuidance(1_004L, facing(1_004L, 335.0))?.instruction?.contains("1시 방향") == true)
+        assertTrue(navigator.currentGuidance(1_003L, facing(1_003L, 335.0))?.instruction?.contains(correction) == true)
+        assertTrue(navigator.currentGuidance(1_004L, facing(1_004L, 335.0))?.instruction?.contains(correction) == true)
 
         navigator.setRoute(route())
         val newRoute = navigator.update(locationNearStart().copy(elapsedRealtimeMs = 2_000L), 2_000L, false,
