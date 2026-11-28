@@ -31,7 +31,7 @@ internal const val UNVERIFIED_ROUTE_JOIN_MESSAGE =
         "안전한 곳에 멈춰서 위치를 다시 확인하거나 새 경로를 요청해 주세요."
 internal const val NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE =
     "목적지 근처입니다. 안전한 보행 경로는 확인하지 못했습니다. " +
-        "주변과 출입구를 직접 확인해 주세요. 안내 종료 또는 새 경로 요청을 선택할 수 있습니다."
+        "입구를 확인했다면 도착 확인을 선택하거나 말씀해 주세요."
 // Less than one step: steps did not advance. A larger GNSS progress change is then only a claim.
 private const val STATIONARY_STEP_PROGRESS_M = 0.5
 private const val STATIONARY_GNSS_JUMP_MIN_M = 15.0
@@ -111,7 +111,9 @@ data class RouteNavigatorDecisionToken(
     val decisionRevision: Long,
     val routeId: String,
     val decision: RouteNavigatorUserDecision,
-)
+) {
+    internal val isRouteCommandScopeOnly: Boolean get() = decisionRevision < 0L
+}
 
 data class RouteNavigatorUpdate(
     val instruction: String?,
@@ -226,6 +228,7 @@ class RouteNavigator(
     // Speech-only test projection must never become accepted evidence for other consumers.
     private var latestGuidanceSourceAllowed = false
     private var latestLocationSample: RouteLocationSample? = null
+    private var nearbyArrivalFixCurrent = false
     private var latestRouteMatchInputElapsedRealtimeMs: Long? = null
     private var latestRouteMatchRouteRevision: Long? = null
     private var positioningEvidenceInterrupted = false
@@ -666,6 +669,7 @@ class RouteNavigator(
         latestRouteMatchUsableForGuidance = false
         latestGuidanceSourceAllowed = false
         positioningEvidenceInterrupted = true
+        nearbyArrivalFixCurrent = false
         previousFilteredPosition = null
         routeCorridorMatcher.reset()
         if (route == null) return null
@@ -722,6 +726,7 @@ class RouteNavigator(
         latestRouteMatchUsableForGuidance = false
         latestGuidanceSourceAllowed = false
         positioningEvidenceInterrupted = true
+        nearbyArrivalFixCurrent = false
         previousFilteredPosition = null
         routeCorridorMatcher.onPositioningEvidenceInterrupted()
     }
@@ -1602,6 +1607,7 @@ class RouteNavigator(
             )
         }
         latestLocationSample = sample
+        nearbyArrivalFixCurrent = !navigationOnlyPosition
         latestUpdateNowMs = nowMs
         val destination = requestedDestination ?: routeEndpoint
         val matcherPosition = unsnappedPosition
@@ -2899,22 +2905,39 @@ class RouteNavigator(
         )
     }
 
-    /** Position proximity is informational, and never authorizes arrival or travel off the route. */
+    /** Bind voice input to this route even when there is no open recovery decision. */
+    @Synchronized
+    internal fun routeCommandToken(): RouteNavigatorDecisionToken? = pendingDecisionToken()
+        ?: activeRouteId?.let {
+            RouteNavigatorDecisionToken(routeRevision, -1L - decisionRevision, it, RouteNavigatorUserDecision.ARRIVAL_CONFIRMATION)
+        }
+
+    @Synchronized
+    internal fun canConfirmNearbyArrival(token: RouteNavigatorDecisionToken, nowMs: Long): Boolean =
+        token == routeCommandToken() && nearbyArrivalConfirmationAvailable(nowMs)
+
+    /** Proximity can offer a manual end; it does not authorize automatic arrival or travel off route. */
     @Synchronized
     internal fun initialJoinRecoveryMessage(nowMs: Long): String {
-        if (!initialRouteJoinPending || positioningEvidenceInterrupted) return UNVERIFIED_ROUTE_JOIN_MESSAGE
-        val destination = requestedDestination ?: return UNVERIFIED_ROUTE_JOIN_MESSAGE
-        val sample = latestLocationSample ?: return UNVERIFIED_ROUTE_JOIN_MESSAGE
-        if (sample.navigationOnly || !sample.hasCurrentCoordinates(nowMs)) return UNVERIFIED_ROUTE_JOIN_MESSAGE
+        return if (initialRouteJoinPending && nearbyArrivalConfirmationAvailable(nowMs))
+            NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE else UNVERIFIED_ROUTE_JOIN_MESSAGE
+    }
+
+    @Synchronized
+    internal fun nearbyArrivalConfirmationAvailable(nowMs: Long): Boolean {
+        val updatedAt = latestUpdateNowMs ?: return false
+        if (route == null || !nearbyArrivalFixCurrent || nowMs < updatedAt) return false
+        val destination = requestedDestination ?: return false
+        val sample = latestLocationSample ?: return false
+        if (sample.navigationOnly || !sample.hasCurrentCoordinates(nowMs)) return false
         val raw = sample.rawLocation
         val filtered = sample.filteredPosition
         fun near(latitude: Double, longitude: Double, accuracyM: Double): Boolean =
             accuracyM <= config.arrivalMaxAccuracyM &&
                 haversineMeters(latitude, longitude, destination.latitude, destination.longitude) +
                     accuracyM * 0.5 <= config.arrivalRadiusM
-        return if (near(raw.latitude, raw.longitude, raw.accuracyM.toDouble()) &&
+        return near(raw.latitude, raw.longitude, raw.accuracyM.toDouble()) &&
             near(filtered.point.latitude, filtered.point.longitude, filtered.horizontalAccuracyM)
-        ) NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE else UNVERIFIED_ROUTE_JOIN_MESSAGE
     }
 
     /** Only distances, uncertainty and state: no coordinates, destination labels or route IDs. */

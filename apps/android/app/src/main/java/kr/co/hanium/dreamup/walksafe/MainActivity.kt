@@ -2106,7 +2106,7 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
                     routeRequestGeneration, routeAcquisitionController.requestPending,
                     locationGeneration = destinationSearchController.locationConsumerGeneration,
                     locationInFlight = destinationSearchController.isAcquiring)
-                override fun pendingNavigationDecisionToken() = routeNavigator.pendingDecisionToken()
+                override fun pendingNavigationDecisionToken() = routeNavigator.routeCommandToken()
                 override fun takeoverConflictAvailable(epoch: WalkRuntimeEpoch) = gatewayWalkAuthorityController.currentConflictOrNull(epoch) != null
             },
             commands = VoiceInputCommandPeerAdapter({ voiceInteractionControllers }, { destinationSearchController },
@@ -2215,6 +2215,8 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
         override fun confirmWalkEnd() {
             endCurrentWalk("voice_walk_end_confirmed", "음성 확인을 거쳐 현재 보행을 종료했습니다.")
         }
+        override fun confirmNearbyArrival(token: RouteNavigatorDecisionToken) =
+            this@MainActivity.confirmNearbyArrival(token)
         override fun requireReporterUserId(reason: String) = this@MainActivity.requireReporterUserId(reason)
         override fun cancelExplicitReportIfOpen(): Boolean {
             return reportCandidateController.cancelExplicitReportIfOpen()
@@ -10558,6 +10560,12 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     ) {
         destinationSearchPresenter.renderGuidanceStatus(nativeGuidanceStatusMessage(presentation, false),
             presentation.retryAvailable, nativeGuidanceSpeechFailure, presentation.resumeAction)
+        if (nativeUiPublication.isPublished(NativeUiPublication.Target.NATIVE_GUIDANCE_STATUS_TEXT)) {
+            nativeScreenPresenter.guidanceBinding().nativeGuidanceNearbyArrivalButton.visibility =
+                if (nearbyArrivalContextActive() &&
+                    routeNavigator.nearbyArrivalConfirmationAvailable(SystemClock.elapsedRealtime())
+                ) View.VISIBLE else View.GONE
+        }
         if (nativeUiPublication.isPublished(NativeUiPublication.Target.NATIVE_GUIDANCE_MEASUREMENT_TEXT)) {
             destinationSearchPresenter.renderGuidanceMeasurements(
                 officialEnvironmentMeasurementDetail(currentOfficialEnvironmentAssessment()), calibrationMessage)
@@ -10737,6 +10745,21 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         updateNavigationStatus("navigation=arrival_ending")
         renderMainUi()
         return owner
+    }
+
+    private fun nearbyArrivalContextActive(): Boolean =
+        isActivityForeground && isWalkSessionRuntimeActive() && isRouteActive &&
+            !routeAcquisitionController.requestPending && routeAcquisitionController.explicitStart == null &&
+            pendingUiDestination?.point?.let { it == currentDestination } == true
+
+    private fun confirmNearbyArrival(token: RouteNavigatorDecisionToken?): Boolean {
+        if (token == null || !nearbyArrivalContextActive() ||
+            !routeNavigator.canConfirmNearbyArrival(token, SystemClock.elapsedRealtime())
+        ) return false
+        cancelNativeGuidanceAndReturnHome()
+        updateNavigationStatus("navigation=arrival_user_confirmed_nearby")
+        speakInteraction("도착을 확인했습니다. 안내를 종료합니다.")
+        return true
     }
 
     private fun cancelNativeGuidanceAndReturnHome() {
@@ -11248,6 +11271,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 onReroute = { requestRerouteFromVoice() },
                 onRecheck = { recheckLocationFromVoice() },
                 onEndDeviation = { endNavigationAfterDeviation() },
+                onConfirmNearbyArrival = { confirmNearbyArrival(routeNavigator.routeCommandToken()) },
             ),
         )
         // Automatic reports remain primary; the existing voice report path owns manual requests.

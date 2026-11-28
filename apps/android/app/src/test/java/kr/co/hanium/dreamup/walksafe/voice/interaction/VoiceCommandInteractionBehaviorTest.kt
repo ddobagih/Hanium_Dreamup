@@ -196,6 +196,35 @@ class VoiceCommandInteractionBehaviorTest {
         assertEquals("진행 중인 길안내가 없습니다.",f.spoken.last())
     }
 
+    @Test fun explicitlyConfirmedNearbyArrivalRetiresTheWalkButAStatusPhraseDoesNot() {
+        val f = InteractionFixture()
+        val token = f.installNearbyArrivalRoute()
+        for (phrase in listOf("도착했어요", "현재 상태", "남은 거리", "남은 거리 알려줘")) {
+            f.controllers.commands.handleRecognized(RecognizedVoiceInput(listOf(phrase), listOf(.99f), token))
+            assertTrue(f.routeRun.active)
+        }
+
+        f.controllers.commands.handleRecognized(RecognizedVoiceInput(listOf("도착 확인"), listOf(.99f), token))
+
+        assertFalse(f.routeRun.active)
+        assertFalse(f.navigator.hasRoute())
+        assertEquals(WalkSessionState.READY, f.snapshot().state)
+    }
+
+    @Test fun oldRouteOrAnUnscoredArrivalPhraseCannotTerminateTheCurrentWalk() {
+        val f = InteractionFixture()
+        val previous = f.installNearbyArrivalRoute()
+        val current = f.installNearbyArrivalRoute()
+        for (input in listOf(
+            RecognizedVoiceInput(listOf("도착 확인"), listOf(.99f), previous),
+            RecognizedVoiceInput(listOf("도착 확인"), null, current, backend = OfflineSpeechEngine.PLATFORM),
+        )) {
+            f.controllers.commands.handleRecognized(input)
+            assertTrue(f.routeRun.active)
+            assertTrue(f.navigator.hasRoute())
+        }
+    }
+
     @Test fun missingPlatformConfidenceCanOnlyPreviewAndNeverStartRoute() {
         val f = InteractionFixture(); f.pendingDestination=f.candidates.first()
         f.controllers.commands.handleRecognized(RecognizedVoiceInput(listOf("안내 시작"),listOf(0f),null,backend=OfflineSpeechEngine.PLATFORM))
@@ -248,6 +277,16 @@ internal class InteractionFixture {
             "snapshot" -> snapshot(); "runtimeEpochOrNull" -> epoch; "runtimeActive" -> !home && !paused
             "pauseWalk" -> {events+="pause";null}; "prepareResume" -> {events+="resume";null}
             "confirmWalkEnd" -> {events+="end";null}; "requireReporterUserId" -> actor!=null
+            "confirmNearbyArrival" -> {
+                val token = args[0] as RouteNavigatorDecisionToken
+                if (home || paused || !routeRun.active || !navigator.canConfirmNearbyArrival(token, now)) false
+                else {
+                    navigator.clear()
+                    routeRun.markInactive()
+                    home = true
+                    true
+                }
+            }
             "cancelExplicitReportIfOpen" -> reportOpen.also {if(it)reportOpen=false}
             "requestExplicitVoiceReport" -> {events+="report";null}
             "refreshLocalQuarantine" -> {
@@ -344,6 +383,17 @@ internal class InteractionFixture {
         diagnostics=port { _,_ -> null },
     )
     fun recognize(phrase:String)=controllers.commands.handleRecognized(RecognizedVoiceInput(listOf(phrase),listOf(.99f),null))
+    fun installNearbyArrivalRoute(): RouteNavigatorDecisionToken {
+        home = false
+        val destination = RoutePoint(37.0002, 127.00195)
+        navigator.setRoute(WalkingRoute("fixture", WalkingRouteSummary(200, 200),
+            listOf(RoutePoint(37.0, 127.0), RoutePoint(37.0, 127.002)), emptyList()),
+            destination, waitForInitialRouteJoin = true)
+        routeRun.selectDestination(destination)
+        routeRun.markRequestActive()
+        navigator.update(TrustedLocation(destination.latitude, destination.longitude, 5f, now), now, false)
+        return requireNotNull(navigator.routeCommandToken())
+    }
     fun showPage(origin:DestinationSearchOrigin?=null):DestinationSearchVoiceState =
         DestinationSearchVoiceState("",candidates,origin=origin).also(search::showVoicePage)
     fun snapshot():WalkSessionSnapshot {

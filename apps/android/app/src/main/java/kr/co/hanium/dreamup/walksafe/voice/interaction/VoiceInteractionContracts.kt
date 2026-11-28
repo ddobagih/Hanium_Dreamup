@@ -106,6 +106,7 @@ internal interface VoiceInteractionWalk {
     fun pauseWalk()
     fun prepareResume()
     fun confirmWalkEnd()
+    fun confirmNearbyArrival(token: RouteNavigatorDecisionToken): Boolean
     fun requireReporterUserId(reason: String): Boolean
     fun cancelExplicitReportIfOpen(): Boolean
     fun requestExplicitVoiceReport()

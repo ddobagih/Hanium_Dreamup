@@ -43,6 +43,7 @@ internal class DestinationGuidancePanel(
         val onTouchGuard: () -> Unit = {},
         val onRecognitionDisplay: () -> Unit = {},
         val onStationaryReport: () -> Unit = {},
+        val onConfirmNearbyArrival: () -> Unit = {},
     )
 
     val voiceReportButton = Button(context).apply {
@@ -245,11 +246,17 @@ internal class DestinationGuidancePanel(
         guidanceRecognitionButton.contentDescription = "인식 현황 보기. 현재 카메라와 인식 결과를 화면에 표시합니다."
     }
 
+    val nativeGuidanceNearbyArrivalButton = style.accessiblePriorityUserButton(
+        label = "도착 확인",
+        onClick = actions.onConfirmNearbyArrival,
+    ).apply { visibility = View.GONE }
+
     val nativeGuidanceControls = style.walkSection(
         null,
         nativeGuidanceVoiceButton,
         nativeGuidancePauseButton,
         nativeGuidanceCancelButton,
+        nativeGuidanceNearbyArrivalButton,
         guidanceTouchGuardButton,
         guidanceRecognitionButton,
         stationaryReportButton,

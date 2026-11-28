@@ -324,7 +324,8 @@ internal class VoiceCommandInteractionController(
                 AndroidVoiceAction.RecheckLocation,
                 AndroidVoiceAction.CancelDestination,
                 AndroidVoiceAction.StopNavigation,
-            ) && expectedNavigationDecisionToken != routeRun().navigator.pendingDecisionToken()
+            ) && expectedNavigationDecisionToken?.takeUnless { it.isRouteCommandScopeOnly } !=
+                routeRun().navigator.pendingDecisionToken()
         ) {
             diagnostics.input(VoiceInputDiagnosticEvent.COMMAND_GATE_BLOCKED)
             ui.navigationStatus("voice=navigation_decision_stale")
@@ -335,6 +336,10 @@ internal class VoiceCommandInteractionController(
             confirmGuidanceStopFirst(recognized, guidanceStopConfirmationOpen)
         ) return
         diagnostics.input(VoiceInputDiagnosticEvent.COMMAND_EXECUTION_REQUESTED)
+        if (scoredAction == AndroidVoiceAction.ConfirmArrival && expectedNavigationDecisionToken != null &&
+            recognized.filterNot(Char::isWhitespace).trimEnd('.', '!', '?') == "도착확인" &&
+            walk.confirmNearbyArrival(expectedNavigationDecisionToken)
+        ) return
         executeVoiceAction(action, expectedNavigationDecisionToken, confidenceScores?.getOrNull(0)?.toDouble())
     }
 
@@ -503,7 +508,7 @@ internal class VoiceCommandInteractionController(
                     else "목적지를 검색하고 후보를 선택한 뒤 안내 시작이라고 말해 주세요.",
                 )
             }
-            // Legacy arrival phrases are status requests; only fresh route evidence can end a walk.
+            // Status queries and legacy arrival phrases never confirm the end of a walk.
             AndroidVoiceAction.SpeakCurrentState,
             AndroidVoiceAction.ConfirmArrival,
             AndroidVoiceAction.RejectArrival -> output.speakCurrentState()

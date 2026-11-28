@@ -125,6 +125,48 @@ class MainActivityFusedLocationRegistrationAndroidTest {
         }
     }
 
+    @Test fun nearbyArrivalButtonAppearsOnlyWithFreshProximityAndEndsTheWalk() = withFixture { f ->
+        onMain(f.instrumentation) {
+            f.prepareActiveNavigation()
+            setField(f.main, "reporterUserId", ACTOR)
+            f.invoke("buildContentView", Void.TYPE)
+            setField(f.main, "nativeUiPage", kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage.GUIDANCE)
+            val destination = kr.co.hanium.dreamup.walksafe.navigation.RoutePoint(37.0002, 127.00195)
+            val selection = kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchResult(
+                "nearby", "목적지", destination, null, null, null, null)
+            setField(f.main, "pendingUiDestination", selection)
+            setField(f.main, "currentDestination", destination)
+            val navigator = field(f.main, "routeNavigator") as kr.co.hanium.dreamup.walksafe.navigation.RouteNavigator
+            navigator.setRoute(kr.co.hanium.dreamup.walksafe.navigation.WalkingRoute("nearby-arrival",
+                kr.co.hanium.dreamup.walksafe.navigation.WalkingRouteSummary(200, 200), listOf(
+                    kr.co.hanium.dreamup.walksafe.navigation.RoutePoint(37.0, 127.0),
+                    kr.co.hanium.dreamup.walksafe.navigation.RoutePoint(37.0, 127.002)), emptyList()),
+                destination, waitForInitialRouteJoin = true)
+            val panel = (field(f.main, "nativeScreenPresenter") as kr.co.hanium.dreamup.walksafe.ui.NativeScreenPresenter)
+                .guidanceBinding()
+            val button = panel.nativeGuidanceNearbyArrivalButton
+            val now = SystemClock.elapsedRealtime()
+            fun publish(latitude: Double, at: Long) {
+                val update = navigator.update(TrustedLocation(latitude, destination.longitude, 3f, at), at, false)
+                MainActivity::class.java.getDeclaredMethod("updateNavigationStatus", String::class.java)
+                    .apply { isAccessible = true }.invoke(f.main, "navigation=${update.reason}")
+            }
+            publish(37.0005, now - 1_000)
+            assertEquals(View.GONE, button.visibility)
+
+            publish(destination.latitude, now)
+            assertEquals(View.VISIBLE, button.visibility)
+            assertEquals("도착 확인", button.text.toString())
+            val lifecycle = field(f.main, "walkSessionLifecycle") as WalkSessionLifecycle
+            assertEquals(WalkSessionState.ACTIVE, lifecycle.snapshot().state)
+            assertTrue(button.performClick())
+
+            assertEquals(WalkSessionState.ENDED, lifecycle.snapshot().state)
+            assertEquals("HOME", field(f.main, "nativeUiPage").toString())
+            assertFalse(navigator.hasRoute())
+        }
+    }
+
     @Test(timeout = 30_000L)
     fun mainCallbackOwnerSyntheticAutomaticArrivalEndsTheWalk() = withFixture { f ->
         onMain(f.instrumentation) {
