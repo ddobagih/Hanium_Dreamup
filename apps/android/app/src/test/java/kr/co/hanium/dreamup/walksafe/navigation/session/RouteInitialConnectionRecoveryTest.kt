@@ -34,6 +34,72 @@ class RouteInitialConnectionRecoveryTest {
         assertEquals(100_000L + ROUTE_SNAPSHOT_TTL_MS, saved.expiresAtEpochMs)
     }
 
+    @Test fun kakaoInstallsOnTheUiAckWithoutSubmittingOrPublishingRouteDataToStorage() {
+        val f = Fixture(provider = KAKAO_WALKING_PROVIDER)
+        f.prepareArchive()
+        f.controller.requestRoute(f.destination, "user_destination", true)
+        f.runWorker()
+        f.ui.removeAt(0).run()
+        assertFalse(f.run.navigator.hasRoute())
+        assertTrue(f.io.isEmpty())
+        assertEquals("ROUTE_SESSION_ONLY", f.stages.last())
+        f.location = f.fix.copy(longitude = f.fix.longitude + lonForMeters(20.0), elapsedRealtimeMs = f.now)
+        f.runUi()
+
+        assertTrue(f.run.navigator.hasRoute())
+        assertTrue("The later fix must enter initial join rather than activate the route corridor",
+            f.run.navigator.isWaitingForInitialRouteJoin())
+        assertFalse(f.controller.requestPending)
+        assertTrue(f.io.isEmpty())
+        assertNull(f.stored)
+        assertFalse(f.stages.any { it.startsWith("ROUTE_ARCHIVE_") })
+        assertEquals(0, f.recordedRouteCount)
+        assertTrue(f.statuses.contains("navigation=route_requesting reason=user_destination provider=kakao_walk priority=ACCESSIBLE"))
+        assertEquals("navigation=route_ready provider=kakao_walk storage=session_only", f.statuses.last())
+        assertEquals(routeScopeDisclosureKo(KAKAO_ACCESSIBLE_PRIORITY, KAKAO_WALKING_PROVIDER), f.statusDetails.last())
+        assertNotNull(f.startSpeech.pending)
+    }
+
+    @Test fun kakaoCannotInstallWhenItsCurrentLocationIsLostBeforeTheUiAck() {
+        val f = Fixture(provider = KAKAO_WALKING_PROVIDER)
+        f.prepareArchive()
+        f.controller.requestRoute(f.destination, "user_destination", true)
+        f.runWorker()
+        f.ui.removeAt(0).run()
+        f.location = null
+        f.runUi()
+
+        assertFalse(f.run.navigator.hasRoute())
+        assertFalse(f.controller.requestPending)
+        assertNotNull(f.controller.explicitStart)
+        assertNull(f.startSpeech.pending)
+        assertFalse(f.stages.contains("ROUTE_INSTALLED"))
+        assertTrue(f.io.isEmpty())
+    }
+
+    @Test fun approvedKakaoResumeReissuesFromNewGpsAfterSessionOnlyAckRefusesOutput() {
+        val f = Fixture(provider = KAKAO_WALKING_PROVIDER)
+        f.startApprovedResume()
+        f.runWorker()
+        f.ui.removeAt(0).run()
+        f.outputsAllowed = false
+        f.runUi()
+        assertFalse(f.run.navigator.hasRoute())
+        assertTrue(f.statuses.last().contains("resume_request_pending"))
+
+        f.outputsAllowed = true
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals(2, f.transportCalls)
+        f.now += 200
+        f.location = f.fix.copy(elapsedRealtimeMs = f.now)
+        f.controller.continuePendingExplicitRouteStartIfReady()
+        assertEquals(3, f.transportCalls)
+        f.runWorker(); f.runUi()
+        assertTrue(f.run.navigator.hasRoute())
+        assertTrue(f.io.isEmpty())
+        assertNull(f.stored)
+    }
+
     @Test fun approvedSameAccountResumeWaitsForNewGpsAfterHttpOrArchiveRefusal() {
         for (archiveRefusal in listOf(false, true)) {
             val f = Fixture()
@@ -388,6 +454,7 @@ class RouteInitialConnectionRecoveryTest {
         private val initialSession: GatewayFieldSession? = null,
         private val initialLifecycle: WalkSessionLifecycle? = null,
         private val initialDestination: DestinationSearchResult? = null,
+        private val provider: String = TMAP_WALKING_PROVIDER,
     ) {
         var now = initialNow
         var factReads = 0
@@ -411,12 +478,14 @@ class RouteInitialConnectionRecoveryTest {
         var routeOffsetM = 0.0
         val spoken = mutableListOf<String>()
         val statuses = mutableListOf<String>()
+        val statusDetails = mutableListOf<String>()
         val stages = mutableListOf<String>()
         val permission = PermissionSessionPolicy()
         val keys = mutableMapOf<String, SecretKey>()
         var stored: String? = null
         var transportCalls = 0
         var executedCalls = 0
+        var recordedRouteCount = 0
         val destination = initialDestination?.point ?: RoutePoint(37.0009, 127.0, "목적지")
         val fix = if (initialDestination == null) TrustedLocation(37.0, 127.0, 5f, 1_900L)
             else TrustedLocation(destination.latitude - 100.0 / 111_194.92664455874,
@@ -439,7 +508,7 @@ class RouteInitialConnectionRecoveryTest {
         val deletion = AccountDeletionStateMachine()
         val deletionLease = deletion.attachActivity()
         val presentation = object : RoutePresentation {
-            override fun status(title: String, detail: String) = Unit
+            override fun status(title: String, detail: String) { statusDetails += detail }
             override fun navigationStatus(text: String) { statuses += text }
             override fun speak(message: String) { spoken += message }
             override fun speakStatus(message: String) { spokenStatus += message }
@@ -526,7 +595,7 @@ class RouteInitialConnectionRecoveryTest {
                 override fun renderMain() = Unit
                 override fun resetStartSpeechState() = Unit
                 override fun beginInstalledRoute(): () -> Unit = {}
-                override fun recordInstalledRoute(route: WalkingRoute) = Unit
+                override fun recordInstalledRoute(route: WalkingRoute) { recordedRouteCount++ }
                 override fun showDestinationCoordinates(destination: RoutePoint) = Unit
                 override fun recordStage(stage: String) { stages += stage }
                 override fun bindCompassOwner() = Unit
@@ -535,6 +604,7 @@ class RouteInitialConnectionRecoveryTest {
                 override fun sessionNotReady(session: GatewayFieldSession) = Unit
                 override fun failureAdmission(session: GatewayFieldSession, authenticationFailure: Boolean): (() -> Boolean) = { true }
             }, presentation, object : RouteAcquisitionController.Backend {
+                override val routeProvider get() = provider
                 override fun fetchRoute(session: GatewayFieldSession, request: WalkingRouteRequest): CancellableNetworkCall<WalkingRoute> {
                     transportCalls++
                     requestedSessions += session
@@ -552,7 +622,9 @@ class RouteInitialConnectionRecoveryTest {
                             .getDeclaredMethod("validateWalkingRoute",WalkingRoute::class.java,WalkingRouteRequest::class.java)
                             .apply{isAccessible=true}.invoke(null,route,request)
                         beforeResponse()
-                        responseTransform(route)
+                        responseTransform(if (provider == KAKAO_WALKING_PROVIDER) {
+                            route.copy(provider = provider, priority = KAKAO_ACCESSIBLE_PRIORITY)
+                        } else route)
                     }).also(calls::add)
                 }
                 override fun revalidate(session: GatewayFieldSession, actorId: String?, capacitySessionGeneration: Long) =

@@ -42,10 +42,16 @@ class MainActivityRouteReplacementStaticTest {
         assertTrue(owner.contains("facts.actorId == gatewaySession.actorId"))
         assertTrue(request.contains("if (!preserveExistingRoute) currentDestination = destination"))
         assertTrue(ReportStaticSourceInspector.appearsInOrder(request, "routeCall.execute()",
-            "archive.submitRouteSnapshotResponseStorage(", ".thenAccept { storedRouteSnapshot ->",
+            "archive.submitRouteSnapshotResponseStorage(", "fun completeSnapshot(storedRouteSnapshot:",
             "if (!storageAdmissionCurrent()", "installRequestedRoute(route, destination, origin,",
             "currentDestination = destination"))
-        assertTrue(request.contains("if (storedRouteSnapshot == null && !facts.developmentBypass)"))
+        assertTrue(request.contains("if (!sessionOnly && storedRouteSnapshot == null && !facts.developmentBypass)"))
+        assertTrue(ReportStaticSourceInspector.appearsInOrder(request,
+            "val sessionOnly = route.provider == KAKAO_WALKING_PROVIDER",
+            "val snapshotStorage = if (sessionOnly)", "ROUTE_SESSION_ONLY", "null", "else",
+            "archive.submitRouteSnapshotResponseStorage("))
+        assertTrue(request.contains("if (snapshotStorage == null) completeSnapshot(null)"))
+        assertTrue(request.contains("else snapshotStorage.thenAccept(::completeSnapshot)"))
         assertTrue(request.contains("return@completeSnapshot"))
         assertTrue(function("installRequestedRoute", 1).contains("routeNavigator.setRoute("))
         assertFalse(request.contains("purgeEncryptedRouteSnapshot()"))

@@ -96,10 +96,28 @@ Full Depth 거리는 추정으로 구분하고, 거리 누락·예측·오래된
 없이 빌드하면 DEBUG와 릴리스 모두 버튼이 없으며, 개발용 버튼을 사용한 기록은 정상 교육
 완료로 복원하지 않는다.
 
+### 카카오 지도 기기점검 시험판
+
+기존 기기점검판과 별도로 설치할 DEBUG 빌드다. `walksafe.kakaoMapTest=true`일 때만 앱 이름은
+**Walkmate 카카오 기기점검**, 패키지는 `kr.co.hanium.dreamup.walksafe.devicecheckkakao`다.
+`WALKSAFE_GATEWAY_ORIGIN`에는 기존 승인 HTTPS Gateway를, `WALKSAFE_CHECKED_KAKAO_STORE`와
+`WALKSAFE_CHECKED_KAKAO_PASSWORD`에는 별도 로컬 PKCS#12 서명 정보를 설정한다. 서명 별칭은
+`walkmate-checked-kakao`다. 키·비밀번호를 저장소에 넣지 않는다.
+
+```bash
+./gradlew :app:assembleDebug -Pwalksafe.kakaoMapTest=true \
+  -Pwalksafe.fastsamTemporalDiagnostics=true -Pwalksafe.fastsamTemporalGpuMode=prototype
+```
+
+목적지 검색·도보 경로 조회/재탐색만 승인된 Tailscale 카카오 중계(`:9443`)를 쓴다.
+카카오 REST 키는 중계 서버에만 두며, 로그인·음성 인식은 기존 Gateway를 쓴다. 기기점검과
+안전 교육·사전 연습은 필수다. 경로는 세션 메모리에만 보관하며 앱을 다시 열면 새로 조회한다.
+카카오 경로는 계단 제외·횡단보도 정보를 보장하지 않는다. 일반 DEBUG와 릴리스는 티맵 그대로다.
+
 ### FastSAM temporal 연구 후처리 계측 (기기점검판 DEBUG 전용)
 
 `-Pwalksafe.fastsamTemporalDiagnostics=true`를 **기기점검 필수·길안내 우회 없음**인
-`.devicecheckreview` 빌드에만 사용한다. 기본 빌드에는 추가 모델을 넣지 않는다.
+검증 빌드에만 사용한다. 기본 빌드에는 추가 모델을 넣지 않는다.
 `WalkSafeSamTemporal`의 `HEADS_READY`, `SHADOW_FRAME`, `SHADOW_DISABLED`를 확인한다.
 기존 FastSAM det/proto 배열을 공유하고, 별도 worker에서 좌표·후보 수와 단계별 시간을 센다.
 추가 FastSAM forward나 실측 Depth 입력은 없다. 보조 ONNX 헤드는 OpenCV CPU에서 실행한다.

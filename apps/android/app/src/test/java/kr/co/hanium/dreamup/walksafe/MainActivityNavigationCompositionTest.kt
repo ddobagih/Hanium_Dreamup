@@ -276,7 +276,7 @@ class MainActivityNavigationCompositionTest {
         assertTrue(request.indexOf("!routeResponseInstallLeaseCurrent(requestId, ::isCurrentRouteRequest)", completion) in completion until fences[2])
         assertTrue(request.indexOf("!facts.sessionCurrent(gatewaySession) || !isRouteActive", completion) in completion until fences[2])
         assertTrue(request.indexOf("routeResponseLocationStatus(", completion) in completion until install)
-        assertTrue(request.indexOf("if (storedRouteSnapshot == null && !facts.developmentBypass)", completion) in completion until install)
+        assertTrue(request.indexOf("if (!sessionOnly && storedRouteSnapshot == null && !facts.developmentBypass)", completion) in completion until install)
         assertTrue(request.indexOf("if (!storageAdmissionCurrent())", completion) in completion until install)
         val submit = archiveMethod("submitRouteSnapshotResponseStorage")
         val save = archiveMethod("routeSnapshotResponseArchive")
@@ -323,7 +323,7 @@ class MainActivityNavigationCompositionTest {
         val tmapStopEnd = request.indexOf("return@postToUi", tmapStopStart)
         val tmapStop = request.substring(tmapStopStart, tmapStopEnd)
         val snapshotStop = ReportStaticSourceInspector.blockAfter(
-            request, "if (storedRouteSnapshot == null && !facts.developmentBypass)",
+            request, "if (!sessionOnly && storedRouteSnapshot == null && !facts.developmentBypass)",
         )
         assertTrue(snapshotStop.contains("return@completeSnapshot"))
         val expiry = functionBlock("private fun scheduleEncryptedRouteSnapshotExpiry(")

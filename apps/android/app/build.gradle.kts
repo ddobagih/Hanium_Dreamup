@@ -176,6 +176,11 @@ val debugPostLoginDeviceCheckRequired =
     providers.gradleProperty("walksafe.postLoginDeviceCheckRequired").orNull != "false"
 val debugGuidanceStartBypass =
     providers.gradleProperty("walksafe.guidanceStartBypass").orNull == "true"
+val debugKakaoMapTest = providers.gradleProperty("walksafe.kakaoMapTest").orNull == "true"
+require(!debugKakaoMapTest || (verifiedReleaseGatewayOrigin != null && debugPostLoginDeviceCheckRequired &&
+    !debugGuidanceStartBypass && !developmentQuickStart && !developmentTrainingAudioAdvance)) {
+    "The Kakao map test requires a pinned HTTPS Gateway, device check and normal training."
+}
 val debugGuidanceBuildMarker =
     if (debugGuidanceStartBypass) "walksafe-debug-v1-bypass-on" else "walksafe-debug-v1"
 val debugGuidanceArtifactLabel = if (debugGuidanceStartBypass) "on" else "off"
@@ -496,6 +501,7 @@ android {
         buildConfigField("boolean", "WALKSAFE_SERVER_STT_ENABLED", serverSttEnabled.get().toString())
         buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
         buildConfigField("String", "WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE", "\"cpu\"")
+        buildConfigField("String", "KAKAO_NAVIGATION_ORIGIN", "\"\"")
         buildConfigField("String", "WALKSAFE_PRODUCT_ROLE", "\"USER\"")
         buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "$reportQueueEnabled")
         buildConfigField(
@@ -533,8 +539,26 @@ android {
         buildConfigField("long", "WALKSAFE_RAW_QUEUE_MAX_TOTAL_BYTES", "${rawQueueBuildMaxTotalBytes}L")
     }
 
+    val kakaoMapTestSigning = if (debugKakaoMapTest) signingConfigs.create("kakaoMapTest") {
+        val path = providers.environmentVariable("WALKSAFE_CHECKED_KAKAO_STORE").orNull
+            ?: error("A separate WALKSAFE_CHECKED_KAKAO_STORE is required.")
+        val password = providers.environmentVariable("WALKSAFE_CHECKED_KAKAO_PASSWORD").orNull
+            ?: error("WALKSAFE_CHECKED_KAKAO_PASSWORD is required.")
+        storeFile = file(path)
+        storePassword = password
+        keyAlias = "walkmate-checked-kakao"
+        keyPassword = password
+    } else null
+
     buildTypes {
         debug {
+            if (kakaoMapTestSigning != null) {
+                applicationIdSuffix = ".devicecheckkakao"
+                versionNameSuffix = "-device-check-kakao"
+                manifestPlaceholders["walkmateLabel"] = "Walkmate 카카오 기기점검"
+                signingConfig = kakaoMapTestSigning
+                buildConfigField("String", "KAKAO_NAVIGATION_ORIGIN", "\"https://walksafe-remote.taild99a98.ts.net:9443\"")
+            }
             if (developmentReportQueue && !reportQueueEnabled) {
                 // Local development only; reserve 16 MiB beyond automatic storage for explicit reports.
                 buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "true")
@@ -954,6 +978,7 @@ tasks.register("verifyReleaseBuildConfigIsolation") {
                 check(!fields.getValue(name).getBoolean(null)) { "Release unexpectedly enables $name" }
             }
             check(fields.getValue("WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE").get(null) == "cpu")
+            check(fields.getValue("KAKAO_NAVIGATION_ORIGIN").get(null) == "")
             check("DEVELOPMENT_QUICK_START_EMAIL" !in fields && "DEVELOPMENT_QUICK_START_PASSWORD" !in fields)
             check(fields.getValue("WALKSAFE_BUILD_MARKER").get(null) == "walksafe-release-v1")
             println("Verified compiled release BuildConfig isolation: kr.co.hanium.dreamup.walksafe")

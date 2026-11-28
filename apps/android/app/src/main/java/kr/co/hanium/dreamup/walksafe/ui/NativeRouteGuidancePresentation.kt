@@ -1,18 +1,23 @@
 package kr.co.hanium.dreamup.walksafe.ui
 
+import kr.co.hanium.dreamup.walksafe.navigation.KAKAO_WALKING_PROVIDER
 import kr.co.hanium.dreamup.walksafe.navigation.NavigationBackendErrorKind
 import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorUserDecision
+import kr.co.hanium.dreamup.walksafe.navigation.TMAP_WALKING_PROVIDER
 import kr.co.hanium.dreamup.walksafe.navigation.UNVERIFIED_ROUTE_JOIN_MESSAGE
 
 /** Display reasons only. Navigation authority and the live collection/location checks stay outside. */
 internal object NativeRouteGuidancePresentation {
-    fun backendFailureReason(routeStatus: List<String>): String? {
-        val failed = routeStatus.firstOrNull() in setOf(
-            "navigation=route_failed", "navigation=reroute_failed", "navigation=safety_stopped",
-        )
-        return if (failed) NavigationBackendErrorKind.values().firstOrNull { kind ->
+    fun backendFailureReason(routeStatus: List<String>, provider: String = TMAP_WALKING_PROVIDER): String? {
+        if (routeStatus.firstOrNull() !in setOf(
+                "navigation=route_failed", "navigation=reroute_failed", "navigation=safety_stopped",
+            )) return null
+        val kind = NavigationBackendErrorKind.entries.firstOrNull { kind ->
             routeStatus.any { it == kind.statusToken || it == "kind=${kind.statusToken}" }
-        }?.userMessage ?: "경로 요청을 완료하지 못했습니다. 표시된 상태를 확인한 뒤 다시 시도하세요." else null
+        }
+        return if (provider == KAKAO_WALKING_PROVIDER && kind == NavigationBackendErrorKind.PROVIDER_CONFIGURATION) {
+            "카카오 지도 서비스의 설정을 확인해야 합니다. 서비스 관리자에게 문의해 주세요."
+        } else kind?.userMessage ?: "경로 요청을 완료하지 못했습니다. 표시된 상태를 확인한 뒤 다시 시도하세요."
     }
 
     fun locationReason(

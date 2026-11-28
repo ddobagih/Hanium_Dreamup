@@ -12,6 +12,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
+import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_EMPHASIS
 import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_NOTICE_TEXT
 import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_WARNING
@@ -62,6 +63,7 @@ internal class DestinationGuidancePanel(
     val destinationQueryInput = EditText(context).apply {
         hint = "검색어"
         contentDescription = "목적지 입력"
+        if (BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotEmpty()) isSaveEnabled = false
         textSize = 20f
         minimumHeight =
             (WS_TOUCH_WALK_ACTION_DP * context.resources.displayMetrics.density).roundToInt()
@@ -269,6 +271,15 @@ internal class DestinationGuidancePanel(
 
     val runtimeControls = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
+        if (BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotEmpty()) {
+            addView(TextView(context).apply {
+                text = "카카오 도보 경로 시험용 · 계단 제외 및 횡단 시설을 보장하지 않습니다. 익숙한 길에서 동행자와 테스트하세요."
+                textSize = 18f
+                setTextColor(WS_COLOR_NOTICE_TEXT)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                style.applyWsStatusCard(this)
+            })
+        }
         addView(gatewayVoiceStatusText)
         addView(nativeDestinationControls)
         addView(nativeDestinationConfirmationControls)

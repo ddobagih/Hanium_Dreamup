@@ -129,6 +129,8 @@ internal class EncryptedRouteSnapshotStore private constructor(
         nowEpochMs: Long = System.currentTimeMillis(),
         destinationCoordinateEvidence: DestinationCoordinateEvidence? = null,
     ): Boolean = synchronized(process.lock) {
+        // This archive schema represents TMAP only; never relabel or store another provider's geometry.
+        if (route.provider != TMAP_WALKING_PROVIDER) return@synchronized false
         if (!ownsWalk(scope) || nowEpochMs < 0L) return@synchronized false
         // Reject an unreadable new archive before touching a previously saved route.
         val ownedCoordinateEvidence = runCatching {
@@ -346,7 +348,7 @@ private fun JSONObject.toRoutePoint(): RoutePoint = RoutePoint(
 
 private fun WalkingRoute.toJson(): JSONObject = JSONObject()
     .put("schema_version", "walksafe.walking_route.v1")
-    .put("provider", "tmap_pedestrian")
+    .put("provider", TMAP_WALKING_PROVIDER)
     .put("provider_result_code", 0)
     .put("provider_result_message", "OK")
     .put("priority", priority)

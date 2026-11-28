@@ -1,5 +1,9 @@
 package kr.co.hanium.dreamup.walksafe.navigation
 
+internal const val TMAP_WALKING_PROVIDER = "tmap_pedestrian"
+const val KAKAO_WALKING_PROVIDER = "kakao_walk"
+internal const val KAKAO_ACCESSIBLE_PRIORITY = "ACCESSIBLE"
+
 data class RoutePoint(
     val latitude: Double,
     val longitude: Double,
@@ -48,6 +52,7 @@ data class WalkingRoute(
     val steps: List<WalkingRouteStep> = emptyList(),
     val providerRouteId: String? = null,
     val distanceSource: WalkingRouteDistanceSource? = null,
+    val provider: String = TMAP_WALKING_PROVIDER,
 )
 
 data class WalkingRouteRequest(

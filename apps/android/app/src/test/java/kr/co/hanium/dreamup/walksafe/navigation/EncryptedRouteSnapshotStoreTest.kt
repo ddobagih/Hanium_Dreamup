@@ -184,6 +184,23 @@ class EncryptedRouteSnapshotStoreTest {
     }
 
     @Test
+    fun kakaoRouteCannotCreateOrReplaceAnEncryptedTmapSnapshot() {
+        val storage = FakeRouteSnapshotStorage()
+        val store = newStore(storage)
+        val scope = testScope("walk-1")
+        val kakao = route("kakao-route").copy(provider = KAKAO_WALKING_PROVIDER, priority = KAKAO_ACCESSIBLE_PRIORITY)
+
+        assertFalse(store.saveFirstRoute(scope, kakao, destination, nowEpochMs = 1_000L))
+        assertNull(storage.envelope)
+        val tmap = route("tmap-route")
+        assertTrue(store.saveFirstRoute(scope, tmap, destination, nowEpochMs = 1_000L))
+        val envelope = requireNotNull(storage.envelope)
+        assertFalse(store.saveFirstRoute(scope, kakao, destination, nowEpochMs = 2_000L))
+        assertEquals(envelope, storage.envelope)
+        assertEquals(tmap, store.load(scope, nowEpochMs = 2_000L)?.route)
+    }
+
+    @Test
     fun tamperedCiphertextAndSessionEndBothFailClosedToNoRoute() {
         val storage = FakeRouteSnapshotStorage()
         val store = newStore(storage)

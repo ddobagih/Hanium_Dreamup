@@ -13,6 +13,8 @@ import kr.co.hanium.dreamup.walksafe.navigation.DestinationCoordinateEvidence
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchController
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchResult
 import kr.co.hanium.dreamup.walksafe.navigation.InstalledRouteStartSpeechCoordinator
+import kr.co.hanium.dreamup.walksafe.navigation.KAKAO_ACCESSIBLE_PRIORITY
+import kr.co.hanium.dreamup.walksafe.navigation.KAKAO_WALKING_PROVIDER
 import kr.co.hanium.dreamup.walksafe.navigation.LocationTrustPolicy
 import kr.co.hanium.dreamup.walksafe.navigation.NavigationBackendErrorKind
 import kr.co.hanium.dreamup.walksafe.navigation.PendingExplicitRouteStart
@@ -22,6 +24,8 @@ import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorUserDecision
 import kr.co.hanium.dreamup.walksafe.navigation.RoutePoint
 import kr.co.hanium.dreamup.walksafe.navigation.RouteSnapshotIoLane
 import kr.co.hanium.dreamup.walksafe.navigation.RouteSnapshotScope
+import kr.co.hanium.dreamup.walksafe.navigation.StoredRouteSnapshot
+import kr.co.hanium.dreamup.walksafe.navigation.TMAP_WALKING_PROVIDER
 import kr.co.hanium.dreamup.walksafe.navigation.TrustedLocation
 import kr.co.hanium.dreamup.walksafe.navigation.WalkingRoute
 import kr.co.hanium.dreamup.walksafe.navigation.WalkingRouteRequest
@@ -104,6 +108,7 @@ internal class RouteAcquisitionController(
         val activityDestroyed: Boolean
     }
     interface Backend {
+        val routeProvider: String get() = TMAP_WALKING_PROVIDER
         fun fetchRoute(session: GatewayFieldSession, request: WalkingRouteRequest): CancellableNetworkCall<WalkingRoute>
         fun revalidate(session: GatewayFieldSession, actorId: String?, capacitySessionGeneration: Long): GatewaySessionRevalidation
     }
@@ -287,6 +292,7 @@ internal class RouteAcquisitionController(
     fun resetProviderFailureCount() = tmapFailureGuard.reset()
 
     private val routeNavigator get() = run.navigator
+    private val routeProviderLabel get() = if (backend.routeProvider == KAKAO_WALKING_PROVIDER) "카카오 도보" else "TMAP"
     private var currentDestination: RoutePoint?
         get() = run.destination
         set(value) { run.selectDestination(value) }
@@ -1482,7 +1488,7 @@ internal class RouteAcquisitionController(
     fun retainRouteAfterRerouteFailure(message: String) {
         if (facts.developmentBypass) {
             directionGuidancePauseReason = null
-            presentation.speak("$message 기존 TMAP 경로를 유지합니다.")
+            presentation.speak("$message 기존 $routeProviderLabel 경로를 유지합니다.")
             return
         }
         routeNavigator.rerouteRequestFailed()?.let(effects::applyDeviationUpdate)
@@ -1726,7 +1732,11 @@ internal class RouteAcquisitionController(
             }
             return true
         }
-        presentation.navigationStatus("navigation=route_requesting reason=$reason priority=STAIR_AVOID")
+        presentation.navigationStatus(if (backend.routeProvider == KAKAO_WALKING_PROVIDER) {
+            "navigation=route_requesting reason=$reason provider=$KAKAO_WALKING_PROVIDER priority=$KAKAO_ACCESSIBLE_PRIORITY"
+        } else {
+            "navigation=route_requesting reason=$reason priority=STAIR_AVOID"
+        })
         presentation.updateRouteButton()
         val routeCall = navigationRequests.trackRoute(
             backend.fetchRoute(
@@ -1797,7 +1807,7 @@ internal class RouteAcquisitionController(
                             } else if (preserveExistingRoute) {
                                 if (reason == "off_route") latestTmapOnRoute = false
                                 if (isCurrentRouteRequest()) {
-                                    retainExistingRouteAfterFailure("새 TMAP 경로를 아직 확인하지 못했습니다.")
+                                    retainExistingRouteAfterFailure("새 $routeProviderLabel 경로를 아직 확인하지 못했습니다.")
                                 }
                                 presentation.updateRouteButton()
                             } else {
@@ -1974,13 +1984,21 @@ internal class RouteAcquisitionController(
                                     }
                                 }
                         }
-                        effects.recordStage("ROUTE_ARCHIVE_BEGIN")
-                        archive.submitRouteSnapshotResponseStorage(lane, lease,
-                            ::storageAdmissionCurrent, scope, route, destination,
-                            requestedDestinationCoordinateEvidence).thenAccept { storedRouteSnapshot ->
+                        val sessionOnly = route.provider == KAKAO_WALKING_PROVIDER
+                        val snapshotStorage = if (sessionOnly) {
+                            // Retain the walk's ownership and purge fences without submitting Kakao data to I/O.
+                            effects.recordStage("ROUTE_SESSION_ONLY")
+                            null
+                        } else {
+                            effects.recordStage("ROUTE_ARCHIVE_BEGIN")
+                            archive.submitRouteSnapshotResponseStorage(lane, lease,
+                                ::storageAdmissionCurrent, scope, route, destination,
+                                requestedDestinationCoordinateEvidence)
+                        }
+                        fun completeSnapshot(storedRouteSnapshot: StoredRouteSnapshot?) {
                             postToUi completeSnapshot@{
                                 if (expireInitialRouteRecovery(requestId)) return@completeSnapshot
-                                effects.recordStage("ROUTE_ARCHIVE_COMPLETE")
+                                if (!sessionOnly) effects.recordStage("ROUTE_ARCHIVE_COMPLETE")
                                 // Read before this ACK checks admission: a null result can also be
                                 // a real storage failure or a retired I/O lease, not a GPS refusal.
                                 val gpsGateRefusedStorage = archiveGpsGateRefused?.get() == true
@@ -1991,7 +2009,7 @@ internal class RouteAcquisitionController(
                                     !archive.routeSnapshotPurgeFenceAllowsRoute()
                                 ) {
                                     finishCurrentRouteRequest(completedResponse = true,
-                                        allowResumeGpsRetry = approvedResume != null && (gpsGateRefusedStorage ||
+                                        allowResumeGpsRetry = approvedResume != null && (sessionOnly || gpsGateRefusedStorage ||
                                             storedRouteSnapshot?.let { it.expiresAtEpochMs > wallTimeMs() } == true))
                                     return@completeSnapshot
                                 }
@@ -2010,7 +2028,7 @@ internal class RouteAcquisitionController(
                                     finishCurrentRouteRequest()
                                     return@completeSnapshot
                                 }
-                                if (storedRouteSnapshot == null && !facts.developmentBypass) {
+                                if (!sessionOnly && storedRouteSnapshot == null && !facts.developmentBypass) {
                                     val requestOwner = activeRouteRequestOwner
                                     if (requestOwner != null && finishCurrentRouteRequest() &&
                                         retainTransientRouteRecovery(requestOwner, environmentRejectedAfterFixMs.get(),
@@ -2053,7 +2071,7 @@ internal class RouteAcquisitionController(
                                 installRequestedRoute(route, destination, origin,
                                     requestedDestinationCoordinateEvidence, reason,
                                     completedLocationStatus == RouteResponseInstallLocationStatus.APPROACH_REQUIRED)
-                                effects.recordInstalledRoute(route)
+                                if (!sessionOnly) effects.recordInstalledRoute(route)
                                 currentDestination = destination
                                 effects.showDestinationCoordinates(destination)
                                 routeStartStepCount = facts.stepCount
@@ -2064,9 +2082,11 @@ internal class RouteAcquisitionController(
                                 if (approvedResume != null && suspendedNavigationResume === approvedResume) clearResumeIntent()
                                 effects.recordStage("ROUTE_INSTALLED")
                                 presentation.updateRouteButton()
-                                presentation.navigationStatus(
-                                    "navigation=route_ready distance=${route.summary.distanceM}m priority=${route.priority}",
-                                )
+                                presentation.navigationStatus(if (sessionOnly) {
+                                    "navigation=route_ready provider=$KAKAO_WALKING_PROVIDER storage=session_only"
+                                } else {
+                                    "navigation=route_ready distance=${route.summary.distanceM}m priority=${route.priority}"
+                                })
                                 // Keep route limitations visible without delaying directions on the speech channel.
                                 val scopeRouteGeneration = routeRequestGeneration
                                 val installedRouteId = routeNavigator.currentRouteId()
@@ -2075,7 +2095,9 @@ internal class RouteAcquisitionController(
                                     routeRequestGeneration == scopeRouteGeneration && currentDestination == destination &&
                                     routeNavigator.currentRouteId() == installedRouteId
                                 if (reason == "off_route") installedStartSpeech.clearPending() else {
-                                    routeScopeDisclosureKo(route.priority)?.let { presentation.status("경로 준비 완료", it) }
+                                    routeScopeDisclosureKo(route.priority, route.provider)?.let {
+                                        presentation.status("경로 준비 완료", it)
+                                    }
                                     installedStartSpeech.install(
                                         message = routeStartAnnouncementKo(requestedDestinationName),
                                         current = ::startAnnouncementCurrent,
@@ -2087,6 +2109,8 @@ internal class RouteAcquisitionController(
                                 }
                             }
                         }
+                        if (snapshotStorage == null) completeSnapshot(null)
+                        else snapshotStorage.thenAccept(::completeSnapshot)
                     }
                 } catch (_: CancellationException) {
                     navigationRequests.completeRoute(routeCall)
@@ -2097,7 +2121,7 @@ internal class RouteAcquisitionController(
                         if (!preserveExistingRoute || reason == "off_route") latestTmapOnRoute = false
                         if (!preserveExistingRoute) currentDestination = null
                         if (preserveExistingRoute) {
-                            retainExistingRouteAfterFailure("TMAP 새 경로 요청이 취소되었습니다.")
+                            retainExistingRouteAfterFailure("$routeProviderLabel 새 경로 요청이 취소되었습니다.")
                         }
                         presentation.updateRouteButton()
                         presentation.navigationStatus("navigation=route_cancelled")
@@ -2226,9 +2250,9 @@ internal class RouteAcquisitionController(
                 },
             )
             if (preserveExistingRoute) {
-                retainExistingRouteAfterFailure("TMAP 새 경로를 확인할 수 없습니다.")
+                retainExistingRouteAfterFailure("$routeProviderLabel 새 경로를 확인할 수 없습니다.")
             } else {
-                presentation.speak("TMAP 경로를 확인할 수 없어 길안내를 시작하지 않았습니다.")
+                presentation.speak("$routeProviderLabel 경로를 확인할 수 없어 길안내를 시작하지 않았습니다.")
             }
         }
     }

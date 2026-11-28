@@ -502,6 +502,8 @@ import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.depth.TactileMaskSurfaceResult
 import kr.co.hanium.dreamup.walksafe.navigation.AndroidTactileFrameComposition
+import kr.co.hanium.dreamup.walksafe.navigation.KAKAO_WALKING_PROVIDER
+import kr.co.hanium.dreamup.walksafe.navigation.TMAP_WALKING_PROVIDER
 import kr.co.hanium.dreamup.walksafe.depth.isCurrentQualitativeCaution
 import kr.co.hanium.dreamup.walksafe.depth.toSnapshotAndClose
 import kr.co.hanium.dreamup.walksafe.debuglog.DebugFrameCaptureUploaderFactory
@@ -1727,7 +1729,8 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
             recognitionStages = recognitionDiagnostics,
             warningLog = obstacleWarningLog,
             exactCaptureProximity = true,
-            progressLog = if (BuildConfig.DEBUG && packageName.endsWith(".devicecheckreview")) {
+            progressLog = if (BuildConfig.DEBUG && (packageName.endsWith(".devicecheckreview") ||
+                BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotEmpty())) {
                 { message ->
                     val stages = recognitionDiagnostics.snapshot()
                     fun count(reason: RecognitionStageReason) = stages.counts[reason.ordinal]
@@ -2723,7 +2726,8 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
                 feedbackActuatorOverride, independentFreshOutputs, warningContext)
     },
     publishMeasuredWarningTarget = ::showRecognitionWarningTarget,
-    warningTrace = if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".devicecheckreview")) {
+    warningTrace = if (BuildConfig.DEBUG && (BuildConfig.APPLICATION_ID.endsWith(".devicecheckreview") ||
+        BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotEmpty())) {
         { message -> android.util.Log.d("WalkSafeRiskTrace", message); Unit }
     } else null,
 ).also {
@@ -3169,7 +3173,9 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
     private var previousProcessHadInterruptedWalk = false
     /** S03-19: this Activity continues the walk of a configuration-changed predecessor. */
     private var walkContinuedAfterConfigurationChange = false
-    private val walkingRouteClient = BackendWalkingRouteClient()
+    private val kakaoNavigationOrigin = BuildConfig.KAKAO_NAVIGATION_ORIGIN.ifEmpty { null }
+    private val navigationRouteProvider = if (kakaoNavigationOrigin == null) TMAP_WALKING_PROVIDER else KAKAO_WALKING_PROVIDER
+    private val walkingRouteClient = BackendWalkingRouteClient(kakaoNavigationOrigin = kakaoNavigationOrigin)
     private val reportQueueStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         // Resolve only the Context-owned root's platform aliases before strict queue path checks.
         val reportFilesDirectory = applicationContext.filesDir.canonicalFile
@@ -3439,6 +3445,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                                     return { inheritGuidancePreparationSpeechFailure(previous) }
                                 }
                 override fun recordInstalledRoute(route: WalkingRoute, currentRouteId: () -> String?) {
+                                    if (route.provider == KAKAO_WALKING_PROVIDER) return
                                     if (::fieldSessionLog.isInitialized) fieldSessionLog.offerDiagnosticEvent("route_installed",
                                         mapOf("routeId" to currentRouteId(), "points" to route.polyline.size,
                                             "guides" to route.guidePoints.size, "distanceM" to route.summary.distanceM))
@@ -3456,6 +3463,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                                 }
             } },
             backend = { object : RouteAcquisitionController.Backend {
+                            override val routeProvider get() = navigationRouteProvider
                             override fun fetchRoute(session: GatewayFieldSession, request: WalkingRouteRequest) = walkingRouteClient.fetchRouteCall(session, request)
                             override fun revalidate(session: GatewayFieldSession, actorId: String?, capacitySessionGeneration: Long) =
                                 gatewaySessionClient.revalidate(session, actorId, capacitySessionGeneration = capacitySessionGeneration)
@@ -3473,10 +3481,12 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             presentation = { routePresentation }, callbacks = { routeCallbackScheduler },
             installedStartSpeech = { installedRouteStartSpeechCoordinator }, lane = { ROUTE_SNAPSHOT_IO_LANE },
             diagnostics = { object : RouteGuidanceController.Diagnostics {
-                        override val debug get() = BuildConfig.DEBUG
-                        override val recording get() = ::fieldSessionLog.isInitialized || guidanceDiagnosticRuntime != null
+                        override val debug get() = BuildConfig.DEBUG && kakaoNavigationOrigin == null
+                        override val recording get() = kakaoNavigationOrigin == null &&
+                            (::fieldSessionLog.isInitialized || guidanceDiagnosticRuntime != null)
                         override fun log(tag: String, message: String) { android.util.Log.d(tag, message) }
                         override fun record(event: String, values: Map<String, Any?>) {
+                            if (kakaoNavigationOrigin != null) return
                             if (::fieldSessionLog.isInitialized) runCatching { fieldSessionLog.offerDiagnosticEvent(event, values) }
                             GuidanceDiagnosticMetadata.structured(event, values)?.let { recordGuidanceDiagnosticEvent(it.name, it.fields) }
                             recordDirectionGraceDiagnostic()
@@ -10441,6 +10451,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             retryAvailable = retry && !arrivalConfirmationPending,
             arrivalConfirmed = routeAcquisitionController.hasCurrentConfirmedArrival,
             arrivalConfirmationPending = arrivalConfirmationPending,
+            routeProvider = navigationRouteProvider,
         ).let { original -> original.copy(
             resumeAction = resumeAction,
             titleKo = when (resumeAction) {
@@ -10486,7 +10497,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         val pendingDecision = routeNavigator.pendingUserDecision()
         val routeStatus = if (::navigationStatusText.isInitialized)
             navigationStatusText.text.toString().split(' ') else emptyList()
-        val backendReason = NativeRouteGuidancePresentation.backendFailureReason(routeStatus)
+        val backendReason = NativeRouteGuidancePresentation.backendFailureReason(routeStatus, navigationRouteProvider)
         val trustedLocationReady = trustedLocationAvailable()
         val automaticallyRecheckingLocation = runtimeActive && isRouteActive && routeNavigator.hasRoute() &&
             !initialJoinPending && !routeRequestPending &&
@@ -11270,6 +11281,10 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         if (BuildConfig.DEBUG) {
         destinationLatInput = runtimeComposer.createDestinationLatitudeInput()
         destinationLngInput = runtimeComposer.createDestinationLongitudeInput()
+        if (kakaoNavigationOrigin != null) {
+            destinationLatInput.isSaveEnabled = false
+            destinationLngInput.isSaveEnabled = false
+        }
         }
         nativeUiPublication.publish(NativeUiPublication.Target.ROUTE_BUTTON)
         nativeUiPublication.publish(NativeUiPublication.Target.ROUTE_DEVIATION_NEW_ROUTE_BUTTON)
