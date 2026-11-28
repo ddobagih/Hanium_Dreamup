@@ -33,11 +33,12 @@ internal object NativeRouteGuidancePresentation {
         routeActive: () -> Boolean,
         directionGuidancePauseReason: () -> String?,
         startupReadinessBlock: () -> String?,
+        initialJoinMessage: () -> String = { UNVERIFIED_ROUTE_JOIN_MESSAGE },
     ): String? = when {
         !locationPermissionReady() -> "경로 안내에 필요한 정확한 위치 권한이 없습니다."
         !locationServiceEnabled() -> "Android 위치 서비스를 켜야 현재 위치를 확인할 수 있습니다."
         !routeRequestPending && initialJoinPending && pendingDecision == RouteNavigatorUserDecision.REROUTE ->
-            UNVERIFIED_ROUTE_JOIN_MESSAGE
+            initialJoinMessage()
         !routeRequestPending && pendingDecision == RouteNavigatorUserDecision.REROUTE -> when {
             positionGuidancePaused() -> "현재 위치를 확인하지 못해 방향 안내가 잠시 멈춰 있습니다."
             !trustedLocationReady -> "경로 안내에 필요한 정확한 현재 위치를 기다리고 있습니다."

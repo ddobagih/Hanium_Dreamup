@@ -15,6 +15,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorUserDecision
 import kr.co.hanium.dreamup.walksafe.navigation.RoutePoint
 import kr.co.hanium.dreamup.walksafe.navigation.RouteSpeechCueToken
 import kr.co.hanium.dreamup.walksafe.navigation.TrustedLocation
+import kr.co.hanium.dreamup.walksafe.navigation.NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE
 import kr.co.hanium.dreamup.walksafe.navigation.UNVERIFIED_ROUTE_JOIN_MESSAGE
 import kr.co.hanium.dreamup.walksafe.navigation.dispatchRouteInstructionSpeech
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.EnuPositionCovariance
@@ -110,6 +111,7 @@ internal class RouteGuidanceController(
     }
     interface Diagnostics {
         val debug: Boolean
+        val arrivalLogEnabled: Boolean get() = false
         val recording: Boolean
         fun log(tag: String, message: String)
         fun record(event: String, values: Map<String, Any?>)
@@ -513,6 +515,9 @@ internal class RouteGuidanceController(
                 },
             ),
         )
+        if (diagnostics.arrivalLogEnabled && update.reason != "location_sample_duplicate") {
+            diagnostics.log("WalkSafeArrival", routeNavigator.arrivalDiagnosticLine(update.reason, nowMs))
+        }
         recordRouteAlignmentDiagnostic(update, facing, location.accuracyM, nowMs)
         recordTurnDecision(update, nowMs)
         if (update.reason == "arrival_confirmation_required" &&
@@ -1029,7 +1034,11 @@ internal class RouteGuidanceController(
         val requestGeneration = scope.requestGeneration
         val lifecycleGeneration = scope.feedbackGeneration
         return speakCurrentRouteDecision(message, token, repeatRequested,
-            isScopeCurrent = { isRouteSpeechCurrent(epoch, requestGeneration, lifecycleGeneration) })
+            isScopeCurrent = {
+                isRouteSpeechCurrent(epoch, requestGeneration, lifecycleGeneration) &&
+                    (message != NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE ||
+                        routeNavigator.initialJoinRecoveryMessage(elapsedRealtimeMs()) == message)
+            })
     }
 
     /** The coordinator owns delivery; this guard still captures the controller's route scope. */

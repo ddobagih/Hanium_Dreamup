@@ -3482,6 +3482,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             installedStartSpeech = { installedRouteStartSpeechCoordinator }, lane = { ROUTE_SNAPSHOT_IO_LANE },
             diagnostics = { object : RouteGuidanceController.Diagnostics {
                         override val debug get() = BuildConfig.DEBUG && kakaoNavigationOrigin == null
+                        override val arrivalLogEnabled get() = BuildConfig.DEBUG && kakaoNavigationOrigin != null
                         override val recording get() = kakaoNavigationOrigin == null &&
                             (::fieldSessionLog.isInitialized || guidanceDiagnosticRuntime != null)
                         override fun log(tag: String, message: String) { android.util.Log.d(tag, message) }
@@ -10524,6 +10525,9 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             positionGuidancePaused = { positionGuidancePaused }, routeActive = { isRouteActive },
             directionGuidancePauseReason = { directionGuidancePauseReason },
             startupReadinessBlock = { startupCapabilityDecision?.let { walkSessionReadinessBlockReason(it) } },
+            initialJoinMessage = {
+                routeNavigator.initialJoinRecoveryMessage(elapsedRealtimeMs())
+            },
         )
         return GuidanceFeatureDisplayInput(
             routeReady, routePending, locationReason,

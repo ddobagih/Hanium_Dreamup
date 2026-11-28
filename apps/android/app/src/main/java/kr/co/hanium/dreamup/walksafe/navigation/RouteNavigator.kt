@@ -29,6 +29,9 @@ private const val ROUTE_JOIN_LOCALITY_M = 8.0
 internal const val UNVERIFIED_ROUTE_JOIN_MESSAGE =
     "현재 위치에서 경로까지 안전하게 연결되는 보행로를 확인하지 못했습니다. " +
         "안전한 곳에 멈춰서 위치를 다시 확인하거나 새 경로를 요청해 주세요."
+internal const val NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE =
+    "목적지 근처입니다. 안전한 보행 경로는 확인하지 못했습니다. " +
+        "주변과 출입구를 직접 확인해 주세요. 안내 종료 또는 새 경로 요청을 선택할 수 있습니다."
 // Less than one step: steps did not advance. A larger GNSS progress change is then only a claim.
 private const val STATIONARY_STEP_PROGRESS_M = 0.5
 private const val STATIONARY_GNSS_JUMP_MIN_M = 15.0
@@ -203,6 +206,7 @@ class RouteNavigator(
     private var firstArrivalRawSampleAtMs: Long? = null
     private var firstArrivalFilteredSampleAtMs: Long? = null
     private var arrivalRecheckArmed = true
+    private var arrivalEvidenceStatus: String? = null
     private var arrivalDepartureSampleCount = 0
     private var arrivalDepartureSampleAtMs: Long? = null
     private var pendingDecision: RouteNavigatorUserDecision? = null
@@ -1441,7 +1445,7 @@ class RouteNavigator(
     @Synchronized
     fun requestArrivalConfirmation(nowMs: Long): RouteNavigatorUpdate {
         expirePendingDecision()
-        if (initialRouteJoinPending) return waitingForRouteJoinUpdate()
+        if (initialRouteJoinPending) return waitingForRouteJoinUpdate(nowMs = nowMs)
         val currentRoute = route
         if (currentRoute == null || allowDegradedRouteGuidance || pendingDecision != null ||
             confirmedDeviationLatched || deviationSuspectedLatched || offRouteGuidanceSuspended
@@ -1543,6 +1547,7 @@ class RouteNavigator(
         facingObservation: RouteFacingObservation?,
         facingUnavailableReason: RouteCompassHeadingReason?,
     ): RouteNavigatorUpdate {
+        arrivalEvidenceStatus = null
         val currentRoute = route ?: return RouteNavigatorUpdate(null, false, false, false, "route_missing")
         val routeEndpoint = currentRoute.polyline.lastOrNull()
             ?: return RouteNavigatorUpdate(null, false, false, false, "polyline_missing")
@@ -1644,7 +1649,7 @@ class RouteNavigator(
         if (alignment.diagnostic.reason == RouteAlignmentReason.DEPARTURE_CONNECTOR &&
             !confirmedDeviationLatched && !deviationSuspectedLatched) initialRouteJoinPending = true
         if (initialRouteJoinPending) {
-            if (requestInFlight || rerouteApprovedForCurrentDeviation) return waitingForRouteJoinUpdate()
+            if (requestInFlight || rerouteApprovedForCurrentDeviation) return waitingForRouteJoinUpdate(nowMs = nowMs)
             val newRawAndFilteredObservation = previousSample == null ||
                 (location.elapsedRealtimeMs > previousSample.rawLocation.elapsedRealtimeMs &&
                     unsnappedPosition.elapsedRealtimeMs > previousSample.filteredPosition.elapsedRealtimeMs)
@@ -1672,7 +1677,7 @@ class RouteNavigator(
                 initialRouteJoinPending = false
                 updatePendingDecision(null)
             } else {
-                return waitingForRouteJoinUpdate(alignment.diagnostic, validFix)
+                return waitingForRouteJoinUpdate(alignment.diagnostic, validFix, nowMs)
             }
         }
         routeGeometryRecoveryUpdate(currentRoute, sample, nowMs, routeMatch, alignment.diagnostic,
@@ -1760,10 +1765,15 @@ class RouteNavigator(
             remainingRouteM <= maxOf(20.0, config.arrivalRadiusM + location.accuracyM)
         // Keep the measured point inside the arrival radius, but leave a half-accuracy
         // margin instead of requiring the entire reported accuracy radius to fit.
-        val authoritativeArrivalEvidence = !navigationOnlyPosition && nearRouteEnd &&
-            !hasUnpassedProtectedGuide(currentRoute) &&
-            location.accuracyM <= config.arrivalMaxAccuracyM &&
-            remainingToDestinationM + location.accuracyM * 0.5 <= config.arrivalRadiusM
+        val arrivalGeometryBlock = when {
+            navigationOnlyPosition -> "navigation_only_position"
+            !nearRouteEnd -> "route_end_not_near"
+            hasUnpassedProtectedGuide(currentRoute) -> "protected_guide_pending"
+            !(location.accuracyM <= config.arrivalMaxAccuracyM) -> "gps_accuracy_above_limit"
+            !(remainingToDestinationM + location.accuracyM * 0.5 <= config.arrivalRadiusM) -> "destination_outside_radius"
+            else -> null
+        }
+        val authoritativeArrivalEvidence = arrivalGeometryBlock == null
         val currentStepProgressM = stepProgressM?.takeIf { it.isFinite() && it >= 0.0 }
         val stepDeltaM = currentStepProgressM?.let { current -> lastStepProgressM?.let { current - it } }
         currentStepProgressM?.let { lastStepProgressM = it }
@@ -1833,8 +1843,17 @@ class RouteNavigator(
         val guideProgressUnambiguous = !config.routeGuideVicinityEnabled ||
             alignment.diagnostic.reason != RouteAlignmentReason.BRANCH_AMBIGUOUS
         val authoritativeMatch = routeMatch.usableForNavigation()
-        val arrivalEvidence = authoritativeArrivalEvidence && authoritativeMatch && arrivalRecheckArmed &&
-            guideProgressUnambiguous && !stationaryGnssJump && !stationaryJumpUnresolved && gapRealignment != GapRealignment.HOLD
+        val arrivalBlock = when {
+            arrivalGeometryBlock != null -> arrivalGeometryBlock
+            !authoritativeMatch -> "route_match_unverified"
+            !arrivalRecheckArmed -> "arrival_recheck_not_armed"
+            !guideProgressUnambiguous -> "route_branch_ambiguous"
+            stationaryGnssJump || stationaryJumpUnresolved -> "stationary_gnss_jump"
+            gapRealignment == GapRealignment.HOLD -> "route_realignment_pending"
+            else -> null
+        }
+        arrivalEvidenceStatus = arrivalBlock ?: "collecting_arrival_evidence"
+        val arrivalEvidence = arrivalBlock == null
         val offRouteCandidate = distanceToRouteM - unsnappedPosition.horizontalAccuracyM > config.offRouteDistanceM
         if (offRouteCandidate) interruptPassedTurnEvidence()
         if (!allowDegradedRouteGuidance) {
@@ -2880,9 +2899,56 @@ class RouteNavigator(
         )
     }
 
+    /** Position proximity is informational, and never authorizes arrival or travel off the route. */
+    @Synchronized
+    internal fun initialJoinRecoveryMessage(nowMs: Long): String {
+        if (!initialRouteJoinPending || positioningEvidenceInterrupted) return UNVERIFIED_ROUTE_JOIN_MESSAGE
+        val destination = requestedDestination ?: return UNVERIFIED_ROUTE_JOIN_MESSAGE
+        val sample = latestLocationSample ?: return UNVERIFIED_ROUTE_JOIN_MESSAGE
+        if (sample.navigationOnly || !sample.hasCurrentCoordinates(nowMs)) return UNVERIFIED_ROUTE_JOIN_MESSAGE
+        val raw = sample.rawLocation
+        val filtered = sample.filteredPosition
+        fun near(latitude: Double, longitude: Double, accuracyM: Double): Boolean =
+            accuracyM <= config.arrivalMaxAccuracyM &&
+                haversineMeters(latitude, longitude, destination.latitude, destination.longitude) +
+                    accuracyM * 0.5 <= config.arrivalRadiusM
+        return if (near(raw.latitude, raw.longitude, raw.accuracyM.toDouble()) &&
+            near(filtered.point.latitude, filtered.point.longitude, filtered.horizontalAccuracyM)
+        ) NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE else UNVERIFIED_ROUTE_JOIN_MESSAGE
+    }
+
+    /** Only distances, uncertainty and state: no coordinates, destination labels or route IDs. */
+    @Synchronized
+    internal fun arrivalDiagnosticLine(navigationReason: String, nowMs: Long): String {
+        val sample = latestLocationSample?.takeIf { latestUpdateNowMs == nowMs && it.hasCurrentCoordinates(nowMs) }
+        val raw = sample?.rawLocation
+        val destination = requestedDestination ?: route?.polyline?.lastOrNull()
+        val remaining = if (sample == null || initialRouteJoinPending) null else progressDistanceM?.let { walked ->
+            route?.summary?.distanceM?.let { (it - walked).coerceAtLeast(0.0) }
+        }
+        val destinationDistance = if (raw != null && destination != null)
+            haversineMeters(raw.latitude, raw.longitude, destination.latitude, destination.longitude) else null
+        val reason = when {
+            navigationReason == "arrival_confirmation_required" -> "arrival_evidence_ready"
+            sample == null -> navigationReason
+            initialRouteJoinPending -> "initial_route_join_pending"
+            confirmedDeviationLatched || deviationSuspectedLatched || offRouteGuidanceSuspended -> "route_deviation_pending"
+            allowDegradedRouteGuidance -> "non_authoritative_guidance"
+            else -> arrivalEvidenceStatus ?: navigationReason
+        }
+        fun meters(value: Double?): String =
+            if (value == null || !value.isFinite()) "unknown" else ((value * 10).roundToInt() / 10.0).toString()
+        return "destination_distance_m=${meters(destinationDistance)} remaining_route_m=${meters(remaining)} " +
+            "gps_accuracy_m=${meters(raw?.accuracyM?.toDouble())} " +
+            "filtered_accuracy_m=${meters(sample?.filteredPosition?.horizontalAccuracyM)} " +
+            "arrival_samples=$arrivalSampleCount arrival_dwell_ms=${arrivalDwellMs()} " +
+            "reason=$reason navigation=$navigationReason"
+    }
+
     private fun waitingForRouteJoinUpdate(
         alignment: RouteAlignmentDiagnostic? = null,
         offerRecoveryChoices: Boolean = false,
+        nowMs: Long = nowElapsedRealtimeMs(),
     ): RouteNavigatorUpdate {
         latestGuidanceContext = null
         latestRouteMatchUsableForGuidance = false
@@ -2894,7 +2960,7 @@ class RouteNavigator(
         if (offerRecoveryChoices && !rerouteApprovedForCurrentDeviation) updatePendingDecision(RouteNavigatorUserDecision.REROUTE)
         val hasChoices = pendingDecision == RouteNavigatorUserDecision.REROUTE
         return RouteNavigatorUpdate(
-            instruction = UNVERIFIED_ROUTE_JOIN_MESSAGE.takeIf { hasChoices },
+            instruction = if (hasChoices) initialJoinRecoveryMessage(nowMs) else null,
             arrived = false,
             offRoute = false,
             shouldReroute = false,

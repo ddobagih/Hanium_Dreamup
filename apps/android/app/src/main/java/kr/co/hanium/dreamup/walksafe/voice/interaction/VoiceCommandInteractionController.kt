@@ -859,7 +859,8 @@ internal class VoiceCommandInteractionController(
             }
             val message = when (token.decision) {
                 RouteNavigatorUserDecision.REROUTE ->
-                    if (routeRun().navigator.isWaitingForInitialRouteJoin()) UNVERIFIED_ROUTE_JOIN_MESSAGE
+                    if (routeRun().navigator.isWaitingForInitialRouteJoin())
+                        routeRun().navigator.initialJoinRecoveryMessage(scheduler.nowMs())
                     else "경로를 벗어났습니다. 새 경로 요청, 위치 다시 확인, 길안내 종료 중에서 선택해 주세요."
                 RouteNavigatorUserDecision.LOCATION_RECHECK ->
                     "현재 위치와 경로를 확인해야 합니다. 위치 다시 확인을 선택해 주세요."

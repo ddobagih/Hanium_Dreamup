@@ -29,6 +29,40 @@ class RouteNavigatorInitialRouteJoinTest {
         }
     }
 
+    @Test fun nearbyDestinationDoesNotConfirmArrivalAcrossAnUnjoinedRoute() {
+        val destination = RoutePoint(37.0002, 127.00195)
+        val navigator = RouteNavigator().apply { setRoute(straightRoute(), destination, waitForInitialRouteJoin = true) }
+        val point = TrustedLocation(destination.latitude, destination.longitude, 5f, 1_000L)
+
+        val update = sample(navigator, point)
+        assertWaiting(update)
+        assertEquals(NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE, update.instruction)
+        assertFalse(navigator.confirmArrival().arrived)
+        assertFalse(navigator.requestArrivalConfirmation(1_100L).arrived)
+        assertEquals(UNVERIFIED_ROUTE_JOIN_MESSAGE,
+            navigator.initialJoinRecoveryMessage(1_000L + LocationTrustConfig().maxAgeMs + 1L))
+        val diagnostic = navigator.arrivalDiagnosticLine(update.reason, 1_100L)
+        assertTrue(diagnostic, "destination_distance_m=0.0 remaining_route_m=unknown gps_accuracy_m=5.0" in diagnostic)
+        assertTrue(diagnostic, "reason=initial_route_join_pending" in diagnostic)
+        assertFalse(diagnostic, "37.0002" in diagnostic || "127.00195" in diagnostic)
+    }
+
+    @Test fun unjoinedRecoveryDoesNotClaimProximityFromAnInaccurateOrConflictingFix() {
+        val destination = RoutePoint(37.0002, 127.00195)
+        fun evaluate(accuracyM: Float, filteredLatitude: Double): RouteNavigatorUpdate {
+            val navigator = RouteNavigator().apply {
+                setRoute(straightRoute(), destination, waitForInitialRouteJoin = true)
+            }
+            val raw = TrustedLocation(destination.latitude, destination.longitude, accuracyM, 1_000L)
+            val estimate = filtered(raw).copy(point = RoutePoint(filteredLatitude, destination.longitude))
+            return navigator.update(raw, 1_100L, false, filteredPosition = estimate)
+        }
+        for (update in listOf(evaluate(14f, destination.latitude), evaluate(5f, 37.00035))) {
+            assertWaiting(update)
+            assertEquals(UNVERIFIED_ROUTE_JOIN_MESSAGE, update.instruction)
+        }
+    }
+
     @Test fun freshAcceptedJoinResumesWithoutARecheckAndLaterDeviationUsesExistingPolicy() {
         val navigator = navigator()
         assertWaiting(sample(navigator, far(1_000L)))
