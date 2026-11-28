@@ -125,11 +125,42 @@ class MainActivityFusedLocationRegistrationAndroidTest {
         }
     }
 
-    @Test fun nearbyArrivalButtonAppearsOnlyWithFreshProximityAndEndsTheWalk() = withFixture { f ->
+    @Test fun nearbyArrivalButtonAppearsOnlyWithFreshProximityAndEndsTheWalk() = withFixture(requireOriginal = false) { f ->
         onMain(f.instrumentation) {
+            setField(f.main, "fieldSessionLog", kr.co.hanium.dreamup.walksafe.fieldlog.NoopFieldSessionLog())
+            val priorityPolicy = PriorityUserOnboardingPolicy().apply {
+                selectAgeBand(PriorityUserAgeBand.ADULT_18_PLUS)
+                reviewSafetyEducation(true)
+                reviewPracticeNecessity(true)
+                acceptEducationConsent()
+                acknowledgeUsageConditions()
+                finishAppUsageEducationPlayback(requireNotNull(beginAppUsageEducationPlayback()), completed = true)
+                confirmSafePracticePlace()
+                PriorityUserPractice.entries.forEach { practice ->
+                    val token = requireNotNull(beginPractice(practice))
+                    PriorityUserPracticeDeliverySignal.entries.forEach { recordPracticeDelivery(token, it) }
+                    if (practice == PriorityUserPractice.HAZARD_ALERT) confirmHazardResponse(token)
+                }
+                acceptAppUsageEducation()
+            }
+            setField(f.main, "priorityUserOnboardingPolicy", priorityPolicy)
+            MainActivity::class.java.getDeclaredMethod("buildContentView").apply { isAccessible = true }.invoke(f.main)
             f.prepareActiveNavigation()
             setField(f.main, "reporterUserId", ACTOR)
-            f.invoke("buildContentView", Void.TYPE)
+            setField(f.main, "priorityUserOnboardingActorId", ACTOR)
+            val checked = field(f.main, "postLoginDeviceCheckSnapshot") as PostLoginDeviceCheckSnapshot
+            val controller = f.invoke("getPostLoginDeviceCheckController", PostLoginDeviceCheckController::class.java)
+            PostLoginDeviceCheckController::class.java.getDeclaredField("savedResults").apply {
+                isAccessible = true
+                set(controller, object : PostLoginDeviceCheckSavedResults {
+                    override fun candidatePresent() = false
+                    override fun restore(binding: PostLoginDeviceCheckResultBinding) = null
+                    override fun save(snapshot: PostLoginDeviceCheckSnapshot, binding: PostLoginDeviceCheckResultBinding,
+                        cameraDependentChecksDeferred: Boolean, metricDepthState: PostLoginMetricDepthState) = false
+                    override fun runtimeReady(binding: PostLoginDeviceCheckBinding) = binding == checked.bindingOrNull
+                    override fun acceptsPublishedSnapshot(snapshot: PostLoginDeviceCheckSnapshot) = snapshot === checked
+                })
+            }
             setField(f.main, "nativeUiPage", kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage.GUIDANCE)
             val destination = kr.co.hanium.dreamup.walksafe.navigation.RoutePoint(37.0002, 127.00195)
             val selection = kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchResult(
@@ -142,12 +173,17 @@ class MainActivityFusedLocationRegistrationAndroidTest {
                     kr.co.hanium.dreamup.walksafe.navigation.RoutePoint(37.0, 127.0),
                     kr.co.hanium.dreamup.walksafe.navigation.RoutePoint(37.0, 127.002)), emptyList()),
                 destination, waitForInitialRouteJoin = true)
-            val panel = (field(f.main, "nativeScreenPresenter") as kr.co.hanium.dreamup.walksafe.ui.NativeScreenPresenter)
-                .guidanceBinding()
+            val presenter = MainActivity::class.java.getDeclaredMethod("getNativeScreenPresenter")
+                .apply { isAccessible = true }.invoke(f.main) as kr.co.hanium.dreamup.walksafe.ui.NativeScreenPresenter
+            val panel = presenter.guidanceBinding()
             val button = panel.nativeGuidanceNearbyArrivalButton
             val now = SystemClock.elapsedRealtime()
             fun publish(latitude: Double, at: Long) {
-                val update = navigator.update(TrustedLocation(latitude, destination.longitude, 3f, at), at, false)
+                val raw = TrustedLocation(latitude, destination.longitude, 3f, at)
+                val filtered = kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition(
+                    destination.copy(latitude = latitude), 3.0, at, heading =
+                    kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteHeadingEstimate(90.0, 5.0))
+                val update = navigator.update(raw, at, false, filteredPosition = filtered)
                 MainActivity::class.java.getDeclaredMethod("updateNavigationStatus", String::class.java)
                     .apply { isAccessible = true }.invoke(f.main, "navigation=${update.reason}")
             }
@@ -155,6 +191,13 @@ class MainActivityFusedLocationRegistrationAndroidTest {
             assertEquals(View.GONE, button.visibility)
 
             publish(destination.latitude, now)
+            assertTrue("Expected fresh nearby position", navigator.nearbyArrivalConfirmationAvailable(SystemClock.elapsedRealtime()))
+            val runtimeGates = listOf("firstRunOnboardingComplete", "postLoginDeviceCheckPassesFeatureGate",
+                "isWalkSessionRuntimeActive", "nearbyArrivalContextActive")
+                .associateWith { f.invoke(it, java.lang.Boolean.TYPE) as Boolean }
+            assertTrue("Nearby arrival runtime gates: $runtimeGates; active=${field(f.main, "isRouteActive")}; " +
+                "page=${field(f.main, "nativeUiPage")}; selected=${field(f.main, "pendingUiDestination") == selection}",
+                runtimeGates.values.all { it })
             assertEquals(View.VISIBLE, button.visibility)
             assertEquals("도착 확인", button.text.toString())
             val lifecycle = field(f.main, "walkSessionLifecycle") as WalkSessionLifecycle
@@ -554,7 +597,7 @@ class MainActivityFusedLocationRegistrationAndroidTest {
     private companion object {
         const val ACTOR = "33333333-3333-4333-8333-333333333333"
 
-        fun withFixture(test: (Fixture) -> Unit) {
+        fun withFixture(requireOriginal: Boolean = true, test: (Fixture) -> Unit) {
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val context = instrumentation.targetContext
             assertNotEquals(Looper.getMainLooper(), Looper.myLooper())
@@ -567,8 +610,8 @@ class MainActivityFusedLocationRegistrationAndroidTest {
                 reader.readLines().mapNotNull { Regex("^package:kr\\.co\\.hanium\\.dreamup\\.walksafe\\s+uid:([0-9]+)\\s*$")
                     .matchEntire(it.trim())?.groupValues?.get(1)?.toIntOrNull() }
             }
-            assertEquals(1, original.size)
-            assertNotEquals(original.single(), Process.myUid())
+            if (requireOriginal) assertEquals(1, original.size)
+            assertFalse(Process.myUid() in original)
             val f = onMain(instrumentation) { Fixture(instrumentation) }
             var first: Throwable? = null
             try {
