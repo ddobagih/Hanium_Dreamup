@@ -43,6 +43,7 @@ class RouteInitialConnectionRecoveryTest {
         assertFalse(f.run.navigator.hasRoute())
         assertTrue(f.io.isEmpty())
         assertEquals("ROUTE_SESSION_ONLY", f.stages.last())
+        val statusBeforeInstall = f.statusDetails.toList()
         f.location = f.fix.copy(longitude = f.fix.longitude + lonForMeters(20.0), elapsedRealtimeMs = f.now)
         f.runUi()
 
@@ -56,8 +57,8 @@ class RouteInitialConnectionRecoveryTest {
         assertEquals(0, f.recordedRouteCount)
         assertTrue(f.statuses.contains("navigation=route_requesting reason=user_destination provider=kakao_walk priority=ACCESSIBLE"))
         assertEquals("navigation=route_ready provider=kakao_walk storage=session_only", f.statuses.last())
-        assertEquals(routeScopeDisclosureKo(KAKAO_ACCESSIBLE_PRIORITY, KAKAO_WALKING_PROVIDER), f.statusDetails.last())
-        assertNotNull(f.startSpeech.pending)
+        assertEquals(statusBeforeInstall, f.statusDetails)
+        assertEquals("목적지까지 안내를 시작합니다.", f.startSpeech.pending?.message)
     }
 
     @Test fun kakaoCannotInstallWhenItsCurrentLocationIsLostBeforeTheUiAck() {

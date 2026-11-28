@@ -15,11 +15,8 @@ class RouteScopeDisclosureTest {
         assertNull(routeScopeDisclosureKo("RECOMMEND"))
     }
 
-    @Test fun kakaoTestDisclosesUnconfirmedStairAndCrosswalkMetadata() {
-        assertEquals(
-            "카카오 보행 경로 테스트 안내입니다. 계단 유무와 횡단보도 상태는 확인되지 않았습니다.",
-            routeScopeDisclosureKo(KAKAO_ACCESSIBLE_PRIORITY, KAKAO_WALKING_PROVIDER),
-        )
+    @Test fun kakaoDoesNotClaimTmapStairAvoidanceOrAddATestNotice() {
+        assertNull(routeScopeDisclosureKo(KAKAO_ACCESSIBLE_PRIORITY, KAKAO_WALKING_PROVIDER))
         assertNull(routeScopeDisclosureKo("STAIR_AVOID", KAKAO_WALKING_PROVIDER))
         assertNull(routeScopeDisclosureKo(KAKAO_ACCESSIBLE_PRIORITY))
     }

@@ -132,6 +132,10 @@ class HomePanelCardAvailabilityAndroidTest {
                 assertTrue(destination.nativeDestinationCancelButton.isShown)
                 presenter.beginFrame(confirmation.copy(pageName = NativeUiPage.GUIDANCE.name))
                 assertFalse(destination.gatewayVoiceStatusText.isShown)
+                assertFalse((0 until destination.runtimeControls.childCount).any { index ->
+                    val message = destination.runtimeControls.getChildAt(index) as? android.widget.TextView
+                    message?.isShown == true && message.text.contains("도보 경로 시험용")
+                })
                 presenter.applyVoiceFirstPresentation(true, NativeUiPage.GUIDANCE.name, null, waiting)
                 assertTrue(destination.nativeGuidanceStatusText.isShown)
                 assertEquals(waiting, destination.nativeGuidanceStatusText.contentDescription)

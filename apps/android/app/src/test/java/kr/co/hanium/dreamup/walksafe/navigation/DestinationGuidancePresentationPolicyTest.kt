@@ -20,16 +20,6 @@ class DestinationGuidancePresentationPolicyTest {
     }
 
     @Test
-    fun routeProviderChangesOnlyThePreparationMessage() {
-        val pending = input(preparing = true)
-        val tmap = DestinationGuidancePresentationPolicy.present(pending, input(), false)
-        val kakao = DestinationGuidancePresentationPolicy.present(pending, input(), false,
-            routeProvider = KAKAO_WALKING_PROVIDER)
-        assertEquals("위치·경로: 현재 위치와 TMAP 경로를 준비하고 있습니다.", tmap.routeMessageKo)
-        assertEquals(tmap.copy(routeMessageKo = "위치·경로: 현재 위치와 카카오 도보 경로를 준비하고 있습니다."), kakao)
-    }
-
-    @Test
     fun groundFacingCameraReasonRemainsVisibleWhileMeasurementsContinue() {
         val reason = "합성 fixture: 카메라가 아래를 향해 전방을 확인할 수 없습니다."
         val result = DestinationGuidancePresentationPolicy.present(
@@ -106,7 +96,7 @@ class DestinationGuidancePresentationPolicyTest {
         assertFalse(completed.retryAvailable)
         val next = DestinationGuidancePresentationPolicy.present(input(preparing = true), camera, false)
         assertEquals(DestinationGuidanceDisplayStage.PREPARING, next.stage)
-        assertTrue(next.routeMessageKo.contains("TMAP 경로를 준비"))
+        assertEquals("위치·경로: 현재 위치와 보행 경로를 준비하고 있습니다.", next.routeMessageKo)
     }
 
     @Test

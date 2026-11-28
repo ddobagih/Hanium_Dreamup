@@ -33,7 +33,6 @@ object DestinationGuidancePresentationPolicy {
         retryAvailable: Boolean,
         arrivalConfirmed: Boolean = false,
         arrivalConfirmationPending: Boolean = false,
-        routeProvider: String = TMAP_WALKING_PROVIDER,
     ): DestinationGuidancePresentation {
         val locationRecoveryNotice = if (route.automaticallyRecheckingLocation && !arrivalConfirmed &&
             !arrivalConfirmationPending) "위치 확인 중. 새 위치가 확인되면 안내를 자동으로 이어갑니다." else null
@@ -67,9 +66,7 @@ object DestinationGuidancePresentationPolicy {
                 !route.unavailableReasonKo.isNullOrBlank() -> route.unavailableReasonKo
                 routeAvailable -> route.availableMessageKo?.takeIf { it.isNotBlank() }
                     ?: "현재 위치와 선택한 목적지의 경로가 준비되었습니다."
-                route.preparationRunning -> if (routeProvider == KAKAO_WALKING_PROVIDER) {
-                    "현재 위치와 카카오 도보 경로를 준비하고 있습니다."
-                } else "현재 위치와 TMAP 경로를 준비하고 있습니다."
+                route.preparationRunning -> "현재 위치와 보행 경로를 준비하고 있습니다."
                 else -> "경로 안내 실행을 준비하고 있습니다."
             },
             cameraMessageKo = "카메라·객체인식: " + when {

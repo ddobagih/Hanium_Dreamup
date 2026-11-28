@@ -271,15 +271,6 @@ internal class DestinationGuidancePanel(
 
     val runtimeControls = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        if (BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotEmpty()) {
-            addView(TextView(context).apply {
-                text = "카카오 도보 경로 시험용 · 계단 제외 및 횡단 시설을 보장하지 않습니다. 익숙한 길에서 동행자와 테스트하세요."
-                textSize = 18f
-                setTextColor(WS_COLOR_NOTICE_TEXT)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                style.applyWsStatusCard(this)
-            })
-        }
         addView(gatewayVoiceStatusText)
         addView(nativeDestinationControls)
         addView(nativeDestinationConfirmationControls)

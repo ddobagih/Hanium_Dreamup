@@ -10451,7 +10451,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             retryAvailable = retry && !arrivalConfirmationPending,
             arrivalConfirmed = routeAcquisitionController.hasCurrentConfirmedArrival,
             arrivalConfirmationPending = arrivalConfirmationPending,
-            routeProvider = navigationRouteProvider,
         ).let { original -> original.copy(
             resumeAction = resumeAction,
             titleKo = when (resumeAction) {
