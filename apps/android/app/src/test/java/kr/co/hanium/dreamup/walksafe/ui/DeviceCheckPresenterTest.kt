@@ -138,7 +138,6 @@ class DeviceCheckPresenterTest {
         val waitingOnOtherChecks = DeviceCheckPresenter.startupPresentation(facts)
         assertFalse(waitingOnOtherChecks.wakeAction.visible)
         assertTrue(waitingOnOtherChecks.wakeInstruction.orEmpty().contains("듣기 시간 초과"))
-        assertTrue(waitingOnOtherChecks.wakeInstruction.orEmpty().contains("지금은 듣지 않습니다"))
         val failed = DeviceCheckPresenter.startupPresentation(facts.copy(check = facts.check.copy(
             state = PostLoginDeviceCheckState.FAIL, failure = PostLoginDeviceCheckFailure.WAKE_PHRASE_UNAVAILABLE)))
         assertEquals(waitingOnOtherChecks.wakeInstruction, failed.wakeInstruction)

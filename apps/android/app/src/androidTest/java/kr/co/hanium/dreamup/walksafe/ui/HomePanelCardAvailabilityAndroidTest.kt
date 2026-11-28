@@ -198,7 +198,8 @@ class HomePanelCardAvailabilityAndroidTest {
                 presenter.renderStartupCapability(facts.copy(wake = facts.wake.copy(
                     signal = PostLoginDeviceCheckSignal.UNAVAILABLE, failure = PostLoginWakeTerminalFailure.LISTENING_TIMEOUT)))
                 assertTrue(hint.isShown)
-                assertTrue(hint.text.contains("지금은 듣지 않습니다"))
+                assertTrue(hint.text.contains("듣기 시간 초과"))
+                assertFalse(hint.text.contains("지금은 듣지 않습니다"))
                 assertFalse(start.isShown)
             }
         }

@@ -543,13 +543,13 @@ internal class DeviceCheckPresenter(
             )
             val wakeInstruction = if (showWakeStatus(check.state, check.failure)) when {
                 facts.wake.signal == PostLoginDeviceCheckSignal.READY ->
-                    "호출어 인식 통과 · 지금은 듣지 않습니다."
+                    "호출어 인식 통과."
                 facts.wake.failure == PostLoginWakeTerminalFailure.LISTENING_TIMEOUT ->
-                    "듣기 시간 초과 · “길라잡이”를 확인하지 못했습니다. 지금은 듣지 않습니다."
+                    "듣기 시간 초과 · “길라잡이”를 확인하지 못했습니다."
                 facts.wake.failure == PostLoginWakeTerminalFailure.MICROPHONE_TIMEOUT ->
                     "마이크 준비 시간 초과 · 듣기를 시작하지 못했습니다."
                 facts.wake.signal == PostLoginDeviceCheckSignal.UNAVAILABLE || !interactiveCheckRunning ->
-                    "호출어 확인 실패 · 지금은 듣지 않습니다."
+                    "호출어 확인 실패."
                 facts.wake.probeActive && facts.wake.probeListening ->
                     "듣는 중 · 지금 “길라잡이”라고 한 번 말한 뒤 잠깐 기다려 주세요."
                 facts.wake.probeActive || facts.wake.startScheduled ->
