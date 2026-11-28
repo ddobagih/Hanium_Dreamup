@@ -87,6 +87,54 @@ class SupplementalObstacleWarningDeliveryTest {
         assertEquals(1, f.runtime.vibrationCalls)
     }
 
+    @Test fun renderReceiptAdvanceDuringAudioFocusDoesNotDropMeasuredSpeechAndVibration() {
+        val f = fixture()
+        f.runtime.acceptsVibration = true
+        val starts = mutableListOf<Long>()
+        f.onSupplementalStart(starts)
+        var receiptCurrent = true
+        f.runtime.onFocusRequest = { receiptCurrent = false }
+
+        f.publish(f.measurement(), current = { receiptCurrent })
+
+        val speech = f.runtime.spoken.single()
+        assertEquals(PROXIMITY_WARNING_MESSAGE, speech.message)
+        assertEquals(1, f.runtime.vibrationCalls)
+        f.runtime.start(speech.id)
+        assertEquals(listOf(f.runtime.now), starts)
+    }
+
+    @Test fun newQueuedFrameCanWithdrawMeasuredWarningDuringAudioFocus() {
+        val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { _, _ -> }
+        f.runtime.ready()
+        f.runtime.acceptsVibration = true
+        val scope = FeedbackRejectionProducerScope(requireNotNull(f.epoch), 4, 7, geometryVersion = 9L)
+        var originalReceiptCurrent = true
+        f.runtime.onFocusRequest = {
+            originalReceiptCurrent = false
+            val receipt = Any()
+            f.currentReceipt = receipt
+            val current = { f.currentReceipt === receipt }
+            val frame = deliveryFrame(emptyList())
+            f.controller.rememberSpeechReadyRiskInput(frame, false, false, current, { true },
+                sourceReceipt = receipt, nowElapsedRealtimeMs = { f.runtime.now })
+            f.onMainThread = false
+            try {
+                f.coordinator.dispatchFeedback(frame, false, true, f.runtime.now, TactileFrameFeedbackActuator {
+                    f.controller.emitConsumedTactileFrameFeedback(it, scope, current, current)
+                })
+            } finally {
+                f.onMainThread = true
+            }
+        }
+
+        f.publish(f.measurement(), current = { originalReceiptCurrent })
+
+        assertTrue(f.runtime.spoken.isEmpty())
+        assertEquals(0, f.runtime.vibrationCalls)
+        assertTrue(f.warningTrace.any { "stage=delivery_gate reason=QUEUED_MEASUREMENT_WITHDRAWN" in it })
+    }
+
     @Test fun nativeSubmissionDoesNotAuthorizeVibrationFromRetiredOrExpiredCapture() {
         for (invalidate in listOf<RiskFixture.() -> Unit>(
             { measuredScopeCurrent = false },

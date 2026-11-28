@@ -16,6 +16,7 @@ import kr.co.hanium.dreamup.walksafe.voice.KoreanOfflineVoiceSelection
         var acceptsVibration = false
         var vibrationCalls = 0
         var onSpeak: (() -> Unit)? = null
+        var onFocusRequest: (() -> Unit)? = null
         override fun vibrate(patternMs: LongArray): Boolean { vibrationCalls++; return acceptsVibration }
         private var initialized: ((Int) -> Unit)? = null
         private var listener: FeedbackSpeechRuntime.Listener? = null
@@ -41,6 +42,7 @@ import kr.co.hanium.dreamup.walksafe.voice.KoreanOfflineVoiceSelection
         override fun shutdown() = Unit
         override fun requestAudioFocus(isRisk: Boolean, listener: AudioManager.OnAudioFocusChangeListener): Boolean {
             focusRequests += 1
+            onFocusRequest?.invoke()
             return true
         }
         override fun abandonAudioFocus(listener: AudioManager.OnAudioFocusChangeListener) { focusReleases += 1 }

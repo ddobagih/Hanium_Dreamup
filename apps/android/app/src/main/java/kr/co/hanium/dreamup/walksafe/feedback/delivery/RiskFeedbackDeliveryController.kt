@@ -280,6 +280,18 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         return task
     }
 
+    private fun queuedFrameAllowsMeasurement(
+        action: FeedbackAction,
+        scope: FeedbackRejectionProducerScope,
+        source: TrackedObjectDepth,
+    ): Boolean = synchronized(frameStateLock) {
+        val queued = pendingRiskReevaluation ?: return@synchronized true
+        queued.dispatch.deviceGateAllowsAlerts &&
+            queued.producerScope?.sameRuntimeProducer(scope) == true &&
+            queued.dispatch.distanceOutputsByDeliveryKey[action.deliveryKey]
+                ?.isSameWarningMeasurement(source) == true
+    }
+
     private fun consumeRiskReevaluation(pending: PendingRiskReevaluation<Receipt>) {
         val input = pending.input
         fun current() = admission.lifecycleCurrent(input.feedbackGeneration) &&
@@ -302,13 +314,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     admission.lifecycleCurrent(input.feedbackGeneration) &&
                         admission.measuredCaptureScopeCurrent(scope) &&
                         source.measuredProximityRejection(scheduler.nowMs()) == null &&
-                        synchronized(frameStateLock) {
-                            val queued = pendingRiskReevaluation
-                            queued == null || queued.dispatch.deviceGateAllowsAlerts &&
-                                queued.producerScope?.sameRuntimeProducer(scope) == true &&
-                                queued.dispatch.distanceOutputsByDeliveryKey[action.deliveryKey]
-                                    ?.isSameWarningMeasurement(source) == true
-                        }
+                        queuedFrameAllowsMeasurement(action, scope, source)
                 val trace = pending.dispatch.warningSelectionTrace.map { entry ->
                     if (entry.target.trackId == action.trackId && entry.target.frameId == source.frameId)
                         entry.copy(reason = "SELECTED") else entry
@@ -422,7 +428,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         val outputCurrent: () -> Boolean = {
             when {
                 !completionCurrent() -> { traceAdmission?.invoke("DELIVERY_OWNER_RETIRED"); false }
-                !measuredSpeechAccepted && startIsCurrent?.invoke() == false -> {
+                // The exact capture, not the renderer's receipt, owns a claimed measured warning.
+                submittedCapture == null && startIsCurrent?.invoke() == false -> {
                     traceAdmission?.invoke("SOURCE_RECEIPT_RETIRED"); false
                 }
                 !isFeedbackActionStillDeliverable(action, submittedCapture, measuredSpeechAccepted, traceAdmission) -> false
@@ -646,6 +653,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 current.producerScope?.sameRuntimeProducer(capture.scope) == false) return blocked("MEASUREMENT_SCOPE_BLOCKED")
             if (!measuredSpeechAccepted && current.distanceOutputsByDeliveryKey[action.deliveryKey]
                     ?.isSameWarningMeasurement(source) != true) return blocked("MEASUREMENT_REPLACED")
+            if (!measuredSpeechAccepted && !queuedFrameAllowsMeasurement(action, capture.scope, source))
+                return blocked("QUEUED_MEASUREMENT_WITHDRAWN")
             if (action.trackId.startsWith("unknown:")) {
                 val originalBatch = capture.independentBatch ?: return blocked("NO_FASTSAM_BATCH")
                 if (!admission.unknownFeedbackTrackIsCurrent(action.trackId)) return blocked("FASTSAM_TRACK_RETIRED")
