@@ -10,8 +10,12 @@ import android.widget.ScrollView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kr.co.hanium.dreamup.walksafe.device.RuntimeCalibrationTestHostActivity
+import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckSignal
 import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckState
+import kr.co.hanium.dreamup.walksafe.device.WalkSafeStartupCapabilityTier
+import kr.co.hanium.dreamup.walksafe.device.postlogin.PostLoginWakeTerminalFailure
 import kr.co.hanium.dreamup.walksafe.session.FirstRunOnboardingStage
+import kr.co.hanium.dreamup.walksafe.session.WalkSessionState
 import kr.co.hanium.dreamup.walksafe.ui.workflow.NativeWorkflowController.NativeUiPage
 import org.junit.Assert.*
 import org.junit.Test
@@ -151,6 +155,51 @@ class HomePanelCardAvailabilityAndroidTest {
                 render(false, true)
                 assertTrue(home.homeCardGrid.isShown)
                 assertFalse("Successful live recheck removes recovery action", retry.isShown)
+            }
+        }
+    }
+
+    @Test fun wakePromptTellsTheUserExactlyWhenToSpeakAndWhenTheMicStops() {
+        ActivityScenario.launch(RuntimeCalibrationTestHostActivity::class.java).use { scenario ->
+            scenario.onActivity { host ->
+                val noop = {}
+                val style = WalkSafeViewStyle(host)
+                var wakeStarts = 0
+                val panel = OnboardingReadinessPanel(host, style,
+                    OnboardingReadinessPanel.Props(1, "", "", emptyMap(), "", ""),
+                    OnboardingReadinessPanel.Actions(
+                        OnboardingReadinessPanel.RegistrationActions(noop, noop, {}, noop, {}, noop, noop),
+                        OnboardingReadinessPanel.EducationActions({}, noop, noop, {}, noop, noop, noop),
+                        OnboardingReadinessPanel.ReadinessActions(noop, noop, noop, noop, noop, noop,
+                            noop, { wakeStarts++ }, {}, noop, noop, noop, noop)))
+                host.setContentView(ScrollView(host).apply { addView(panel.walkReadinessControls) })
+                val presenter = DeviceCheckPresenter(panel, style)
+                val facts = DeviceCheckPresenter.StartupFacts(
+                    DeviceCheckPresenter.CapabilityFacts("", WalkSafeStartupCapabilityTier.FULL, false,
+                        false, false, emptyList(), "", false, false, false),
+                    DeviceCheckPresenter.CheckFacts(PostLoginDeviceCheckState.RUNNING, null, false, false,
+                        "", "", "", true, FirstRunOnboardingStage.DEVICE_CHECK, false, false),
+                    DeviceCheckPresenter.SettingsFacts(false, true, false, null, null),
+                    DeviceCheckPresenter.WakeFacts(PostLoginDeviceCheckSignal.PENDING, true, false, false),
+                    DeviceCheckPresenter.ConfirmationFacts(WalkSessionState.READY, null, false, false, false,
+                        false, false, false, false))
+                val hint = panel.postLoginDeviceCheckWakePhraseInstructionText
+                val start = panel.postLoginDeviceCheckWakePhraseStartButton
+                presenter.renderStartupCapability(facts)
+                assertTrue(hint.isShown && start.isEnabled)
+                assertTrue(start.performClick())
+                assertEquals(1, wakeStarts)
+                presenter.renderStartupCapability(facts.copy(wake = facts.wake.copy(startScheduled = true)))
+                assertTrue(hint.text.contains("아직 말하지 마세요"))
+                assertFalse(start.isEnabled)
+                presenter.renderStartupCapability(facts.copy(wake = facts.wake.copy(probeActive = true, probeListening = true)))
+                assertTrue(hint.text.contains("지금 “길라잡이”라고 한 번"))
+                assertEquals(hint.text.toString(), hint.contentDescription.toString())
+                presenter.renderStartupCapability(facts.copy(wake = facts.wake.copy(
+                    signal = PostLoginDeviceCheckSignal.UNAVAILABLE, failure = PostLoginWakeTerminalFailure.LISTENING_TIMEOUT)))
+                assertTrue(hint.isShown)
+                assertTrue(hint.text.contains("지금은 듣지 않습니다"))
+                assertFalse(start.isShown)
             }
         }
     }

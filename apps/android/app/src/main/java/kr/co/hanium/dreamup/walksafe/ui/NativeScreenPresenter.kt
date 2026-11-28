@@ -92,6 +92,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
         val deviceProgressMessage: String? = null,
         val wakeProbeRequired: Boolean = false,
         val wakeProbeListening: Boolean = false,
+        val wakeStatusVisible: Boolean = wakeProbeRequired,
     )
 
     data class PaneFacts(
@@ -346,7 +347,7 @@ internal class NativeScreenPresenter(private val style: WalkSafeViewStyle) : Nat
                 postLoginDeviceCheckSettingsButton.visibility == View.VISIBLE)
             // DeviceCheckPresenter owns probe eligibility and its preparing/listening text.
             val showWakeProbe = facts.deviceRecoveryVisible && readiness.wakeProbeRequired
-            show(postLoginDeviceCheckWakePhraseInstructionText, showWakeProbe)
+            show(postLoginDeviceCheckWakePhraseInstructionText, facts.deviceRecoveryVisible && readiness.wakeStatusVisible)
             show(postLoginDeviceCheckWakePhraseStartButton, showWakeProbe)
             show(postLoginDeviceCheckHapticQuestionText, false)
             show(postLoginDeviceCheckHapticRejectButton, false)

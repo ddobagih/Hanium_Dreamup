@@ -12,6 +12,7 @@ import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckObservation
 import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckSignal
 import kr.co.hanium.dreamup.walksafe.device.PostLoginDeviceCheckState
 import kr.co.hanium.dreamup.walksafe.device.PostLoginMetricDepthState
+import kr.co.hanium.dreamup.walksafe.device.postlogin.PostLoginWakeTerminalFailure
 import kr.co.hanium.dreamup.walksafe.device.WalkSafeStartupCapabilityTier
 import kr.co.hanium.dreamup.walksafe.session.FirstRunOnboardingStage
 import kr.co.hanium.dreamup.walksafe.session.WalkSessionRecoveryStage
@@ -101,6 +102,7 @@ internal class DeviceCheckPresenter(
         val probeActive: Boolean,
         val startScheduled: Boolean,
         val probeListening: Boolean = false,
+        val failure: PostLoginWakeTerminalFailure? = null,
     )
 
     data class ConfirmationFacts(
@@ -130,7 +132,7 @@ internal class DeviceCheckPresenter(
         val deviceAction: ButtonPresentation,
         val settingsAction: ButtonPresentation,
         val voiceDataInstallVisible: Boolean,
-        val wakeInstructionVisible: Boolean,
+        val wakeInstruction: String?,
         val wakeAction: ButtonPresentation,
         val confirmationAction: ButtonPresentation?,
         val useExplicitResumeControl: Boolean,
@@ -156,9 +158,12 @@ internal class DeviceCheckPresenter(
         }
         panel.voiceDataInstallButton.visibility = if (presentation.voiceDataInstallVisible) View.VISIBLE else View.GONE
         panel.postLoginDeviceCheckWakePhraseInstructionText.apply {
-            visibility = if (presentation.wakeInstructionVisible) View.VISIBLE else View.GONE
-            text = "호출어 시험을 누른 뒤 “길라잡이”라고 말해 주세요."
-            contentDescription = text
+            val message = presentation.wakeInstruction
+            visibility = if (message != null) View.VISIBLE else View.GONE
+            if (text.toString() != message.orEmpty()) {
+                text = message.orEmpty()
+                contentDescription = message
+            }
         }
         panel.postLoginDeviceCheckWakePhraseStartButton.apply {
             visibility = if (presentation.wakeAction.visible) View.VISIBLE else View.GONE
@@ -536,6 +541,24 @@ internal class DeviceCheckPresenter(
                 enabled = needsWakePhrase && facts.wake.modelReady && !facts.wake.probeActive && !facts.wake.startScheduled,
                 visible = needsWakePhrase,
             )
+            val wakeInstruction = if (showWakeStatus(check.state, check.failure)) when {
+                facts.wake.signal == PostLoginDeviceCheckSignal.READY ->
+                    "호출어 인식 통과 · 지금은 듣지 않습니다."
+                facts.wake.failure == PostLoginWakeTerminalFailure.LISTENING_TIMEOUT ->
+                    "듣기 시간 초과 · “길라잡이”를 확인하지 못했습니다. 지금은 듣지 않습니다."
+                facts.wake.failure == PostLoginWakeTerminalFailure.MICROPHONE_TIMEOUT ->
+                    "마이크 준비 시간 초과 · 듣기를 시작하지 못했습니다."
+                facts.wake.signal == PostLoginDeviceCheckSignal.UNAVAILABLE || !interactiveCheckRunning ->
+                    "호출어 확인 실패 · 지금은 듣지 않습니다."
+                facts.wake.probeActive && facts.wake.probeListening ->
+                    "듣는 중 · 지금 “길라잡이”라고 한 번 말한 뒤 잠깐 기다려 주세요."
+                facts.wake.probeActive || facts.wake.startScheduled ->
+                    "마이크 준비 중 · 아직 말하지 마세요."
+                !facts.wake.modelReady ->
+                    "음성 모델 준비 중 · 아직 말하지 마세요."
+                else ->
+                    "호출어 테스트 시작을 누른 뒤, 짧은 진동이 울리거나 ‘듣는 중’이 표시되면 말해 주세요."
+            } else null
             val paused = confirmation.walkState == WalkSessionState.PAUSED
             val preparesNewWalk = confirmation.walkState in setOf(WalkSessionState.SAFE_STOP, WalkSessionState.ENDED)
             val resumeRecheckRequired = paused && confirmation.recoveryStage == WalkSessionRecoveryStage.RECHECK_REQUIRED
@@ -585,11 +608,15 @@ internal class DeviceCheckPresenter(
                 deviceAction = deviceAction,
                 settingsAction = settingsAction,
                 voiceDataInstallVisible = capability.installableUnavailableLabels.isNotEmpty(),
-                wakeInstructionVisible = interactiveCheckRunning,
+                wakeInstruction = wakeInstruction,
                 wakeAction = wakeAction,
                 confirmationAction = confirmationAction,
                 useExplicitResumeControl = useExplicitResumeControl,
             )
         }
+
+        fun showWakeStatus(state: PostLoginDeviceCheckState, failure: PostLoginDeviceCheckFailure?): Boolean =
+            state == PostLoginDeviceCheckState.RUNNING ||
+                (state == PostLoginDeviceCheckState.FAIL && failure == PostLoginDeviceCheckFailure.WAKE_PHRASE_UNAVAILABLE)
     }
 }

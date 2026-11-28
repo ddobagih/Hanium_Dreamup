@@ -439,7 +439,6 @@ class MainActivityPostLoginDeviceCheckStaticTest {
         for (control in listOf("postLoginDeviceCheckHapticQuestionText", "postLoginDeviceCheckHapticConfirmButton", "postLoginDeviceCheckHapticRejectButton")) assertTrue(presenter.contains("$control.visibility = View.GONE"))
         assertTrue(presenter.contains("val interactiveCheckRunning = check.state == PostLoginDeviceCheckState.RUNNING"))
         assertTrue(presenter.contains("facts.wake.signal == PostLoginDeviceCheckSignal.PENDING"))
-        assertTrue(presenter.contains("wakeInstructionVisible = interactiveCheckRunning"))
         assertTrue(presenter.contains("visible = needsWakePhrase"))
         assertTrue(presenter.contains("enabled = needsWakePhrase && facts.wake.modelReady && !facts.wake.probeActive"))
         assertTrue(startupPresentationWire().contains("deviceCheckPresenter.renderStartupCapability(facts)"))

@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
-import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.feedback.SelectedMeasuredWarning
 import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningBox
 import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningHold
@@ -34,10 +33,6 @@ class DebugBboxOverlayView private constructor(
     private val samWarningPaint = Paint(detectionPaint).apply {
         color = 0xffff9800.toInt()
         strokeWidth = 8f
-    }
-    private val groupedSamPaint = Paint(samWarningPaint).apply {
-        strokeWidth = 3f
-        pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
     }
     private val bestPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xffffd54f.toInt()
@@ -71,8 +66,6 @@ class DebugBboxOverlayView private constructor(
     private val drawingRect = RectF()
     private val expireOverlay = Runnable { invalidate() }
     private var legacySequence = 0L
-    private var groupedSamBoxes: List<RectNorm> = emptyList()
-    private var groupedSamUntilMs = -1L
 
     init {
         setWillNotDraw(false)
@@ -120,15 +113,9 @@ class DebugBboxOverlayView private constructor(
         return true
     }
 
-    internal fun showGroupedSam(boxes: List<RectNorm>, validUntilMs: Long?) {
-        groupedSamBoxes = boxes
-        groupedSamUntilMs = validUntilMs ?: -1L
-    }
-
     fun clear() {
         continuity.clear()
         recognitionWarning?.clear()
-        showGroupedSam(emptyList(), null)
         removeCallbacks(expireOverlay)
         postInvalidateOnAnimation()
     }
@@ -146,14 +133,6 @@ class DebugBboxOverlayView private constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val nowMs = SystemClock.elapsedRealtime()
-        if (nowMs <= groupedSamUntilMs) {
-            for (box in groupedSamBoxes) {
-                val rect = drawingRect
-                rect.set(box.x, box.y, box.x + box.width, box.y + box.height)
-                canvas.drawRect(rect, groupedSamPaint)
-                drawLabel(canvas, "SAM 묶음 · 원본 촬영 영역 (경고 아님)", rect.left, rect.bottom)
-            }
-        }
         recognitionWarning?.let { warning ->
             removeCallbacks(expireOverlay)
             val nextExpiry = warning.paint(nowMs) { box ->

@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.Executor
 import kr.co.hanium.dreamup.walksafe.device.*
 import kr.co.hanium.dreamup.walksafe.inference.*
+import kr.co.hanium.dreamup.walksafe.voice.VoskWakePhraseProbeFailure
 import kr.co.hanium.dreamup.walksafe.voice.VoskWakePhraseProbeResult
 import org.junit.Assert.*
 import org.junit.Test
@@ -396,6 +397,25 @@ class AndroidPostLoginDeviceProbesTest {
         assertFalse(f.probes.wakeActive)
         assertFalse(f.probes.wakeListening)
         assertEquals(PostLoginDeviceCheckSignal.READY, f.probes.signals.wakePhrase)
+    }
+
+    @Test fun wakeTimeoutDistinguishesOpeningFromListeningAndClearsOnTheNextAttempt() {
+        for (ready in listOf(false, true)) {
+            val f = Fixture()
+            f.probes.beginWakeFromUserAction(f.binding)
+            f.ui.fire(0L)
+            val wake = f.wakes.single()
+            if (ready) wake.ready()
+            wake.result(VoskWakePhraseProbeResult.unavailable(VoskWakePhraseProbeFailure.TIMEOUT))
+            assertFalse(f.probes.wakeListening)
+            assertEquals(PostLoginDeviceCheckSignal.UNAVAILABLE, f.probes.signals.wakePhrase)
+            assertEquals(if (ready) PostLoginWakeTerminalFailure.LISTENING_TIMEOUT
+                else PostLoginWakeTerminalFailure.MICROPHONE_TIMEOUT, f.probes.wakeFailure)
+            f.probes.cancelFunctionalProbes()
+            assertNotNull(f.probes.wakeFailure)
+            f.probes.resetForAttempt(f.binding)
+            assertNull(f.probes.wakeFailure)
+        }
     }
 
     @Test fun vibrationRequestAloneIsPendingUntilUserConfirmation() {

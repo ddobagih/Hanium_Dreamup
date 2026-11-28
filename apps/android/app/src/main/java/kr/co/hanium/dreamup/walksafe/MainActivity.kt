@@ -9672,6 +9672,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             wakeReady = postLoginWakePhraseSignal == PostLoginDeviceCheckSignal.READY,
             wakeProbeRequired = deviceState == PostLoginDeviceCheckState.RUNNING &&
                 postLoginWakePhraseSignal == PostLoginDeviceCheckSignal.PENDING,
+            wakeStatusVisible = DeviceCheckPresenter.showWakeStatus(deviceState, postLoginDeviceCheckSnapshot.failure),
             hapticReady = this@MainActivity.postLoginDeviceProbes.hapticSignal == PostLoginDeviceCheckSignal.READY,
             deviceCheckActionEnabled = deviceCheckActionEnabled,
             retryDeviceCheck = deviceState != PostLoginDeviceCheckState.NOT_RUN,
@@ -12278,6 +12279,7 @@ private fun openPostLoginDeviceCheckSettings() = voiceDataSettingsRecovery.openP
             override fun voiceModelReady() = handsFreeVoiceModelDirectory != null
             override fun wakeProbeActive() = postLoginDeviceProbes.wakeActive
             override fun wakeProbeListening() = postLoginDeviceProbes.wakeListening
+            override fun wakeFailure() = postLoginDeviceProbes.wakeFailure
             override fun wakeStartScheduled() = postLoginDeviceProbes.wakeStartScheduled
             override fun awaitingExplicitResume() = permissionRecoveryGate.state == PermissionRecoveryGateState.AWAITING_EXPLICIT_RESUME
             override fun onboardingComplete() = firstRunOnboardingComplete()
@@ -15579,14 +15581,7 @@ generation != cameraFallbackGeneration
         if (recognitionStatus.text.toString() != text) recognitionStatus.text = text
         // Conceal a frozen camera texture on pause/loss without pausing or clearing the camera itself.
         recognitionOverlay.setBackgroundColor(if (running && cameraFresh) android.graphics.Color.TRANSPARENT else android.graphics.Color.BLACK)
-        // Grouped boxes use only the original AR capture mapping and never own a warning hold.
-        val groupedBoxes = grouped?.let { display ->
-            synchronized(frameStateLock) {
-                display.rows.mapNotNull { row -> frameGeometry.mappedCapturedRect(display.frameId, row.sensorBox) }
-            }
-        }.orEmpty()
         val groupedUntilMs = grouped?.let { it.capturedAtMs + GroupedSamLane.MAX_CAPTURE_AGE_MS }
-        recognitionOverlay.showGroupedSam(groupedBoxes, groupedUntilMs)
         recognitionOverlay.postInvalidateOnAnimation()
         recognitionDiagnostics.note(generation, when {
             !running -> RecognitionStageReason.DISPLAY_RENDER_INACTIVE

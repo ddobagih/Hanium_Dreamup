@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.startup.presentation
 
 import kr.co.hanium.dreamup.walksafe.device.*
+import kr.co.hanium.dreamup.walksafe.device.postlogin.PostLoginWakeTerminalFailure
 import kr.co.hanium.dreamup.walksafe.session.*
 import kr.co.hanium.dreamup.walksafe.ui.*
 
@@ -90,6 +91,7 @@ internal interface StartupCapabilityPresentationFacts {
     fun voiceModelReady(): Boolean
     fun wakeProbeActive(): Boolean
     fun wakeProbeListening(): Boolean = false
+    fun wakeFailure(): PostLoginWakeTerminalFailure? = null
     fun wakeStartScheduled(): Boolean
     fun awaitingExplicitResume(): Boolean
     fun onboardingComplete(): Boolean

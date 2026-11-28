@@ -54,6 +54,7 @@ internal class StartupCapabilityFactsRenderer(
                 signal = facts.wakeSignal(), modelReady = facts.voiceModelReady(),
                 probeActive = facts.wakeProbeActive(), startScheduled = facts.wakeStartScheduled(),
                 probeListening = facts.wakeProbeListening(),
+                failure = facts.wakeFailure(),
             ),
             confirmation = DeviceCheckPresenter.ConfirmationFacts(
                 walkState = walk.state, recoveryStage = walk.recoveryStage,

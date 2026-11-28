@@ -46,6 +46,8 @@ internal data class PostLoginCompositeCameraCheckResult(
 
 internal enum class PostLoginLocationFixTerminalFailure { REQUEST_FAILED, TIMED_OUT }
 
+internal enum class PostLoginWakeTerminalFailure { MICROPHONE_TIMEOUT, LISTENING_TIMEOUT, INPUT_UNAVAILABLE }
+
 /** Native handles stay in their source; the owner receives original measurement values only. */
 internal data class PostLoginLocationSample(
     val latitude: Double, val longitude: Double, val accuracyMeters: Float?,
@@ -232,6 +234,8 @@ internal class AndroidPostLoginDeviceProbes(
     val wakeActive get() = wakeProbe != null
     var wakeListening = false
         private set
+    var wakeFailure: PostLoginWakeTerminalFailure? = null
+        private set
     private var wakeReadyCue: PostLoginHapticProbe? = null
     private var wakeStart: Runnable? = null
     val wakeStartScheduled get() = wakeStart != null
@@ -252,6 +256,7 @@ internal class AndroidPostLoginDeviceProbes(
         wakeSignal = PostLoginDeviceCheckSignal.PENDING
         wakeUserStarted = false
         wakeListening = false
+        wakeFailure = null
         hapticSignal = PostLoginDeviceCheckSignal.PENDING
     }
 
@@ -409,7 +414,6 @@ internal class AndroidPostLoginDeviceProbes(
         if (!isCurrent(binding) || wakeSignal != PostLoginDeviceCheckSignal.PENDING ||
             wakeProbe != null || wakeStart != null || modelDirectory() == null) return
         wakeUserStarted = true
-        observer.changed()
         lateinit var start: Runnable
         start = Runnable {
             if (wakeStart !== start) return@Runnable
@@ -418,6 +422,7 @@ internal class AndroidPostLoginDeviceProbes(
             if (isCurrent(binding)) maybeStartWake(binding)
         }
         wakeStart = start
+        observer.changed() // Publish the scheduled phase before the microphone is opened.
         wakeStartCancellation = dispatcher.schedule(0L, start)
     }
 
@@ -447,11 +452,18 @@ internal class AndroidPostLoginDeviceProbes(
             onResult = { result ->
                 if (wakeProbe === probe) {
                     wakeProbe = null
+                    val wasListening = wakeListening
                     wakeListening = false
                     wakeReadyCue?.close()
                     wakeReadyCue = null
                     if (isCurrent(binding)) {
                         val available = result.availability == VoskWakePhraseProbeAvailability.AVAILABLE
+                        wakeFailure = when (result.failure) {
+                            null -> null
+                            VoskWakePhraseProbeFailure.TIMEOUT -> if (wasListening) PostLoginWakeTerminalFailure.LISTENING_TIMEOUT
+                                else PostLoginWakeTerminalFailure.MICROPHONE_TIMEOUT
+                            else -> PostLoginWakeTerminalFailure.INPUT_UNAVAILABLE
+                        }
                         observer.wakeResult(result)
                         wakeSignal = if (available) PostLoginDeviceCheckSignal.READY else PostLoginDeviceCheckSignal.UNAVAILABLE
                         if (available) observer.announceProgress("호출어 인식 시험을 통과했습니다.")
@@ -465,7 +477,7 @@ internal class AndroidPostLoginDeviceProbes(
         wakeListening = false
         if (!probe.start()) observer.navigationDiagnostic("postLoginDeviceCheck=vosk_probe_start_failed")
         else {
-            observer.navigationDiagnostic("postLoginDeviceCheck=vosk_wake_phrase_listening")
+            observer.navigationDiagnostic("postLoginDeviceCheck=vosk_wake_phrase_start_requested")
             observer.changed()
         }
     }

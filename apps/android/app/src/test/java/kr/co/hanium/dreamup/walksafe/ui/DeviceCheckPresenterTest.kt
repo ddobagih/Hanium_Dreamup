@@ -117,13 +117,34 @@ class DeviceCheckPresenterTest {
         val result = DeviceCheckPresenter.startupPresentation(facts)
         assertTrue(result.deviceAction.visible)
         assertFalse(result.deviceAction.enabled)
-        assertTrue(result.wakeInstructionVisible)
+        assertTrue(result.wakeInstruction.orEmpty().contains("아직 말하지 마세요"))
         assertTrue(result.wakeAction.visible)
         assertFalse(result.wakeAction.enabled)
         assertEquals("호출어 마이크 준비 중", result.wakeAction.text)
         val listening = DeviceCheckPresenter.startupPresentation(facts.copy(wake = facts.wake.copy(probeListening = true)))
         assertEquals("길라잡이 호출어 듣는 중", listening.wakeAction.text)
+        assertTrue(listening.wakeInstruction.orEmpty().contains("지금 “길라잡이”라고 한 번"))
         assertFalse(listening.wakeAction.enabled)
+    }
+
+    @Test
+    fun wakeTimeoutStopsTheListeningInstructionWithoutWaitingForOtherChecks() {
+        val initial = startup()
+        val facts = initial.copy(
+            check = initial.check.copy(state = PostLoginDeviceCheckState.RUNNING, passesFeatureGate = false),
+            wake = initial.wake.copy(signal = PostLoginDeviceCheckSignal.UNAVAILABLE,
+                failure = kr.co.hanium.dreamup.walksafe.device.postlogin.PostLoginWakeTerminalFailure.LISTENING_TIMEOUT),
+        )
+        val waitingOnOtherChecks = DeviceCheckPresenter.startupPresentation(facts)
+        assertFalse(waitingOnOtherChecks.wakeAction.visible)
+        assertTrue(waitingOnOtherChecks.wakeInstruction.orEmpty().contains("듣기 시간 초과"))
+        assertTrue(waitingOnOtherChecks.wakeInstruction.orEmpty().contains("지금은 듣지 않습니다"))
+        val failed = DeviceCheckPresenter.startupPresentation(facts.copy(check = facts.check.copy(
+            state = PostLoginDeviceCheckState.FAIL, failure = PostLoginDeviceCheckFailure.WAKE_PHRASE_UNAVAILABLE)))
+        assertEquals(waitingOnOtherChecks.wakeInstruction, failed.wakeInstruction)
+        val passed = DeviceCheckPresenter.startupPresentation(facts.copy(wake = initial.wake.copy(signal = PostLoginDeviceCheckSignal.READY)))
+        assertFalse(passed.wakeAction.visible)
+        assertTrue(passed.wakeInstruction.orEmpty().contains("통과"))
     }
 
     @Test
