@@ -1328,7 +1328,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 label, false, item.className)
                         }
                         val presentationCapture = CameraObjectPresentation.Capture(epoch, frameId, capturedMs, geometryId)
-                        val message = HomeCameraCaptions.status(tracking == "TRACKING", capturedSnapshot)
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastNoticeMs > 2000) {
                             lastNoticeMs = now
@@ -1346,7 +1345,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 if (!objectPresentation.recordPrimary(presentationCapture, presentationRegions)) return@runOnUiThread
                                 primaryOverlayCapture = presentationCapture
                                 boxes.updateMapped(mapped, frameId, capturedMs, sourceComplete = true, animate = false)
-                                status.setTextIfChanged(message)
+                                status.setTextIfChanged("카메라 테스트")
                                 val displayNow = SystemClock.elapsedRealtime()
                                 renderUnknownObjects(displayNow)
                                 feedback.offer(CameraTestFeedbackCoordinator.Sample(

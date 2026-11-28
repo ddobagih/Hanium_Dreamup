@@ -1,10 +1,7 @@
 package kr.co.hanium.dreamup.walksafe
 
-import kr.co.hanium.dreamup.walksafe.depth.ConfidenceImage8
 import kr.co.hanium.dreamup.walksafe.depth.DepthAvailability
 import kr.co.hanium.dreamup.walksafe.depth.DepthConfidenceBreakdown
-import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
-import kr.co.hanium.dreamup.walksafe.depth.DepthImage16
 import kr.co.hanium.dreamup.walksafe.depth.DepthSource
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.PredictedDepthEstimate
@@ -35,21 +32,6 @@ class HomeCameraCaptionsTest {
         assertEquals("사람 · 약 1.24m (추정)", HomeCameraCaptions.yolo("person", full))
         assertEquals("FastSAM 영역 · 약 1.24m (추정)",
             HomeCameraCaptions.fastSam(CameraUnknownObservation.DisplayCandidate(null, full)))
-    }
-
-    @Test fun cameraReportsNoDepthOnlyWhenBothCurrentSourcesAreUnusable() {
-        val empty = DepthImage16(1, 1, intArrayOf(0))
-        val usable = DepthImage16(1, 1, intArrayOf(1_240))
-        val cameraTimestamp = 9L
-        val snapshot = DepthFrameSnapshot(cameraTimestamp, empty, ConfidenceImage8(1, 1, byteArrayOf(-1)), empty,
-            rawDepthTimestampNs = cameraTimestamp, rawConfidenceTimestampNs = cameraTimestamp,
-            fullDepthTimestampNs = cameraTimestamp, cameraImageTimestampNs = cameraTimestamp)
-        val missing = "카메라 테스트\n거리 데이터 없음"
-        assertEquals(missing, HomeCameraCaptions.status(true, snapshot))
-        assertEquals(missing, HomeCameraCaptions.status(true, snapshot.copy(fullDepth = usable, fullDepthTimestampNs = 8L)))
-        assertEquals(missing, HomeCameraCaptions.status(false, snapshot.copy(rawDepth = usable)))
-        assertEquals("카메라 테스트", HomeCameraCaptions.status(true, snapshot.copy(rawDepth = usable)))
-        assertEquals("카메라 테스트", HomeCameraCaptions.status(true, snapshot.copy(fullDepth = usable)))
     }
 
     private fun measured(): TrackedObjectDepth {
