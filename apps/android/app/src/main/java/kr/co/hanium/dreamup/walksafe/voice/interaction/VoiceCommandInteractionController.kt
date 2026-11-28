@@ -24,6 +24,7 @@ internal class VoiceCommandInteractionController(
 ) {
     private val walkSessionVoiceControlPolicy = WalkSessionVoiceControlPolicy()
 
+    private enum class DestinationConfirmationAnswer { START, CANCEL }
     private var voiceEndConfirmationPromptPending = false
 
     /** R17: the one "길안내를 끝낼까요?" question, in memory only, ended by its window or the next utterance. */
@@ -138,6 +139,11 @@ internal class VoiceCommandInteractionController(
     ) {
         localQuarantineRequestGeneration += 1L
         val recognized = phrases.firstOrNull().orEmpty()
+        val confirmationDestination = ui.pendingDestination()
+        if (confirmationDestination != null && ui.destinationConfirmationCurrent(confirmationDestination)) {
+            handleDestinationConfirmationAnswer(confirmationDestination, phrases, confidenceScores, hasAdditionalAlternatives)
+            return
+        }
         // R17: every final ends an earlier "길안내를 끝낼까요?" question; only a stop said inside it counts.
         val confirmationWasOpen = guidanceStopConfirmation.consumeOpenConfirmation(scheduler.nowMs())
         val snapshot = walk.snapshot()
@@ -330,6 +336,42 @@ internal class VoiceCommandInteractionController(
         ) return
         diagnostics.input(VoiceInputDiagnosticEvent.COMMAND_EXECUTION_REQUESTED)
         executeVoiceAction(action, expectedNavigationDecisionToken, confidenceScores?.getOrNull(0)?.toDouble())
+    }
+
+    private fun handleDestinationConfirmationAnswer(
+        destination: DestinationSearchResult,
+        phrases: List<String>,
+        scores: FloatArray?,
+        hasAdditionalAlternatives: Boolean,
+    ) {
+        fun answer(phrase: String): DestinationConfirmationAnswer? = when (compactVoicePhrase(phrase)) {
+            "안내시작", "길안내시작" -> DestinationConfirmationAnswer.START
+            "안내취소", "길안내취소" -> DestinationConfirmationAnswer.CANCEL
+            else -> null
+        }
+        val top = phrases.firstOrNull()?.let(::answer)
+        val confidence = scores?.takeIf { it.size == phrases.size }?.firstOrNull()
+        val valid = confidence != null && confidence in 0.25f..1f &&
+            (confidence >= 0.55f || (phrases.size == 1 && !hasAdditionalAlternatives))
+        val contradictory = top != null && (1 until phrases.size).any { index ->
+            answer(phrases[index])?.let { it != top } == true
+        }
+        if (!valid || contradictory || top == null) {
+            ui.navigationStatus("voice=destination_confirmation_unmatched")
+            dialog().promptDestinationConfirmation(destination)
+            return
+        }
+        when (top) {
+            DestinationConfirmationAnswer.START -> {
+                ui.navigationStatus("voice=destination_confirmation_start")
+                route.startNativeDestinationGuidance()
+            }
+            DestinationConfirmationAnswer.CANCEL -> {
+                ui.navigationStatus("voice=destination_confirmation_cancel")
+                ui.cancelDestinationConfirmation()
+                output.speakInteraction("안내를 취소했습니다.")
+            }
+        }
     }
 
     fun executeWalkSessionVoiceAction(

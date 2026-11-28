@@ -111,6 +111,7 @@ internal class VoiceInteractionPresentationAdapter(
     private val searchPresenter: () -> DestinationSearchPresenter,
     private val search: () -> DestinationSearchController,
     private val homeContextAvailable: () -> Boolean,
+    private val confirmationVoiceAvailable: () -> Boolean,
     private val coordinates: Coordinates,
     private val renderSearch: () -> Unit,
 ) : VoiceInteractionPresentation {
@@ -153,9 +154,10 @@ internal class VoiceInteractionPresentationAdapter(
     override fun clearCoordinateText() = coordinates.clear()
     override fun renderSearch() = renderSearch.invoke()
     override fun openDestinationConfirmation(result: DestinationSearchResult) = workflow().openNativeDestinationConfirmation(result)
+    override fun cancelDestinationConfirmation() = workflow().cancelNativeDestinationSearchAndReturnHome()
     override fun destinationConfirmationCurrent(result: DestinationSearchResult): Boolean =
         workflow().nativeUiPage == NativeUiPage.DESTINATION_CONFIRM &&
-            workflow().pendingUiDestination === result && homeContextAvailable()
+            workflow().pendingUiDestination === result && confirmationVoiceAvailable()
 }
 
 internal fun NativeUiPage.isVoicePage() = this == NativeUiPage.VOICE_COMMAND || this == NativeUiPage.DESTINATION_SEARCH

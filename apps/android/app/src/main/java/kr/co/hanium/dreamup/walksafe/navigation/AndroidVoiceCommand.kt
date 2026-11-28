@@ -299,6 +299,14 @@ fun formatDestinationSearchVoicePrompt(
     results: List<DestinationSearchResult>,
 ): String = DestinationSearchVoiceState(query = query, results = results).voicePrompt()
 
+internal fun DestinationSearchResult.confirmationPromptKo(): String {
+    val place = name.toVoiceNameLabel(maxLength = 40, fallback = "선택한 장소")
+    val last = place.last()
+    val consonant = if (last in '가'..'힣') (last - '가') % 28 else 0
+    val direction = if (consonant == 0 || consonant == 8) "로" else "으로"
+    return "$place$direction 가시겠습니까? 안내 시작이라고 해 주십시오. 취소하려면 안내 취소라고 해 주십시오."
+}
+
 fun parseDestinationSearchVoiceCommand(
     text: String,
     allowBareDestinationIndex: Boolean = false,

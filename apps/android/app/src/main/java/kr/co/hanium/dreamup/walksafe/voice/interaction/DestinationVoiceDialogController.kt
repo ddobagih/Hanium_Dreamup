@@ -536,12 +536,11 @@ internal class DestinationVoiceDialogController(
         lowConfidence: Boolean = false,
     ): Boolean {
         val status = if (lowConfidence) "destination_candidate_confirmation" else "destination_candidate_selected"
-        val spokenSelection = selectedDestinationSpeechKo(selected, oneBasedIndex.takeIf { lowConfidence }, origin)
         if (ui.homeContextAvailable()) {
             search().clearVoiceSelection()
             ui.openDestinationConfirmation(selected)
             ui.navigationStatus("voice=$status index=$oneBasedIndex")
-            speakDestinationConfirmation(selected, "$spokenSelection 맞으면 길안내 시작이라고 말씀해 주세요.")
+            promptDestinationConfirmation(selected)
             return true
         }
         // S06-40 (FP-026-DETAIL-01): while walking the number only selects the place, as at home; the
@@ -550,6 +549,7 @@ internal class DestinationVoiceDialogController(
         walkingDestinationChange.offer(selected, owner, scheduler.nowMs())
         search().clearVoiceSelection()
         ui.navigationStatus("voice=$status index=$oneBasedIndex start_pending=true")
+        val spokenSelection = selectedDestinationSpeechKo(selected, oneBasedIndex.takeIf { lowConfidence }, origin)
         output.speakInteraction(
             "$spokenSelection " + if (routeRun().active || route.requestPending()) {
                 "지금 길안내는 그대로 계속됩니다. 이 장소로 경로를 바꾸려면 길안내 시작이라고 말해 주세요."
@@ -560,7 +560,7 @@ internal class DestinationVoiceDialogController(
         return true
     }
 
-    private fun speakDestinationConfirmation(destination: DestinationSearchResult, message: String) {
+    fun promptDestinationConfirmation(destination: DestinationSearchResult) {
         val actorId = identity.actorId() ?: return
         val sessionGeneration = identity.processGeneration()
         // Opening this page retires the candidate turn; capture the successor's input generation.
@@ -571,15 +571,20 @@ internal class DestinationVoiceDialogController(
         fun finish(completed: Boolean) {
             if (terminal) return
             terminal = true
-            if (!current() || !input.promptPending()) return
-            input.completePreparedPrompt(inputGeneration.takeIf { completed })
-            if (completed && !input.startVoiceCommandRecognition()) {
+            if (!current()) return
+            val startListening = completed && input.promptPending()
+            if (input.promptPending()) input.completePreparedPrompt(inputGeneration.takeIf { startListening })
+            if (startListening && input.startVoiceCommandRecognition()) {
+                ui.navigationStatus("voice=destination_confirmation_listening_requested")
+            } else {
                 input.clearPromptReady()
+                ui.voiceStatus("음성 입력을 시작하지 못했습니다. 화면에서 안내 시작 또는 안내 취소를 선택해 주세요.")
                 ui.refreshVoiceControls(active = false)
+                ui.navigationStatus("voice=destination_confirmation_input_not_started")
             }
         }
         val accepted = output.speakCommandParts(
-            parts = kr.co.hanium.dreamup.walksafe.feedback.trainingSpeechChunks(message),
+            parts = listOf(destination.confirmationPromptKo()),
             preparingInput = true, isCurrent = ::current,
             onCompleted = { finish(true) }, onFailed = { finish(false) }, onCancelled = { finish(false) },
         )

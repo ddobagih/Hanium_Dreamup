@@ -2252,6 +2252,7 @@ private fun createTactileReferenceDelivery(): TactileReferenceDeliveryController
     ui = VoiceInteractionPresentationAdapter(voiceUiEffects, { nativeWorkflowController },
         { nativeScreenPresenter }, { destinationSearchPresenter }, { destinationSearchController },
         ::nativeHomeFeatureContextAvailable,
+        confirmationVoiceAvailable = ::nativeForegroundFeatureContextAvailable,
         coordinates = object : VoiceInteractionPresentationAdapter.Coordinates {
             override fun latitudeHasText() = this@MainActivity::destinationLatInput.isInitialized && destinationLatInput.text?.isNotBlank() == true
             override fun longitudeHasText() = this@MainActivity::destinationLngInput.isInitialized && destinationLngInput.text?.isNotBlank() == true

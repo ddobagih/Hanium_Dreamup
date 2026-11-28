@@ -107,7 +107,7 @@ class DestinationVoiceFollowUpDeviceTest {
             SystemClock.sleep(100L)
         }
         assertTrue("Number selection must stop at explicit destination confirmation", confirmed)
-        assertNoLateCapture(session, "SELECT", 10_000L)
+        awaitCapture(session, "SELECT", candidatePromptRequired = false)
     }
 
     @Test
@@ -177,7 +177,7 @@ class DestinationVoiceFollowUpDeviceTest {
             SystemClock.sleep(100L)
         }
         assertTrue("A retried number must stop at explicit destination confirmation", confirmed)
-        assertNoLateCapture(session, "RECOVERED_SELECT", 10_000L)
+        awaitCapture(session, "RECOVERED_SELECT", candidatePromptRequired = false)
     }
 
     @Test

@@ -122,11 +122,22 @@ class HomePanelCardAvailabilityAndroidTest {
                 host.setContentView(ScrollView(host).apply { addView(content) })
                 val waiting = "기기 점검에서 검증한 인식 모델을 연결하고 있습니다."
                 content.addView(destination.runtimeControls)
+                val confirmation = NativeScreenPresenter.FrameFacts(
+                    NativeUiPage.DESTINATION_CONFIRM.name, true, false, false, true, false, false)
+                presenter.beginFrame(confirmation)
+                presenter.renderDestinationConfirmationMessage("테스트 편의점")
+                destination.gatewayVoiceStatusText.text = "듣는 중입니다. 안내 시작 또는 안내 취소라고 말씀해 주세요."
+                assertTrue(destination.gatewayVoiceStatusText.isShown)
+                assertTrue(destination.nativeDestinationStartButton.isShown)
+                assertTrue(destination.nativeDestinationCancelButton.isShown)
+                presenter.beginFrame(confirmation.copy(pageName = NativeUiPage.GUIDANCE.name))
+                assertFalse(destination.gatewayVoiceStatusText.isShown)
                 presenter.applyVoiceFirstPresentation(true, NativeUiPage.GUIDANCE.name, null, waiting)
                 assertTrue(destination.nativeGuidanceStatusText.isShown)
                 assertEquals(waiting, destination.nativeGuidanceStatusText.contentDescription)
                 presenter.applyVoiceFirstPresentation(true, NativeUiPage.GUIDANCE.name, null)
                 assertFalse("Readiness removes the waiting notice", destination.nativeGuidanceStatusText.isShown)
+                presenter.beginFrame(confirmation.copy(pageName = NativeUiPage.HOME.name, featureVisible = false))
                 render = { active, livePass ->
                     val facts = NativePreviewPresentationPolicy.project(NativePreviewPresentationPolicy.Input(
                         homeAvailable = true, homeVisible = !active, settingsVisible = false, forceSettings = false,

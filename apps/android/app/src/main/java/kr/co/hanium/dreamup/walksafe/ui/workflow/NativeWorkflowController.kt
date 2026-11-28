@@ -272,6 +272,7 @@ internal class NativeWorkflowController(
     fun openNativeDestinationConfirmation(result: DestinationSearchResult) {
         if (!destinations.currentDestinationSearchAllowsWork()) { destinations.explainNavigationFeatureUnavailable(); return }
         if (destinations.blockRouteMutationWhileDeviationChoicePending()) return
+        if (nativeUiPage == NativeUiPage.DESTINATION_CONFIRM) pages.retireOutgoingVoiceInteraction(wasVoicePage = false)
         clearPendingNativeDestinationStart()
         destinations.clearPendingExplicitRouteStart()
         pendingUiDestination = result

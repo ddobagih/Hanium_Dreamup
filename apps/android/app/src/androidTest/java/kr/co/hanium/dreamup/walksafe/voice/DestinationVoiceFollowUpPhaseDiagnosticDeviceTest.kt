@@ -139,7 +139,7 @@ class DestinationVoiceFollowUpPhaseDiagnosticDeviceTest {
             SystemClock.sleep(100L)
         }
         assertTrue("A retried number must stop at explicit destination confirmation", confirmed)
-        assertNoLateCapture(session, "RECOVERED_SELECT", 10_000L)
+        awaitCapture(session, "RECOVERED_SELECT", candidatePromptRequired = false)
     }
 
     private fun assertRetryResponse(
@@ -317,22 +317,6 @@ class DestinationVoiceFollowUpPhaseDiagnosticDeviceTest {
             SystemClock.sleep(100L)
         }
         throw AssertionError("No actual candidate-DONE to STT-READY handoff for $step: $observed $events")
-    }
-
-    private fun assertNoLateCapture(session: DeviceSession, step: String, durationMs: Long) {
-        val deadline = SystemClock.elapsedRealtime() + durationMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            onMain(session) {
-                assertRouteUnchanged(session)
-                assertFalse("Closed dialog restarted capture", mainField(session.activity, "voiceRecognitionActive") == true)
-                assertTrue("Closed dialog became current again", currentDialog(session.activity) == null)
-            }
-            val events = readOwnEvents(session, step)
-            assertTrue("BLOCKED: cancellation/selection marker was not observable", events.markerSeen)
-            assertFalse("A late completion restarted microphone READY", events.anyReady)
-            assertFalse("A closed dialog requested another input", events.followUpRequested)
-            SystemClock.sleep(100L)
-        }
     }
 
     private fun withActualHomeVoice(test: (DeviceSession) -> Unit) {

@@ -211,6 +211,7 @@ internal class InteractionFixture {
     var lifetime=1; var actor:String?="fixture-actor"; var process=2L; var routeGeneration=3
     var inputGeneration=4; var responseGeneration=0L; var promptPending=false; var microphoneStarts=0
     var home=true; var paused=false; var routePending=false; var reportOpen=false; var pendingDestination:DestinationSearchResult?=null
+    private var destinationConfirmationVisible = false
     var range:DestinationSearchVoiceState?=null
     val events=mutableListOf<String>(); val spoken=mutableListOf<String>(); val responses=mutableListOf<Response>()
     val expiry=mutableListOf<Pair<Long,()->Unit>>()
@@ -287,8 +288,8 @@ internal class InteractionFixture {
         ui=port { name,args -> when(name) {
             "homeContextAvailable" -> {events+="home";home}; "voiceInteractionPage" -> true
             "pendingDestination" -> pendingDestination; "clearPendingDestination" -> {pendingDestination=null;null}
-            "showDestinationConfirmation" -> {events+="destination-confirm";null}
-            "destinationConfirmationCurrent" -> home && pendingDestination === args[0]
+            "showDestinationConfirmation" -> {destinationConfirmationVisible=true;events+="destination-confirm";null}
+            "destinationConfirmationCurrent" -> destinationConfirmationVisible && pendingDestination === args[0]
             "showCommandPage" -> {events+="page:${args[0]}";null}
             "navigationStatus" -> {events+="navigation:${args[0]}";null}; "voiceStatus" -> {events+="voice:${args[0]}";null}
             "status" -> {events+="status:${args[0]}";null}
@@ -297,7 +298,12 @@ internal class InteractionFixture {
             "destinationRangeState" -> range
             "queryHasText","latitudeHasText","longitudeHasText" -> false
             "setQueryText","clearCoordinateText","renderSearch" -> {events+="ui:$name";null}
-            "openDestinationConfirmation" -> {pendingDestination=args[0] as DestinationSearchResult;events+="chosen:${pendingDestination!!.id}";null}
+            "openDestinationConfirmation" -> {
+                pendingDestination=args[0] as DestinationSearchResult
+                destinationConfirmationVisible=true
+                events+="chosen:${pendingDestination!!.id}"
+                null
+            }
             else -> error("Unexpected UI $name")
         } },
         input=port { name,args -> when(name) {

@@ -26,6 +26,7 @@ internal interface VoiceInteractionPresentation {
     fun clearCoordinateText()
     fun renderSearch()
     fun openDestinationConfirmation(result: DestinationSearchResult)
+    fun cancelDestinationConfirmation()
     fun destinationConfirmationCurrent(result: DestinationSearchResult): Boolean
 }
 

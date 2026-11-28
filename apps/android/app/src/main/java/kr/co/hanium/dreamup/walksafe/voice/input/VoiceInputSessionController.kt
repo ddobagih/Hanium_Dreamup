@@ -1005,7 +1005,8 @@ internal class VoiceInputSessionController(
                     snapshot.epoch == expectedWalkEpoch &&
                         snapshot.isForeground &&
                         (snapshot.state in setOf(WalkSessionState.ACTIVE, WalkSessionState.PAUSED) ||
-                            (environment.page().homeCommandInteraction && homeVoiceCommandAvailable()))
+                            (environment.page().homeCommandInteraction && homeVoiceCommandAvailable()) ||
+                            (environment.page().destinationConfirmation && environment.walkAreaCommandAvailable()))
                 }
             VoiceRecognitionPurpose.WALK_SESSION_RESUME -> {
                 val snapshot = requireNotNull(environment.walkOrNull())

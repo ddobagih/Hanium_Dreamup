@@ -227,13 +227,37 @@ class VoiceCompositionBehaviorTest {
         f.runtime.done(f.runtime.spoken.last().id)
 
         val prompt = f.runtime.spoken.drop(firstPart).joinToString(" ") { it.message }
-        assertTrue(prompt, prompt.contains("봄길 12"))
-        assertTrue(prompt, prompt.contains("길안내 시작"))
+        assertTrue(prompt, prompt.contains("후보 1로 가시겠습니까?"))
+        assertTrue(prompt, prompt.contains("안내 시작이라고"))
+        assertTrue(prompt, prompt.contains("안내 취소라고"))
         assertEquals(listOf("complete:$generation", "start:$generation"), f.recognitionTrace)
         assertTrue(f.routeStarts.isEmpty())
 
-        f.interactions.commands.handleVoiceCommandPhrases(listOf("길안내 시작"), floatArrayOf(0.99f), null)
+        f.interactions.commands.handleVoiceCommandPhrases(listOf("안내시작"), floatArrayOf(0.25f), null)
         assertEquals(listOf(selected), f.routeStarts)
+    }
+
+    @Test fun confirmationRejectsAnAmbiguousOrQuietFinalButAcceptsAnExactLowConfidenceCancel() {
+        val f = Fixture(recordRecognition = true)
+        val destination = f.selectCandidateForConfirmation()
+        f.finishCurrentPrompt()
+        for ((phrases, scores) in listOf(
+            listOf("안내시작", "안내취소") to floatArrayOf(0.8f, 0.65f),
+            listOf("안내시작") to floatArrayOf(0.24f),
+            listOf("안내 시작하지 마") to floatArrayOf(0.99f),
+        )) {
+            f.interactions.commands.handleVoiceCommandPhrases(phrases, scores, null)
+            assertSame(destination, f.pendingDestination)
+            assertTrue(f.onDestinationConfirmation)
+            assertTrue(f.routeStarts.isEmpty())
+            assertTrue(f.runtime.spoken.last().message.contains("가시겠습니까?"))
+            f.finishCurrentPrompt()
+        }
+        f.interactions.commands.handleVoiceCommandPhrases(listOf("안내 취소."), floatArrayOf(0.26f), null)
+        assertNull(f.pendingDestination)
+        assertFalse(f.onDestinationConfirmation)
+        assertTrue(f.routeStarts.isEmpty())
+        assertEquals("안내를 취소했습니다.", f.runtime.spoken.last().message)
     }
 
     @Test fun cancelledOrFailedSelectedDestinationSpeechNeverStartsRecognition() {
@@ -328,7 +352,7 @@ class VoiceCompositionBehaviorTest {
     @Test fun currentStateCommandShortCircuitsBeforePageOrViewQueries() {
         var workflowReads = 0
         val adapter = VoiceInteractionPresentationAdapter(noop(), { workflowReads++; error("page not needed") },
-            { error("screen not needed") }, { error("search UI not needed") }, { error("search not needed") }, { false }, noop(), {})
+            { error("screen not needed") }, { error("search UI not needed") }, { error("search not needed") }, { false }, { false }, noop(), {})
         adapter.showCommandPage(AndroidVoiceAction.SpeakCurrentState)
         assertEquals(0, workflowReads)
     }
@@ -344,7 +368,7 @@ class VoiceCompositionBehaviorTest {
         val calls = mutableListOf<String>()
         val workflow = NativeWorkflowController(noop(), noop { name, _ -> calls += name; null }, noop(), noop())
         val adapter = VoiceInteractionPresentationAdapter(noop(), { workflow }, { error("no views") },
-            { error("no search UI") }, { error("no search") }, { false }, noop(), {})
+            { error("search UI not needed") }, { error("search not needed") }, { false }, { false }, noop(), {})
         adapter.showCommandPage(AndroidVoiceAction.SpeakCurrentState)
         assertTrue(calls.isEmpty())
         workflow.nativeUiPage = NativeUiPage.GUIDANCE
@@ -389,7 +413,7 @@ class VoiceCompositionBehaviorTest {
         val workflow = NativeWorkflowController(noop(), noop { name, _ -> calls += name; null }, noop(), noop())
         workflow.nativeUiPage = NativeUiPage.DESTINATION_CONFIRM; calls.clear()
         val adapter = VoiceInteractionPresentationAdapter(noop(), { workflow }, { error("no views") },
-            { error("no search UI") }, { error("no search") }, { false }, noop(), {})
+            { error("search UI not needed") }, { error("search not needed") }, { false }, { false }, noop(), {})
         adapter.showCommandPage(AndroidVoiceAction.SpeakCurrentGuidance)
         assertEquals(NativeUiPage.VOICE_COMMAND, workflow.nativeUiPage)
         assertTrue(calls.contains("displayPage")); assertFalse(calls.contains("retireOutgoingVoiceInteraction"))
@@ -614,8 +638,17 @@ class VoiceCompositionBehaviorTest {
         val search = DestinationSearchController(noop(), noop(), noop(), AndroidNavigationRequestCoordinator(), Executor { }, {}, { null })
         var processGeneration = 2L
         var candidateRange: DestinationSearchVoiceState? = null
-        var onDestinationConfirmation = false
-        var pendingDestination: DestinationSearchResult? = null
+        private val confirmationWorkflow = NativeWorkflowController(noop(), noop(), noop(), noop())
+        var onDestinationConfirmation: Boolean
+            get() = confirmationWorkflow.nativeUiPage == NativeUiPage.DESTINATION_CONFIRM
+            set(value) { confirmationWorkflow.nativeUiPage = if (value) NativeUiPage.DESTINATION_CONFIRM else NativeUiPage.HOME }
+        var pendingDestination: DestinationSearchResult?
+            get() = confirmationWorkflow.pendingUiDestination
+            set(value) { confirmationWorkflow.pendingUiDestination = value }
+        private val confirmationPresentation = VoiceInteractionPresentationAdapter(
+            noop(), { confirmationWorkflow }, { error("no views") }, { error("no search UI") }, { search },
+            { lifetime.foreground && !onDestinationConfirmation }, { lifetime.foreground }, noop(), {},
+        )
         val recognitionTrace = mutableListOf<String>()
         val routeStarts = mutableListOf<DestinationSearchResult>()
         private val interactionInput = InteractionInputPeerAdapter { voiceInput }
@@ -639,7 +672,7 @@ class VoiceCompositionBehaviorTest {
                 else -> null
             } },
             noop { name, args -> when (name) {
-                "homeContextAvailable" -> lifetime.foreground
+                "homeContextAvailable" -> confirmationPresentation.homeContextAvailable()
                 "voiceInteractionPage" -> context.voiceInteractionPage
                 "pendingDestination" -> pendingDestination
                 "openDestinationConfirmation" -> {
@@ -649,7 +682,8 @@ class VoiceCompositionBehaviorTest {
                     onDestinationConfirmation = true
                     null
                 }
-                "destinationConfirmationCurrent" -> onDestinationConfirmation && pendingDestination === args[0]
+                "destinationConfirmationCurrent" -> confirmationPresentation.destinationConfirmationCurrent(args[0] as DestinationSearchResult)
+                "cancelDestinationConfirmation" -> { confirmationPresentation.cancelDestinationConfirmation(); null }
                 "destinationRangeState" -> candidateRange
                 "refreshDestinationRange" -> { candidateRange = args[0] as DestinationSearchVoiceState?; null }
                 else -> null
