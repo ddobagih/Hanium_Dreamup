@@ -92,7 +92,9 @@ Full Depth 거리는 추정으로 구분하고, 거리 누락·예측·오래된
 기기점검을 유지한 DEBUG 빌드에 `-Pwalksafe.trainingAudioAdvance=true`를 주면 첫 실행 교육과
 사전 연습에 **음성 끝까지 듣지 않고 진행 (개발용)** 버튼이 나타난다. 현재 단계의 음성 완료만
 대체한다. 동의, 안전 장소 확인, 네 가지 연습 조작, 활성화된 진동, 위험 경고의 멈춤 응답은 그대로다.
-기본 DEBUG와 릴리스에는 버튼이 없으며, 개발용 버튼을 사용한 기록은 정상 교육 완료로 복원하지 않는다.
+브랜치의 `gradle.properties`는 `walksafe.trainingAudioAdvance=false`로 설정한다. 별도 옵션
+없이 빌드하면 DEBUG와 릴리스 모두 버튼이 없으며, 개발용 버튼을 사용한 기록은 정상 교육
+완료로 복원하지 않는다.
 
 ### FastSAM temporal 연구 후처리 계측 (기기점검판 DEBUG 전용)
 
