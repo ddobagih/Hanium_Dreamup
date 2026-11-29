@@ -41,7 +41,7 @@ class RouteNavigatorUnconfirmedDestinationAccessRegressionTest {
 
     @Test fun shortenedKakaoRouteConfirmsAtGuidanceEndWithoutReachingThePoi() {
         val nav = RouteNavigator(RouteNavigatorConfig(maximumProgressAdvanceM = 40.0, guidanceIntervalMs = 0L))
-        val kakao = route().copy(provider = KAKAO_WALKING_PROVIDER, endsBeforeProviderEndpoint = true)
+        val kakao = route().copy(provider = KAKAO_WALKING_PROVIDER)
         nav.setRoute(kakao, destination = point(240.0), origin = fix(0.0, 0L))
         walk(nav)
         assertFalse(sample(nav, 190.0, 61_000L).arrivalCandidate)

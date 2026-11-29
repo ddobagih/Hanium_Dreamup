@@ -611,37 +611,81 @@ private fun parseWalkingRoute(
     return validateWalkingRoute(route, request)
 }
 
-/** Validate the full provider answer first, then remove only its final distinct edge. */
-private fun WalkingRoute.withoutKakaoFinalEdge(fullLengthM: Double, guideProgressM: List<Double>): WalkingRoute {
-    val oldEnd = polyline.last()
-    val endIndex = polyline.indexOfLast { !it.sameCoordinates(oldEnd) }
-    if (endIndex < 1) return this
+/** Compare the last three distinct vertices, keeping the later vertex on an exact tie. */
+private fun WalkingRoute.endKakaoGuidanceNear(
+    destination: RoutePoint,
+    fullLengthM: Double,
+    guideProgressM: List<Double>,
+): WalkingRoute {
+    var endIndex = polyline.lastIndex
+    var bestGapM = routePointDistanceM(polyline[endIndex], destination)
+    var keptM = fullLengthM
+    var edgesToRemove = 0
+    var candidateIndex = endIndex
+    var candidateLengthM = fullLengthM
+    for (removedEdges in 1..2) {
+        val later = polyline[candidateIndex]
+        do {
+            candidateIndex--
+        } while (candidateIndex > 0 && polyline[candidateIndex].sameCoordinates(later))
+        if (candidateIndex < 1) break // Never end a walk at its starting vertex.
+        val candidate = polyline[candidateIndex]
+        candidateLengthM -= routePointDistanceM(candidate, later)
+        if (candidateLengthM <= 1e-6) break
+        val gapM = routePointDistanceM(candidate, destination)
+        if (gapM < bestGapM) {
+            bestGapM = gapM
+            endIndex = candidateIndex
+            keptM = candidateLengthM
+            edgesToRemove = removedEdges
+        }
+    }
+    if (edgesToRemove == 0) return this
     val end = polyline[endIndex]
-    val removedM = routePointDistanceM(end, oldEnd)
-    val keptM = fullLengthM - removedM
-    if (keptM <= 0.0) return this // A one-edge route would otherwise have no walk.
 
-    val lastMovingStep = steps.indexOfLast { step -> step.points.any { !it.sameCoordinates(oldEnd) } }
-    if (lastMovingStep < 0) return this
-    val tail = steps[lastMovingStep]
-    val retainedTail = tail.points.take(tail.points.indexOfLast { !it.sameCoordinates(oldEnd) } + 1)
-    var tailLengthM = 0.0
-    for (i in 1 until tail.points.size) tailLengthM += routePointDistanceM(tail.points[i - 1], tail.points[i])
-    val keptTailTime = (tail.durationS * (1.0 - removedM / tailLengthM).coerceIn(0.0, 1.0)).roundToInt()
+    // Validated steps and polyline have the same ordered edges. Cut by edge count,
+    // not by coordinate lookup, because the route may visit the same point twice.
+    var lastStepIndex = steps.lastIndex
+    var lastPointIndex = 0
+    var removedTailM = 0.0
+    var remainingEdges = edgesToRemove
+    var removedDurationS = 0L
+    cut@ while (lastStepIndex >= 0) {
+        val step = steps[lastStepIndex]
+        val points = step.points
+        for (i in points.lastIndex downTo 1) {
+            if (points[i - 1].sameCoordinates(points[i])) continue
+            removedTailM += routePointDistanceM(points[i - 1], points[i])
+            if (--remainingEdges == 0) {
+                lastPointIndex = i - 1
+                break@cut
+            }
+        }
+        removedDurationS += step.durationS
+        removedTailM = 0.0
+        lastStepIndex--
+    }
+    check(lastStepIndex >= 0) // The complete step geometry was validated before trimming.
     val distanceM = (summary.distanceM * (keptM / fullLengthM)).roundToInt().coerceAtLeast(1)
-    val durationS = (summary.durationS.toLong() - (tail.durationS - keptTailTime) -
-        steps.subList(lastMovingStep + 1, steps.size).sumOf { it.durationS.toLong() }).coerceAtLeast(1).toInt()
     val retainedSteps = buildList {
         var cumulativeM = 0.0
         var previousDistanceM = 0
-        for (i in 0..lastMovingStep) {
+        for (i in 0..lastStepIndex) {
             val step = steps[i]
-            val points = if (i == lastMovingStep) retainedTail else step.points
-            if (i == lastMovingStep && points.size < 2) break
-            for (edge in 1 until points.size) cumulativeM += routePointDistanceM(points[edge - 1], points[edge])
+            val tail = i == lastStepIndex
+            val points = if (tail) step.points.subList(0, lastPointIndex + 1) else step.points
+            var stepLengthM = 0.0
+            for (edge in 1 until points.size) stepLengthM += routePointDistanceM(points[edge - 1], points[edge])
+            val durationS = if (tail) {
+                (step.durationS * (stepLengthM / (stepLengthM + removedTailM))).roundToInt()
+            } else step.durationS
+            if (tail) {
+                removedDurationS += step.durationS - durationS
+                if (stepLengthM == 0.0) break
+            }
+            cumulativeM += stepLengthM
             val distanceAtEnd = (cumulativeM * distanceM / keptM).roundToInt().coerceIn(previousDistanceM, distanceM)
-            add(step.copy(distanceM = distanceAtEnd - previousDistanceM,
-                durationS = if (i == lastMovingStep) keptTailTime else step.durationS, points = points))
+            add(step.copy(distanceM = distanceAtEnd - previousDistanceM, durationS = durationS, points = points))
             previousDistanceM = distanceAtEnd
         }
     }
@@ -654,8 +698,9 @@ private fun WalkingRoute.withoutKakaoFinalEdge(fullLengthM: Double, guideProgres
         }
         add(WalkingRouteGuidePoint(size, end, null, distanceM, 0, turnType = 201))
     }
+    val durationS = (summary.durationS - removedDurationS).coerceAtLeast(1).toInt()
     return copy(summary = WalkingRouteSummary(distanceM, durationS), polyline = polyline.subList(0, endIndex + 1),
-        steps = retainedSteps, guidePoints = guides, endsBeforeProviderEndpoint = true)
+        steps = retainedSteps, guidePoints = guides)
 }
 
 fun parseDestinationSearchResponse(
@@ -815,7 +860,7 @@ private fun validateWalkingRoute(route: WalkingRoute, request: WalkingRouteReque
     }
     validateTurnGuideCompleteness(route, projectedGuideDistancesM)
     return if (route.provider == KAKAO_WALKING_PROVIDER) {
-        route.withoutKakaoFinalEdge(geometryDistanceM, projectedGuideDistancesM)
+        route.endKakaoGuidanceNear(request.destination, geometryDistanceM, projectedGuideDistancesM)
     } else route
 }
 

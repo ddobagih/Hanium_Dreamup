@@ -53,8 +53,6 @@ data class WalkingRoute(
     val providerRouteId: String? = null,
     val distanceSource: WalkingRouteDistanceSource? = null,
     val provider: String = TMAP_WALKING_PROVIDER,
-    /** A shortened Kakao route ends at its last retained vertex, not at the selected place pin. */
-    val endsBeforeProviderEndpoint: Boolean = false,
 )
 
 data class WalkingRouteRequest(

@@ -1401,14 +1401,14 @@ class RouteNavigator(
 
     @Synchronized
     internal fun arrivalAnnouncement(userConfirmed: Boolean = false): String = when {
-        route?.endsBeforeProviderEndpoint == true ->
+        route?.provider == KAKAO_WALKING_PROVIDER ->
             "안내 경로의 끝에 도착했습니다. 실제 목적지 입구는 주변에서 확인해 주세요. 안내를 종료합니다."
         userConfirmed -> "도착을 확인했습니다. 안내를 종료합니다."
         else -> "도착했습니다. 안내를 종료합니다"
     }
 
     private fun WalkingRoute.arrivalTarget(): RoutePoint? =
-        if (endsBeforeProviderEndpoint) polyline.lastOrNull() else requestedDestination
+        if (provider == KAKAO_WALKING_PROVIDER) polyline.lastOrNull() else requestedDestination
 
     private fun clearAndCompleteArrival(): RouteNavigatorUpdate {
         val announcement = arrivalAnnouncement()
@@ -1483,7 +1483,7 @@ class RouteNavigator(
             reason = "arrival_request_location_unavailable",
         )
         val destination = currentRoute.arrivalTarget() ?: currentRoute.polyline.last()
-        val arrivalLabel = if (currentRoute.endsBeforeProviderEndpoint) "안내 종점" else "목적지"
+        val arrivalLabel = if (currentRoute.provider == KAKAO_WALKING_PROVIDER) "안내 종점" else "목적지"
         if (!sample.possiblyNearDestination(destination, config.arrivalRadiusM)) {
             return RouteNavigatorUpdate(
                 instruction = "현재 위치가 $arrivalLabel 근처로 확인되지 않았습니다.",
@@ -2061,7 +2061,7 @@ class RouteNavigator(
                     destination.latitude, destination.longitude) <= config.arrivalRadiusM &&
                 sample.possiblyNearDestination(destination, config.arrivalRadiusM)
             if (possibleApproach) instruction.copy(
-                text = if (currentRoute.endsBeforeProviderEndpoint)
+                text = if (currentRoute.provider == KAKAO_WALKING_PROVIDER)
                     "안내 종점 부근입니다. 실제 목적지 입구는 주변에서 확인해 주세요."
                 else "경로 종점 부근입니다. " + unconfirmedDestinationAccessWarning() + POSSIBLE_DESTINATION_APPROACH,
                 destinationApproach = true,
@@ -4253,7 +4253,7 @@ class RouteNavigator(
             }
         } else {
             routeRemainingM?.let { remainingM ->
-                val label = if (route.endsBeforeProviderEndpoint) "안내 종점" else "목적지"
+                val label = if (route.provider == KAKAO_WALKING_PROVIDER) "안내 종점" else "목적지"
                 "${label}까지 약 ${remainingM}m 남았습니다."
             } ?: "남은 거리를 확인 중입니다."
         }
