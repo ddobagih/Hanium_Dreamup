@@ -324,9 +324,13 @@ class RiskFeedbackDeliveryBehaviorTest {
     }
 
     @Test fun secondaryCompletionRequiresLiveSourceReceiptBatchAndMetricAdmission() {
-        for (case in listOf("missing-receipt", "retired-receipt", "foreign-batch", "expired", "walk", "generation",
-                "qualitative", "source", "gate")) {
-            val f = RiskFixture()
+        for ((case, reason) in mapOf(
+            "missing-receipt" to "NO_RISK_RECEIPT", "retired-receipt" to "RISK_RECEIPT_RETIRED",
+            "foreign-batch" to "FASTSAM_BATCH_REPLACED_OR_INELIGIBLE", "expired" to "DEPTH_CAPTURE_EXPIRED",
+            "walk" to "WALK_EPOCH_CHANGED", "generation" to "FEEDBACK_LIFECYCLE_CHANGED",
+            "qualitative" to "QUALITATIVE_FRAME", "source" to "RISK_FRAME_OWNER_RETIRED",
+            "gate" to "OUTPUT_GATE_BLOCKED")) {
+            val f = RiskFixture(traceEnabled = true)
             f.runtime.ready()
             val receipt = Any()
             f.currentReceipt = if (case == "retired-receipt") Any() else receipt
@@ -341,6 +345,8 @@ class RiskFeedbackDeliveryBehaviorTest {
                 f.runtime.now) { case != "gate" }
             assertEquals(case, 0, f.frameDispatches)
             assertTrue(case, f.runtime.spoken.isEmpty())
+            val trace = f.warningTrace.single()
+            assertTrue(trace, trace.contains("frame=${batch.sourceFrameId} stage=risk_evaluation reason=$reason "))
         }
     }
 
@@ -400,6 +406,7 @@ class RiskFeedbackDeliveryBehaviorTest {
 internal class RiskFixture(
     val policy: WalkSafeFeedbackPolicy = WalkSafeFeedbackPolicy(),
     publishMeasuredWarningTarget: ((SelectedMeasuredWarning, Long) -> Unit)? = null,
+    traceEnabled: Boolean = publishMeasuredWarningTarget != null,
 ) {
     val warningTrace = mutableListOf<String>()
     val runtime=DeliveryNativeRuntime();val lock=Any();val mountingLock=Any()
@@ -421,7 +428,7 @@ internal class RiskFixture(
     val coordinator: AndroidTactileFrameCoordinator = createProductionAndroidTactileFrameCoordinator(policy,TactileFrameFeedbackActuator { deliverDispatch(it) })
     init {
         coordinator.measuredWarningDisplayRequested = { publishMeasuredWarningTarget != null }
-        coordinator.warningSelectionTraceEnabled = publishMeasuredWarningTarget != null
+        coordinator.warningSelectionTraceEnabled = traceEnabled
     }
     val controller: RiskFeedbackDeliveryController<Any> = RiskFeedbackDeliveryController<Any>(policy,lock,mountingLock,
         admission=port { n,a -> when(n){
@@ -468,7 +475,7 @@ internal class RiskFixture(
                 return dispatchTactileFrameFeedback(frame,stale,deviceGateAllowsAlerts,nowMs,feedbackActuatorOverride,independentFreshOutputs,warningContext)
             }
         }, publishMeasuredWarningTarget = publishMeasuredWarningTarget,
-        warningTrace = if (publishMeasuredWarningTarget != null) ({ warningTrace += it }) else null)
+        warningTrace = if (traceEnabled) ({ warningTrace += it }) else null)
     fun completedBatch(): UnknownObjectFeedbackBatch {
         val measured = deliveryRiskOutput().copy(trackId = "unknown:1:7", className = UnknownObjectFeedbackPolicy.CLASS_NAME,
             walkingObstacleCandidate = true, userFacing = UserFacingDepth(null, MessageLevel.CAUTION, "독립 물체 경고"))

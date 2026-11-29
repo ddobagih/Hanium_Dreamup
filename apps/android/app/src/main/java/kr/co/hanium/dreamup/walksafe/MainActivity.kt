@@ -4179,6 +4179,11 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 override fun observeCamera(observation: CameraFrameQualityObservation) { observeOfficialEnvironmentCameraFrame(observation) }
                 override fun evaluateCompletedRisk(batch: UnknownObjectFeedbackBatch, feedbackGeneration: Int,
                     arGeneration: Long, sourceIsCurrent: () -> Boolean) {
+                    fun traceBlocked(reason: String) {
+                        if (BuildConfig.DEBUG && BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotEmpty())
+                            android.util.Log.d("WalkSafeRiskTrace",
+                                "model=FASTSAM frame=${batch.sourceFrameId} stage=risk_admission reason=$reason")
+                    }
                     val now = SystemClock.elapsedRealtime()
                     val ordered = AndroidRiskSelectionPolicy.prioritizedFeedbackOutputs(batch.outputs)
                     val measured = ordered.firstOrNull {
@@ -4186,15 +4191,23 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                             it.checkedObstacleFeedbackAllowed(now) && it.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE
                     } ?: ordered.firstOrNull {
                         it.isMeasuredProximityWarning() && it.measuredProximityRejection(now) == null
-                    } ?: return
+                    } ?: return traceBlocked("MEASUREMENT_NOT_CURRENT")
                     if (measured.isMeasuredProximityWarning()) {
-                        val epoch = walkSessionLifecycle.currentRuntimeEpochOrNull() ?: return
-                        if (!supplementalObstacleSpeechAllowed(epoch, now)) return
+                        val epoch = walkSessionLifecycle.currentRuntimeEpochOrNull()
+                            ?: return traceBlocked("NO_RUNTIME_EPOCH")
+                        if (!supplementalObstacleSpeechAllowed(epoch, now)) return traceBlocked("SAFETY_OR_DEVICE_GATE_BLOCKED")
                     }
                     riskFeedbackComponents.delivery.reevaluateCompletedUnknownRisk(batch, feedbackGeneration,
                         now) {
-                        sourceIsCurrent() && currentFeedbackDeviceGateAllowsAlerts(
-                            buildDeviceGateState(measured, null, arGeneration, allowMeasuredProximity = true).alertsAllowed)
+                        when {
+                            !sourceIsCurrent() -> { traceBlocked("CAPTURE_RETIRED"); false }
+                            !currentFeedbackDeviceGateAllowsAlerts(
+                                buildDeviceGateState(measured, null, arGeneration, allowMeasuredProximity = true).alertsAllowed) -> {
+                                traceBlocked("DEVICE_GATE_BLOCKED")
+                                false
+                            }
+                            else -> true
+                        }
                     }
                 }
                 override fun projectTactile(bundle: TactileMaskCaptureBundle, atElapsedRealtimeNs: Long) =

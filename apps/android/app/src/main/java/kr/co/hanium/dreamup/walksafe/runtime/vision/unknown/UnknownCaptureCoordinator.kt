@@ -601,8 +601,17 @@ internal class UnknownCaptureCoordinator(
             val strictOutput = strict && completed - capturedAtMs in 0L..MAX_DEPTH_DETECTION_SOURCE_AGE_MS &&
                 completionOwnerIsCurrent(context, attachment, MAX_DEPTH_DETECTION_SOURCE_AGE_MS)
             if (!strictOutput && (!exactCaptureProximity || !completionOwnerIsCurrent(context, attachment,
-                    DEMO_MEASURED_WARNING_MAX_AGE_MS))) return
+                    DEMO_MEASURED_WARNING_MAX_AGE_MS))) {
+                if (depth.independentWarningObjectsByMaskIndex.isNotEmpty()) {
+                    val reason = if (completed - capturedAtMs > DEMO_MEASURED_WARNING_MAX_AGE_MS)
+                        "DEPTH_CAPTURE_EXPIRED" else "CAPTURE_OWNER_CHANGED"
+                    traceRiskCapture(token.frameId, reason, completed - capturedAtMs)
+                }
+                return
+            }
             if (!isUnknownContextCurrent(context)) {
+                if (depth.independentWarningObjectsByMaskIndex.isNotEmpty())
+                    traceRiskCapture(token.frameId, "METRIC_OR_CAPTURE_GATE_BLOCKED", completed - capturedAtMs)
                 unknownRuntimeStatus = "추가 영역 ${obstacleMasks.size}개 · Depth 일시 공백 · 거리 안내 대기"
                 return
             }
@@ -646,8 +655,13 @@ internal class UnknownCaptureCoordinator(
                 }
             }
             warned = supplemental != null || trustedTracks.isNotEmpty()
+            if (!warned && depth.independentWarningObjectsByMaskIndex.isNotEmpty())
+                traceRiskCapture(token.frameId, "MEASUREMENT_NOT_ADMITTED", completed - capturedAtMs)
             synchronized(frameStateLock) {
-                if (!isUnknownContextCurrent(context)) return
+                if (!isUnknownContextCurrent(context)) {
+                    if (warned) traceRiskCapture(token.frameId, "CONTEXT_RETIRED_BEFORE_PUBLISH", completed - capturedAtMs)
+                    return
+                }
                 val prior = latestUnknownFeedback?.takeIf { it.context === context }?.batches.orEmpty()
                 val batches = if (!strictOutput) prior.filter { it.isFreshAt(completed) } else
                     UnknownObjectFeedbackPolicy.mergeRetainedRegions(
@@ -798,25 +812,37 @@ internal class UnknownCaptureCoordinator(
             isUnknownCaptureContextCurrent(context, lease, maxAgeMs)
     }
 
+    private fun traceRiskCapture(frameId: Long, reason: String, ageMs: Long) {
+        warningLog?.invoke("model=FASTSAM frame=$frameId stage=risk_capture reason=$reason age_ms=$ageMs")
+    }
+
     private fun scheduleCompletedRisk(batch: UnknownObjectFeedbackBatch, context: UnknownProcessingContext,
         lease: UnknownCaptureProcessingLease, generation: Int, geometry: Long, model: Long) {
         val supplemental = batch.outputs.firstOrNull()?.userFacing?.message == PROXIMITY_WARNING_MESSAGE
         val maxAgeMs = if (supplemental) DEMO_MEASURED_WARNING_MAX_AGE_MS else MAX_DEPTH_DETECTION_SOURCE_AGE_MS
         // Keep only the source lease and measured outputs across dispatch, never the captured planes.
-        fun current(): Boolean {
+        fun blockedReason(): String? {
             val scope = scopeReader.runtime()
-            return scope.feedbackLifecycleGeneration == generation && scope.epoch == batch.sourceEpoch &&
-                scope.geometryVersion == geometry && scope.modelGeneration == model &&
-                batch.isFreshAt(clock.elapsedRealtimeMs()) && isUnknownCaptureContextCurrent(context, lease, maxAgeMs) &&
-                isUnknownContextCurrent(context) && latestUnknownFeedback?.let { observation ->
-                    observation.context === context && if (supplemental) observation.supplemental?.batch === batch
-                    else observation.batches.any { current ->
-                        current.sharesCaptureWith(batch) && current.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION }
-                    }
-                } == true
+            if (scope.feedbackLifecycleGeneration != generation || scope.epoch != batch.sourceEpoch ||
+                scope.geometryVersion != geometry || scope.modelGeneration != model) return "CAPTURE_SCOPE_CHANGED"
+            if (!batch.isFreshAt(clock.elapsedRealtimeMs())) return "DEPTH_CAPTURE_EXPIRED"
+            if (!isUnknownCaptureContextCurrent(context, lease, maxAgeMs)) return "CAPTURE_OWNER_CHANGED"
+            if (!isUnknownContextCurrent(context)) return "METRIC_OR_CAPTURE_GATE_BLOCKED"
+            val current = latestUnknownFeedback?.let { observation ->
+                observation.context === context && if (supplemental) observation.supplemental?.batch === batch
+                else observation.batches.any { candidate ->
+                    candidate.sharesCaptureWith(batch) && candidate.outputs.any { it.userFacing.messageLevel >= MessageLevel.CAUTION }
+                }
+            } == true
+            return if (current) null else "FASTSAM_BATCH_REPLACED"
         }
         mainDispatcher {
-            if (current()) observer.evaluateCompletedRisk(batch, generation, context.arSessionGeneration, ::current)
+            val reason = blockedReason()
+            if (warningLog != null) traceRiskCapture(batch.sourceFrameId, reason ?: "FORWARDED",
+                clock.elapsedRealtimeMs() - batch.sourceCapturedAtElapsedRealtimeNs / 1_000_000L)
+            if (reason == null) observer.evaluateCompletedRisk(batch, generation, context.arSessionGeneration) {
+                blockedReason() == null
+            }
         }
     }
 

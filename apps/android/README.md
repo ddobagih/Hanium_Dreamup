@@ -44,6 +44,9 @@
 기기점검 리뷰 DEBUG APK에서 `adb logcat -v threadtime -s WalkSafeObstacle:D WalkSafeRiskTrace:D`를
 사용하면 `model`·`frame`·`track`으로 `warning_box`와 선택, 출력 게이트, 음성 제출/종료,
 진동 요청·거절을 대조할 수 있다. 반복되는 선택 거절은 모델·사유별로 표본만 남긴다.
+카카오 DEBUG에서 FastSAM의 `WARNING_CANDIDATE`를 같은 `frame`의 `risk_capture`,
+`risk_admission`, `risk_evaluation`과 비교하면 실측 만료, 프레임 교체, 공통 출력 검사 탈락을 구분할 수 있다.
+FastSAM 선택 진단은 인식 화면을 닫아도 남는다. 경고 조건이나 출력은 바꾸지 않는다.
 `tts_submission=ACCEPTED`와 진동 요청 성공은 각각 플랫폼에 요청을 제출했다는 뜻이다.
 확인된 바닥 또는 실측 보행 구역 밖 대상은 일반 경고에서 제외한다. 기기점검 우회, 모의 거리,
 카카오 API는 적용하지 않는다.

@@ -298,7 +298,8 @@ internal class AndroidTactileFrameCoordinator(
             currentCandidates.filterNot { it.output.isMeasuredProximityWarning() }
         } else currentCandidates
         recordWarningObservation(structuredCurrent, warningContext, stale || !deviceGateAllowsAlerts, nowMs)
-        val warningTargets = if (feedbackPolicy.proximityOnly && measuredWarningDisplayRequested()) buildList {
+        val displayRequested = feedbackPolicy.proximityOnly && measuredWarningDisplayRequested()
+        val warningTargets = if (displayRequested || (feedbackPolicy.proximityOnly && warningSelectionTraceEnabled)) buildList {
             fun addTargets(candidates: List<SourcedFeedbackCandidate>, model: SelectedMeasuredWarning.Model) {
                 for (candidate in candidates) {
                     val output = candidate.output
@@ -308,7 +309,7 @@ internal class AndroidTactileFrameCoordinator(
                     add(SelectedMeasuredWarning(model, output.frameId, output.trackId, output.bboxNorm, capturedAt, until))
                 }
             }
-            addTargets(currentCandidates, SelectedMeasuredWarning.Model.YOLO)
+            if (displayRequested) addTargets(currentCandidates, SelectedMeasuredWarning.Model.YOLO)
             addTargets(independentCandidates, SelectedMeasuredWarning.Model.FASTSAM)
         } else emptyList()
         // A callback must not claim a reservation between representative selection and its
@@ -367,7 +368,7 @@ internal class AndroidTactileFrameCoordinator(
                     val key = warning.deliveryKey
                     selected.singleOrNull { it.feedback.deliveryKey == key }?.independentBatch
                 },
-                measuredWarningTargets = warningTargets,
+                measuredWarningTargets = if (displayRequested) warningTargets else emptyList(),
                 warningSelectionTrace = warningSelectionTrace,
             )
         }

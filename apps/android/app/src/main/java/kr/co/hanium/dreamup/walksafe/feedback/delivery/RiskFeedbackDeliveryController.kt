@@ -804,38 +804,65 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         currentCaptureGate: (() -> Boolean)?,
         deliveryOverride: ((TactileFrameFeedbackDispatch, () -> Boolean) -> Unit)? = null,
     ) {
-        val input = synchronized(frameStateLock) { latestSpeechReadyRiskInput } ?: return
+        fun traceCompleted(reason: String) {
+            if (completedBatch != null) warningTrace?.invoke(
+                "model=FASTSAM frame=${completedBatch.sourceFrameId} stage=risk_evaluation reason=$reason " +
+                    "age_ms=${nowMs - completedBatch.sourceCapturedAtElapsedRealtimeNs / 1_000_000L}")
+        }
+        val input = synchronized(frameStateLock) { latestSpeechReadyRiskInput }
+            ?: return traceCompleted("NO_CURRENT_RISK_FRAME")
         fun needsRisk(output: TrackedObjectDepth, atMs: Long = nowMs): Boolean {
             val candidate = if (feedbackPolicy.proximityOnly) output.proximityFeedbackOutput(atMs) else output
             return candidate?.userFacing?.messageLevel?.let { it >= MessageLevel.CAUTION } == true
         }
-        if (completedBatch != null && (input.qualitativeMode || input.sourceReceipt == null ||
-                completedBatch.outputs.none { needsRisk(it) })) return
+        if (completedBatch != null) {
+            if (input.qualitativeMode) return traceCompleted("QUALITATIVE_FRAME")
+            if (input.sourceReceipt == null) return traceCompleted("NO_RISK_RECEIPT")
+            if (completedBatch.outputs.none { needsRisk(it) }) return traceCompleted(
+                if (completedBatch.isFreshAt(nowMs)) "NO_ELIGIBLE_MEASUREMENT" else "DEPTH_CAPTURE_EXPIRED")
+        }
         fun actorIsCurrent() = expectedActuator == null || output.currentActor() === expectedActuator
         fun inputCurrent(atMs: Long): Boolean {
-            if (input.feedbackGeneration != expectedLifecycleGeneration ||
-                !admission.lifecycleCurrent(expectedLifecycleGeneration) ||
-                !actorIsCurrent() || (completedBatch == null && input.stale) ||
-                synchronized(frameStateLock) { latestSpeechReadyRiskInput !== input }) return false
-            // Source and capability checks can take other locks; the slot lock protects only identity.
-            if (!input.producerIsCurrent()) return false
-            if (completedBatch != null && (completedBatch.sourceEpoch != admission.runtimeEpochOrNull() ||
-                    !completedBatch.isFreshAt(atMs))) return false
-            if (!(currentCaptureGate?.invoke() ?: input.currentGateAllowsAlerts(atMs))) return false
-            return admission.lifecycleCurrent(expectedLifecycleGeneration) &&
-                actorIsCurrent() &&
-                synchronized(frameStateLock) { latestSpeechReadyRiskInput === input }
+            val reason = when {
+                input.feedbackGeneration != expectedLifecycleGeneration ||
+                    !admission.lifecycleCurrent(expectedLifecycleGeneration) -> "FEEDBACK_LIFECYCLE_CHANGED"
+                !actorIsCurrent() -> "ACTUATOR_CHANGED"
+                completedBatch == null && input.stale -> "RISK_FRAME_STALE"
+                synchronized(frameStateLock) { latestSpeechReadyRiskInput !== input } -> "RISK_FRAME_REPLACED"
+                // Source and capability checks can take other locks; the slot lock protects only identity.
+                !input.producerIsCurrent() -> "RISK_FRAME_OWNER_RETIRED"
+                completedBatch != null && completedBatch.sourceEpoch != admission.runtimeEpochOrNull() -> "WALK_EPOCH_CHANGED"
+                completedBatch != null && !completedBatch.isFreshAt(atMs) -> "DEPTH_CAPTURE_EXPIRED"
+                !(currentCaptureGate?.invoke() ?: input.currentGateAllowsAlerts(atMs)) -> "OUTPUT_GATE_BLOCKED"
+                !admission.lifecycleCurrent(expectedLifecycleGeneration) -> "FEEDBACK_LIFECYCLE_CHANGED"
+                !actorIsCurrent() -> "ACTUATOR_CHANGED"
+                synchronized(frameStateLock) { latestSpeechReadyRiskInput !== input } -> "RISK_FRAME_REPLACED"
+                else -> null
+            }
+            if (reason == null) return true
+            traceCompleted(reason)
+            return false
         }
         if (!inputCurrent(nowMs)) return
         // The original receipt and both source deadlines still govern shared warning selection.
         val independentRisk = if (input.qualitativeMode) emptyList() else admission.freshUnknownFeedbackBatches(nowMs)
         if (completedBatch != null && independentRisk.none { current -> current.sharesCaptureWith(completedBatch) &&
-                current.outputs.any { needsRisk(it) } }) return
+                current.outputs.any { needsRisk(it) } }) return traceCompleted("FASTSAM_BATCH_REPLACED_OR_INELIGIBLE")
         if (input.frame.guidance.outputs.none { needsRisk(it) } &&
             independentRisk.none { batch -> batch.outputs.any { needsRisk(it) } }) return
         if (!inputCurrent(nowMs)) return
         val delivery = TactileFrameFeedbackActuator { dispatch ->
             val action = dispatch.action
+            if (completedBatch != null && warningTrace != null) {
+                val selection = dispatch.warningSelectionTrace.firstOrNull { it.target.frameId == completedBatch.sourceFrameId }
+                traceCompleted(when {
+                    dispatch.measuredWarningBatch?.sharesCaptureWith(completedBatch) == true -> "SELECTED"
+                    selection != null -> selection.reason
+                    completedBatch.outputs.none(admission::screenCenterAllows) -> "OUTSIDE_CENTER"
+                    action != null -> "OTHER_OUTPUT_SELECTED_OR_NO_MATCHING_BATCH"
+                    else -> "NO_QUEUE_SELECTION"
+                })
+            }
             fun actionCurrent(atMs: Long): Boolean {
                 if (!inputCurrent(atMs)) return false
                 if (completedBatch == null || action == null || !action.trackId.startsWith("unknown:")) return true
@@ -861,7 +888,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             }
         }
         val receipt = input.sourceReceipt
-        if (receipt != null) frames.dispatchConsumedTactileFrameFeedback(
+        val dispatched = if (receipt != null) frames.dispatchConsumedTactileFrameFeedback(
             receipt = receipt,
             frame = input.frame,
             stale = input.stale,
@@ -879,6 +906,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             independentFreshOutputs = independentRisk,
             warningContext = input.warningContext,
         )
+        if (completedBatch != null && dispatched == null) traceCompleted("RISK_RECEIPT_RETIRED")
     }
 
     /** Retains only the latest input values; it owns no action, utterance, or camera buffer. */
