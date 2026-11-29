@@ -48,10 +48,6 @@ FastSAM 실측은 경고 선택 직전에 프레임이 교체되면 다음 메�
 카카오 DEBUG에서 FastSAM의 `WARNING_CANDIDATE`를 같은 `frame`의 `risk_capture`,
 `risk_admission`, `risk_evaluation`과 비교하면 실측 만료, 프레임 교체, 공통 출력 검사 탈락을 구분할 수 있다.
 FastSAM 선택 진단은 인식 화면을 닫아도 남는다.
-카카오 DEBUG의 목적지 검색·보행 화면에서 `카카오 API 로그`로 최신 검색과 경로 요청을 확인한다.
-승인된 Tailscale 중계가 지원하면 `kakao_debug.calls`에 카카오 원본 JSON과 HTTP 상태,
-`endpoint_gap_m`에 요청점과 경로 양 끝의 직선거리가 표시된다. 그 밖의 응답 필드는 중계가 변환한 값이다.
-API 키·인증 헤더는 전송하지 않으며, 응답은 앱 메모리에서만 유지하고 종료·백그라운드 전환 시 폐기한다.
 `tts_submission=ACCEPTED`와 진동 요청 성공은 각각 플랫폼에 요청을 제출했다는 뜻이다.
 확인된 바닥 또는 실측 보행 구역 밖 대상은 일반 경고에서 제외한다. 기기점검 우회, 모의 거리,
 카카오 API는 적용하지 않는다.

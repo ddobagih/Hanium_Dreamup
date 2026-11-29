@@ -636,8 +636,6 @@ import kr.co.hanium.dreamup.walksafe.navigation.TactileFrameFeedbackDispatch
 import kr.co.hanium.dreamup.walksafe.navigation.CrosswalkReferenceNotice
 import kr.co.hanium.dreamup.walksafe.navigation.TactileDotReferenceNotice
 import kr.co.hanium.dreamup.walksafe.navigation.BackendWalkingRouteClient
-import kr.co.hanium.dreamup.walksafe.navigation.HttpUrlConnectionWalkingRouteTransport
-import kr.co.hanium.dreamup.walksafe.navigation.KakaoApiDebugLog
 import kr.co.hanium.dreamup.walksafe.navigation.AndroidDestinationSearchLocationSource
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchLocationController
 import kr.co.hanium.dreamup.walksafe.navigation.DestinationSearchController
@@ -3179,12 +3177,7 @@ private fun createRiskFeedbackComponents(): RiskFeedbackComponents<TactileResult
     private var walkContinuedAfterConfigurationChange = false
     private val kakaoNavigationOrigin = BuildConfig.KAKAO_NAVIGATION_ORIGIN.ifEmpty { null }
     private val navigationRouteProvider = if (kakaoNavigationOrigin == null) TMAP_WALKING_PROVIDER else KAKAO_WALKING_PROVIDER
-    private val kakaoApiDebugLog = if (BuildConfig.DEBUG && kakaoNavigationOrigin != null) KakaoApiDebugLog() else null
-    private var kakaoApiDebugDialog: AlertDialog? = null
-    private val walkingRouteClient = BackendWalkingRouteClient(
-        transport = HttpUrlConnectionWalkingRouteTransport().also { it.kakaoDebugLog = kakaoApiDebugLog },
-        kakaoNavigationOrigin = kakaoNavigationOrigin,
-    )
+    private val walkingRouteClient = BackendWalkingRouteClient(kakaoNavigationOrigin = kakaoNavigationOrigin)
     private val reportQueueStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         // Resolve only the Context-owned root's platform aliases before strict queue path checks.
         val reportFilesDirectory = applicationContext.filesDir.canonicalFile
@@ -8329,7 +8322,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         emailAccountController.enteredForeground()
         feedbackLifecycleGeneration += 1
         isActivityForeground = true
-        kakaoApiDebugLog?.resume()
         runtimeLoadObservationSource.start()
         cancelForegroundHomeWakeListening(resetFailure = true)
         revalidateUserReportAuthorityOnResume()
@@ -8692,8 +8684,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
     }
 
     override fun onPause() {
-        kakaoApiDebugDialog?.dismiss()
-        kakaoApiDebugLog?.pause()
         closeStationaryReport()
         cancelMetricSupportCheck()
         closeRecognitionDisplay(restoreFocus = false)
@@ -10300,54 +10290,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
 
     private fun clearNativeDestinationSearchState() = nativeWorkflowController.clearNativeDestinationSearchState()
 
-    private fun cancelNativeDestinationSearchAndReturnHome() {
-        clearKakaoApiDiagnostics()
-        nativeWorkflowController.cancelNativeDestinationSearchAndReturnHome()
-    }
-
-    private fun clearKakaoApiDiagnostics() {
-        kakaoApiDebugDialog?.dismiss()
-        kakaoApiDebugLog?.clear()
-    }
-
-    private fun showKakaoApiDiagnostics() {
-        val entries = kakaoApiDebugLog?.snapshot() ?: return
-        kakaoApiDebugDialog?.dismiss()
-        val content = TextView(this).apply {
-            setPadding(24, 16, 24, 16)
-            typeface = android.graphics.Typeface.MONOSPACE
-            textSize = 13f
-        }
-        val scroll = ScrollView(this).apply { addView(content) }
-        val dialog = AlertDialog.Builder(this).setView(scroll).setPositiveButton("닫기", null)
-            .setNeutralButton("이전", null).setNegativeButton("다음", null).create()
-        dialog.setOnDismissListener { if (kakaoApiDebugDialog === dialog) kakaoApiDebugDialog = null }
-        kakaoApiDebugDialog = dialog
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.show()
-        val pageSize = 6000
-        var page = 0
-        fun pages(entry: KakaoApiDebugLog.Entry) = 1 + (entry.body.length - 1).coerceAtLeast(0) / pageSize
-        val pageCount = entries.sumOf(::pages)
-        fun render() {
-            dialog.setTitle(if (pageCount == 0) "카카오 API 로그" else "카카오 API 로그 ${page + 1}/$pageCount")
-            var localPage = page
-            val entry = entries.firstOrNull { record ->
-                if (localPage < pages(record)) true else { localPage -= pages(record); false }
-            }
-            content.text = if (entry == null) "이번 화면에서 기록된 카카오 요청이 없습니다." else {
-                val start = localPage * pageSize
-                "${entry.request}\n${entry.result}\n\n" +
-                    entry.body.substring(start, minOf(start + pageSize, entry.body.length))
-            }
-            scroll.scrollTo(0, 0)
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = page > 0
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = page + 1 < pageCount
-        }
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { page--; render() }
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { page++; render() }
-        render()
-    }
+    private fun cancelNativeDestinationSearchAndReturnHome() = nativeWorkflowController.cancelNativeDestinationSearchAndReturnHome()
 
     @JvmOverloads
     private fun nativeDestinationPreparationMessage(includeMeasurements: Boolean = true): String {
@@ -10654,7 +10597,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             routeGuidanceController.retireArrivalForExit()
             return
         }
-        clearKakaoApiDiagnostics()
         walkAreaExitInProgress = true
         transitionWalkSession(WalkSessionEvent.EndRequested)
         persistWalkSessionInterruptionMarker()
@@ -10767,7 +10709,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             return null // Veto is non-destructive; a reset's replacement intent is never cleaned up here.
         }
         check(retired)
-        clearKakaoApiDiagnostics()
         val generationBeforeCleanup = routeAcquisitionController.requestGeneration
         if (claimed) requestGeneration = generationBeforeCleanup
         val cleanup = WalkRuntimeStopCleanupCheckpoints()
@@ -11349,7 +11290,6 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 onRecheck = { recheckLocationFromVoice() },
                 onEndDeviation = { endNavigationAfterDeviation() },
                 onConfirmNearbyArrival = { confirmNearbyArrival(routeNavigator.routeCommandToken()) },
-                onKakaoDiagnostics = kakaoApiDebugLog?.let { ::showKakaoApiDiagnostics },
             ),
         )
         // Automatic reports remain primary; the existing voice report path owns manual requests.
