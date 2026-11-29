@@ -4197,8 +4197,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                             ?: return traceBlocked("NO_RUNTIME_EPOCH")
                         if (!supplementalObstacleSpeechAllowed(epoch, now)) return traceBlocked("SAFETY_OR_DEVICE_GATE_BLOCKED")
                     }
-                    riskFeedbackComponents.delivery.reevaluateCompletedUnknownRisk(batch, feedbackGeneration,
-                        now) {
+                    val gate: () -> Boolean = {
                         when {
                             !sourceIsCurrent() -> { traceBlocked("CAPTURE_RETIRED"); false }
                             !currentFeedbackDeviceGateAllowsAlerts(
@@ -4209,6 +4208,12 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                             else -> true
                         }
                     }
+                    val delivery = riskFeedbackComponents.delivery
+                    if (measured.isMeasuredProximityWarning()) {
+                        val scope = FeedbackRejectionProducerScope(batch.sourceEpoch,
+                            primaryDetectorOwner.projection().frameGeneration, arGeneration, visualGeometryVersion)
+                        delivery.reevaluateIndependentMeasuredRisk(batch, feedbackGeneration, now, scope, gate)
+                    } else delivery.reevaluateCompletedUnknownRisk(batch, feedbackGeneration, now, gate)
                 }
                 override fun projectTactile(bundle: TactileMaskCaptureBundle, atElapsedRealtimeNs: Long) =
                     projectTactileMaskCaptureBundle(bundle, atElapsedRealtimeNs)

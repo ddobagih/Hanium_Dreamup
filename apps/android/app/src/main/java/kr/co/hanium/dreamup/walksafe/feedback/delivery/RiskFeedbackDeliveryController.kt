@@ -46,6 +46,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         val source: TrackedObjectDepth,
         val scope: FeedbackRejectionProducerScope,
         val independentBatch: UnknownObjectFeedbackBatch?,
+        val independentGate: (() -> Boolean)? = null,
     )
 
     private data class PendingFeedbackTerminalResolution(
@@ -415,6 +416,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             return
         }
+        val independentScope = submittedCapture?.takeIf { it.independentGate != null }?.scope
         val expectedWalkEpoch = admission.runtimeEpochOrNull()
         var measuredSpeechAccepted = false
         var obstacleActor: AndroidFeedbackActuator? = null
@@ -483,7 +485,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     trace?.invoke("tts_callback", "COMPLETED")
                     scheduler.runOnUiThread {
                         if (completionCurrent()) {
-                            confirmFeedbackDelivery(action, policyEvaluatedAtMs, outputCompleted = true)
+                            confirmFeedbackDelivery(action, policyEvaluatedAtMs, outputCompleted = true,
+                                independentScope = independentScope)
                         } else {
                             cancelDelivery()
                         }
@@ -499,6 +502,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                                 action = action,
                                 policyEvaluatedAtMs = policyEvaluatedAtMs,
                                 generation = generation,
+                                independentScope = independentScope,
                                 delayMs = (
                                     feedbackStartedAtMs + vibrationDurationMs(action) -
                                         scheduler.nowMs()
@@ -559,6 +563,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                         action = action,
                         policyEvaluatedAtMs = policyEvaluatedAtMs,
                         generation = generation,
+                        independentScope = independentScope,
                         delayMs = (
                             feedbackStartedAtMs + vibrationDurationMs(action) - scheduler.nowMs()
                             ).coerceAtLeast(1L),
@@ -649,16 +654,21 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             if (!admission.screenCenterAllows(source)) return blocked("OUTSIDE_CENTER")
             if (!admission.runtimeEpochCurrent(capture.scope.epoch) ||
                 admission.runtimeEpochOrNull() != capture.scope.epoch) return blocked("MEASUREMENT_EPOCH_RETIRED")
-            if (!admission.measuredCaptureScopeCurrent(capture.scope) ||
-                current.producerScope?.sameRuntimeProducer(capture.scope) == false) return blocked("MEASUREMENT_SCOPE_BLOCKED")
-            if (!measuredSpeechAccepted && current.distanceOutputsByDeliveryKey[action.deliveryKey]
-                    ?.isSameWarningMeasurement(source) != true) return blocked("MEASUREMENT_REPLACED")
-            if (!measuredSpeechAccepted && !queuedFrameAllowsMeasurement(action, capture.scope, source))
-                return blocked("QUEUED_MEASUREMENT_WITHDRAWN")
+            if (!admission.measuredCaptureScopeCurrent(capture.scope)) return blocked("MEASUREMENT_SCOPE_BLOCKED")
+            val independentGate = capture.independentGate
+            if (independentGate == null) {
+                if (current.producerScope?.sameRuntimeProducer(capture.scope) == false) return blocked("MEASUREMENT_SCOPE_BLOCKED")
+                if (!measuredSpeechAccepted && current.distanceOutputsByDeliveryKey[action.deliveryKey]
+                        ?.isSameWarningMeasurement(source) != true) return blocked("MEASUREMENT_REPLACED")
+                if (!measuredSpeechAccepted && !queuedFrameAllowsMeasurement(action, capture.scope, source))
+                    return blocked("QUEUED_MEASUREMENT_WITHDRAWN")
+            } else if (!independentGate()) {
+                return blocked("FASTSAM_CAPTURE_GATE_BLOCKED")
+            }
             if (action.trackId.startsWith("unknown:")) {
                 val originalBatch = capture.independentBatch ?: return blocked("NO_FASTSAM_BATCH")
                 if (!admission.unknownFeedbackTrackIsCurrent(action.trackId)) return blocked("FASTSAM_TRACK_RETIRED")
-                if (!measuredSpeechAccepted && admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
+                if ((!measuredSpeechAccepted || independentGate != null) && admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
                         batch.sourceEpoch == capture.scope.epoch && batch.isFreshAt(nowMs) &&
                             batch.sharesCaptureWith(originalBatch) && batch.outputs.any { output ->
                                 output.frameId == source.frameId && output.timestampMs == source.timestampMs &&
@@ -668,6 +678,9 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                             }
                     }) return blocked("FASTSAM_BATCH_RETIRED")
             }
+            // This lane has no render receipt after selection. Its exact lease and live gate
+            // above are authoritative; the unrelated renderer's state cannot withdraw it.
+            if (independentGate != null) return nowMs <= action.validUntilMs || blocked("ACTION_EXPIRED")
         }
         if (!measuredWarning && action.trackId.startsWith("unknown:") &&
             admission.freshUnknownFeedbackBatches(nowMs).none { batch ->
@@ -707,6 +720,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         policyEvaluatedAtMs: Long,
         generation: Int,
         delayMs: Long,
+        independentScope: FeedbackRejectionProducerScope? = null,
     ) {
         cancelPendingFeedbackTerminalResolution()
         if (!scheduler.hasTerminalView()) {
@@ -720,7 +734,8 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             if (admission.lifecycleCurrent(generation)) {
                 // Only an accepted, uncancelled waveform owns this timer. Its completion can
                 // outlive the capture deadline, which was checked before output started.
-                confirmFeedbackDelivery(action, policyEvaluatedAtMs, outputCompleted = true)
+                confirmFeedbackDelivery(action, policyEvaluatedAtMs, outputCompleted = true,
+                    independentScope = independentScope)
             } else {
                 feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
             }
@@ -747,13 +762,16 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         action: FeedbackAction,
         policyEvaluatedAtMs: Long,
         outputCompleted: Boolean = false,
+        independentScope: FeedbackRejectionProducerScope? = null,
     ) {
         // Capture freshness limits output START, not completion of accepted speech/vibration.
         // Completion still requires the caller's lifecycle fence and the policy's claimed lease.
         val unknownContextCurrent = if (action.trackId.startsWith("unknown:"))
             admission.unknownFeedbackTrackIsCurrent(action.trackId)
             else true
-        if (!unknownContextCurrent || !admission.deviceGateAllowsAlerts() ||
+        val deviceGateCurrent = if (independentScope == null) admission.deviceGateAllowsAlerts()
+            else admission.measuredCaptureScopeCurrent(independentScope)
+        if (!unknownContextCurrent || !deviceGateCurrent ||
             (!outputCompleted && !isFeedbackActionStillDeliverable(action))
         ) {
             feedbackPolicy.rejectUndeliveredFeedback(action, policyEvaluatedAtMs)
@@ -796,12 +814,18 @@ internal class RiskFeedbackDeliveryController<Receipt>(
         nowMs: Long, currentCaptureGate: () -> Boolean) =
         reevaluateRisk(null, feedbackGeneration, nowMs, batch, currentCaptureGate)
 
+    fun reevaluateIndependentMeasuredRisk(batch: UnknownObjectFeedbackBatch, feedbackGeneration: Int,
+        nowMs: Long, scope: FeedbackRejectionProducerScope, currentCaptureGate: () -> Boolean) =
+        reevaluateRisk(null, feedbackGeneration, nowMs, batch, currentCaptureGate, completedScope = scope)
+
     private fun reevaluateRisk(
         expectedActuator: AndroidFeedbackActuator?,
         expectedLifecycleGeneration: Int,
         nowMs: Long,
         completedBatch: UnknownObjectFeedbackBatch?,
         currentCaptureGate: (() -> Boolean)?,
+        completedScope: FeedbackRejectionProducerScope? = null,
+        retryFrameChange: Boolean = true,
         deliveryOverride: ((TactileFrameFeedbackDispatch, () -> Boolean) -> Unit)? = null,
     ) {
         fun traceCompleted(reason: String) {
@@ -809,15 +833,32 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                 "model=FASTSAM frame=${completedBatch.sourceFrameId} stage=risk_evaluation reason=$reason " +
                     "age_ms=${nowMs - completedBatch.sourceCapturedAtElapsedRealtimeNs / 1_000_000L}")
         }
+        var retryPosted = false
+        fun retryOnNextFrameTurn() {
+            if (!retryFrameChange || retryPosted || completedScope == null || completedBatch == null) return
+            retryPosted = true
+            scheduler.postRiskReevaluation(Runnable {
+                val now = scheduler.nowMs()
+                if (admission.lifecycleCurrent(expectedLifecycleGeneration) && completedBatch.isFreshAt(now) &&
+                    currentCaptureGate?.invoke() == true) {
+                    reevaluateRisk(null, expectedLifecycleGeneration, now, completedBatch, currentCaptureGate,
+                        completedScope, retryFrameChange = false)
+                }
+            })
+        }
+        fun waitForNextFrame(reason: String) {
+            traceCompleted(reason)
+            retryOnNextFrameTurn()
+        }
         val input = synchronized(frameStateLock) { latestSpeechReadyRiskInput }
-            ?: return traceCompleted("NO_CURRENT_RISK_FRAME")
+            ?: return waitForNextFrame("NO_CURRENT_RISK_FRAME")
         fun needsRisk(output: TrackedObjectDepth, atMs: Long = nowMs): Boolean {
             val candidate = if (feedbackPolicy.proximityOnly) output.proximityFeedbackOutput(atMs) else output
             return candidate?.userFacing?.messageLevel?.let { it >= MessageLevel.CAUTION } == true
         }
         if (completedBatch != null) {
             if (input.qualitativeMode) return traceCompleted("QUALITATIVE_FRAME")
-            if (input.sourceReceipt == null) return traceCompleted("NO_RISK_RECEIPT")
+            if (input.sourceReceipt == null) return waitForNextFrame("NO_RISK_RECEIPT")
             if (completedBatch.outputs.none { needsRisk(it) }) return traceCompleted(
                 if (completedBatch.isFreshAt(nowMs)) "NO_ELIGIBLE_MEASUREMENT" else "DEPTH_CAPTURE_EXPIRED")
         }
@@ -841,10 +882,12 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             }
             if (reason == null) return true
             traceCompleted(reason)
+            if (reason == "RISK_FRAME_REPLACED" || reason == "RISK_FRAME_OWNER_RETIRED") retryOnNextFrameTurn()
             return false
         }
         if (!inputCurrent(nowMs)) return
-        // The original receipt and both source deadlines still govern shared warning selection.
+        // The current receipt arbitrates priority with other obstacles; it does not own an
+        // independently measured FastSAM capture once the shared policy has selected it.
         val independentRisk = if (input.qualitativeMode) emptyList() else admission.freshUnknownFeedbackBatches(nowMs)
         if (completedBatch != null && independentRisk.none { current -> current.sharesCaptureWith(completedBatch) &&
                 current.outputs.any { needsRisk(it) } }) return traceCompleted("FASTSAM_BATCH_REPLACED_OR_INELIGIBLE")
@@ -862,6 +905,19 @@ internal class RiskFeedbackDeliveryController<Receipt>(
                     action != null -> "OTHER_OUTPUT_SELECTED_OR_NO_MATCHING_BATCH"
                     else -> "NO_QUEUE_SELECTION"
                 })
+            }
+            val independentBatch = dispatch.measuredWarningBatch
+            if (completedScope != null && completedBatch != null && action?.isMeasuredProximityWarning() == true &&
+                independentBatch?.sharesCaptureWith(completedBatch) == true) {
+                val source = dispatch.distanceOutputsByDeliveryKey[action.deliveryKey]
+                if (source == null || currentCaptureGate == null || !dispatch.deviceGateAllowsAlerts) {
+                    feedbackPolicy.rejectUndeliveredFeedback(action, dispatch.policyEvaluatedAtMs)
+                    return@TactileFrameFeedbackActuator
+                }
+                traceWarningSelection(dispatch)
+                emitFeedbackAction(action, dispatch.policyEvaluatedAtMs, submittedCapture =
+                    MeasuredWarningCapture(source, completedScope, independentBatch, currentCaptureGate))
+                return@TactileFrameFeedbackActuator
             }
             fun actionCurrent(atMs: Long): Boolean {
                 if (!inputCurrent(atMs)) return false
@@ -906,7 +962,7 @@ internal class RiskFeedbackDeliveryController<Receipt>(
             independentFreshOutputs = independentRisk,
             warningContext = input.warningContext,
         )
-        if (completedBatch != null && dispatched == null) traceCompleted("RISK_RECEIPT_RETIRED")
+        if (completedBatch != null && dispatched == null) waitForNextFrame("RISK_RECEIPT_RETIRED")
     }
 
     /** Retains only the latest input values; it owns no action, utterance, or camera buffer. */

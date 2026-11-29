@@ -372,6 +372,78 @@ class RiskFeedbackDeliveryBehaviorTest {
         }
     }
 
+    @Test fun exactFastSamWarningSurvivesRenderReplacementBeforeSelectionAndNativeStart() {
+        for (replaceWhileEvaluating in listOf(false, true)) {
+            val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true))
+            f.runtime.ready()
+            f.runtime.acceptsVibration = true
+            val batch = f.exactFastSamBatch()
+            f.unknownBatches = listOf(batch)
+            val scope = FeedbackRejectionProducerScope(batch.sourceEpoch, 4, 7, 9)
+            fun publishRenderFrame() {
+                val receipt = Any()
+                f.currentReceipt = receipt
+                f.controller.rememberSpeechReadyRiskInput(deliveryFrame(emptyList()), false, false,
+                    { f.currentReceipt === receipt }, { true }, sourceReceipt = receipt)
+            }
+            if (replaceWhileEvaluating) publishRenderFrame()
+            var replace = replaceWhileEvaluating
+            f.controller.reevaluateIndependentMeasuredRisk(batch, f.generation, f.runtime.now, scope) {
+                if (replace) {
+                    replace = false
+                    publishRenderFrame()
+                }
+                true
+            }
+            assertTrue(f.runtime.spoken.isEmpty())
+            if (!replaceWhileEvaluating) publishRenderFrame()
+            f.runtime.onFocusRequest = { publishRenderFrame() }
+            f.riskReevaluations.removeFirst().run()
+            val speech = f.runtime.spoken.single()
+            assertEquals(PROXIMITY_WARNING_MESSAGE, speech.message)
+            assertEquals(1, f.runtime.vibrationCalls)
+            publishRenderFrame()
+            f.runtime.start(speech.id)
+            f.runtime.done(speech.id)
+            assertTrue(f.events.contains("risk_feedback_emitted"))
+            assertTrue(f.riskReevaluations.isEmpty())
+        }
+    }
+
+    @Test fun renderReplacementRetryCannotReviveExpiredWithdrawnOrUnsafeFastSamCapture() {
+        for (invalidate in listOf("deadline", "withdrawn", "device")) {
+            val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true))
+            f.runtime.ready()
+            f.runtime.acceptsVibration = true
+            val batch = f.exactFastSamBatch()
+            f.unknownBatches = listOf(batch)
+            val scope = FeedbackRejectionProducerScope(batch.sourceEpoch, 4, 7, 9)
+            var captureAllowed = true
+            f.controller.reevaluateIndependentMeasuredRisk(batch, f.generation, f.runtime.now, scope) { captureAllowed }
+            val receipt = Any()
+            f.currentReceipt = receipt
+            f.controller.rememberSpeechReadyRiskInput(deliveryFrame(emptyList()), false, false,
+                { f.currentReceipt === receipt }, { true }, sourceReceipt = receipt)
+            when (invalidate) {
+                "deadline" -> f.runtime.now = batch.validUntilElapsedRealtimeMs + 1
+                "withdrawn" -> f.unknownBatches = emptyList()
+                "device" -> captureAllowed = false
+            }
+            f.riskReevaluations.removeFirst().run()
+            assertTrue(invalidate, f.runtime.spoken.isEmpty())
+            assertEquals(invalidate, 0, f.runtime.vibrationCalls)
+        }
+    }
+
+    private fun RiskFixture.exactFastSamBatch(): UnknownObjectFeedbackBatch {
+        val sample = deliveryRiskOutput().copy(
+            trackId = "unknown:1:exact:7", className = UnknownObjectFeedbackPolicy.CLASS_NAME,
+            walkingObstacleCandidate = true, depthReprojected = false,
+            sourceObservedAtElapsedRealtimeMs = runtime.now)
+        return requireNotNull(UnknownObjectFeedbackBatch.exactProximity(sample.frameId, sample.timestampMs,
+            runtime.now * 1_000_000L, runtime.now, requireNotNull(epoch), listOf(sample)))
+    }
+
     @Test fun retainedSubsetCanStartOnlyTheStillPresentWarningFromTheOriginalMeasurement() {
         for (restrictBeforeRequest in listOf(false, true)) {
             val f = RiskFixture()
