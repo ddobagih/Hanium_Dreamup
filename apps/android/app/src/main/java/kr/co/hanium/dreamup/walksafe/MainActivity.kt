@@ -10629,6 +10629,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         val actor = currentReporterUserId() ?: return null
         val actorBinding = firstRunOnboardingSnapshot.verifiedActorBinding
         val destination = pendingUiDestination ?: return null
+        val arrivalAnnouncement = routeNavigator.arrivalAnnouncement()
         val pausedEpoch = activeEpoch.copy(recoveryGeneration = activeEpoch.recoveryGeneration + 1L)
         val initialRequestGeneration = routeAcquisitionController.requestGeneration
         var retired = false
@@ -10664,6 +10665,8 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 education.snapshot().nativeEducationComplete && education.accountBlockReason() == null
         }
         val owner = object : RouteGuidanceController.ArrivalCompletion {
+            override val announcement = arrivalAnnouncement
+
             override fun isCurrent(): Boolean {
                 val current = GatewaySessionProcessCoordinator.snapshot()
                 val walk = lifecycle.snapshot()
@@ -10679,7 +10682,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 if (arrivalEndingOwner !== this || !isCurrent()) return
                 val returnHome = nativeUiPage == NativeUiPage.GUIDANCE
                 arrivalEndingOwner = null
-                endCurrentWalk("arrival_completed", "도착했습니다. 안내를 종료합니다", outputsRetired = true)
+                endCurrentWalk("arrival_completed", announcement, outputsRetired = true)
                 val afterEnd = GatewaySessionProcessCoordinator.snapshot()
                 if (!endingActorCurrent(afterEnd) || !endingGatewayCurrent(afterEnd) ||
                     pendingUiDestination !== destination || !returnHome || nativeUiPage != NativeUiPage.GUIDANCE ||
@@ -10774,9 +10777,10 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         if (token == null || !nearbyArrivalContextActive() ||
             !routeNavigator.canConfirmNearbyArrival(token, SystemClock.elapsedRealtime())
         ) return false
+        val message = routeNavigator.arrivalAnnouncement(userConfirmed = true)
         cancelNativeGuidanceAndReturnHome()
         updateNavigationStatus("navigation=arrival_user_confirmed_nearby")
-        speakInteraction("도착을 확인했습니다. 안내를 종료합니다.")
+        speakInteraction(message)
         return true
     }
 

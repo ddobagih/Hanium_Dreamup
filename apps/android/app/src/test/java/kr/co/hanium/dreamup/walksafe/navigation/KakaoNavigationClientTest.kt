@@ -6,6 +6,7 @@ import kr.co.hanium.dreamup.walksafe.network.GatewayFieldSession
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -75,6 +76,41 @@ class KakaoNavigationClientTest {
         assertSame(SESSION, transport.session)
     }
 
+    @Test fun `Kakao ends at the penultimate vertex and omits the turn onto the last edge`() {
+        val transport = RecordingTransport()
+        val directionChange = JSONObject().put("latitude", 37.001).put("longitude", 127.0)
+        val providerEnd = JSONObject().put("latitude", 37.001).put("longitude", 127.002)
+        transport.route = JSONObject(ROUTE_RESPONSE).apply {
+            getJSONObject("summary").put("distance_m", 289).put("duration_s", 210)
+            getJSONArray("polyline").put(providerEnd)
+            getJSONArray("steps").put(JSONObject().put("index", 1).put("distance_m", 169).put("duration_s", 120)
+                .put("points", JSONArray().put(directionChange).put(providerEnd)))
+            getJSONArray("guide_points").getJSONObject(0).put("turn_type", 13)
+                .put("distance_from_start_m", 111).put("remaining_distance_m", 178)
+            getJSONArray("guide_points").put(JSONObject().put("index", 1).put("turn_type", 201)
+                .put("point", providerEnd).put("distance_from_start_m", 289).put("remaining_distance_m", 0))
+        }.toString()
+        val client = BackendWalkingRouteClient(transport, RELAY)
+        val request = REQUEST.copy(destination = RoutePoint(37.001, 127.002))
+        val route = client.fetchRoute(SESSION, request)
+        assertTrue(route.endsBeforeProviderEndpoint)
+        assertEquals(listOf(REQUEST.origin.copy(name = null), RoutePoint(37.001, 127.0)), route.polyline)
+        assertEquals(90, route.summary.durationS)
+        assertEquals(route.summary.distanceM, route.steps.single().distanceM)
+        assertEquals(route.polyline, route.steps.single().points)
+        assertEquals(201, route.guidePoints.single().turnType)
+        assertEquals(route.polyline.last(), route.guidePoints.single().point)
+        assertEquals(0, route.guidePoints.single().remainingDistanceM)
+        // Retarget after validating: the new guide end is over 100 m from the POI, but an invalid
+        // response endpoint must still be rejected even if that response's penultimate point is near.
+        assertProtocolError("route_endpoint_mismatch") { client.fetchRoute(SESSION, REQUEST) }
+    }
+
+    @Test fun `a one-edge Kakao route keeps its finish instead of ending at the origin`() {
+        val route = BackendWalkingRouteClient(RecordingTransport(), RELAY).fetchRoute(SESSION, REQUEST)
+        assertFalse(route.endsBeforeProviderEndpoint)
+        assertEquals(REQUEST.destination.copy(name = null), route.polyline.last())
+    }
     @Test fun `Kakao requires integer success accessible priority and matching step and guide geometry`() {
         val transport = RecordingTransport()
         val client = BackendWalkingRouteClient(transport, RELAY)

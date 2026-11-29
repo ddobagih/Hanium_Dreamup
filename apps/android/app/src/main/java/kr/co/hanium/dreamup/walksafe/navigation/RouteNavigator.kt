@@ -1399,10 +1399,22 @@ class RouteNavigator(
         return clearAndCompleteArrival()
     }
 
+    @Synchronized
+    internal fun arrivalAnnouncement(userConfirmed: Boolean = false): String = when {
+        route?.endsBeforeProviderEndpoint == true ->
+            "안내 경로의 끝에 도착했습니다. 실제 목적지 입구는 주변에서 확인해 주세요. 안내를 종료합니다."
+        userConfirmed -> "도착을 확인했습니다. 안내를 종료합니다."
+        else -> "도착했습니다. 안내를 종료합니다"
+    }
+
+    private fun WalkingRoute.arrivalTarget(): RoutePoint? =
+        if (endsBeforeProviderEndpoint) polyline.lastOrNull() else requestedDestination
+
     private fun clearAndCompleteArrival(): RouteNavigatorUpdate {
+        val announcement = arrivalAnnouncement()
         clear()
         return RouteNavigatorUpdate(
-            instruction = "도착했습니다. 안내를 종료합니다",
+            instruction = announcement,
             arrived = true,
             offRoute = false,
             shouldReroute = false,
@@ -1470,10 +1482,11 @@ class RouteNavigator(
             shouldReroute = false,
             reason = "arrival_request_location_unavailable",
         )
-        val destination = requestedDestination ?: currentRoute.polyline.last()
+        val destination = currentRoute.arrivalTarget() ?: currentRoute.polyline.last()
+        val arrivalLabel = if (currentRoute.endsBeforeProviderEndpoint) "안내 종점" else "목적지"
         if (!sample.possiblyNearDestination(destination, config.arrivalRadiusM)) {
             return RouteNavigatorUpdate(
-                instruction = "현재 위치가 목적지 근처로 확인되지 않았습니다.",
+                instruction = "현재 위치가 $arrivalLabel 근처로 확인되지 않았습니다.",
                 arrived = false,
                 offRoute = false,
                 shouldReroute = false,
@@ -1481,7 +1494,7 @@ class RouteNavigator(
             )
         }
         return RouteNavigatorUpdate(
-            instruction = "목적지 근처입니다. 위치가 확인되면 도착 안내 후 길안내를 자동으로 종료합니다.",
+            instruction = "$arrivalLabel 근처입니다. 위치가 확인되면 도착 안내 후 길안내를 자동으로 종료합니다.",
             arrived = false,
             offRoute = false,
             shouldReroute = false,
@@ -1609,7 +1622,7 @@ class RouteNavigator(
         latestLocationSample = sample
         nearbyArrivalFixCurrent = !navigationOnlyPosition
         latestUpdateNowMs = nowMs
-        val destination = requestedDestination ?: routeEndpoint
+        val destination = currentRoute.arrivalTarget() ?: routeEndpoint
         val matcherPosition = unsnappedPosition
             .withMovementHeading(previousFilteredPosition)
         previousFilteredPosition = unsnappedPosition
@@ -2048,7 +2061,9 @@ class RouteNavigator(
                     destination.latitude, destination.longitude) <= config.arrivalRadiusM &&
                 sample.possiblyNearDestination(destination, config.arrivalRadiusM)
             if (possibleApproach) instruction.copy(
-                text = "경로 종점 부근입니다. " + unconfirmedDestinationAccessWarning() + POSSIBLE_DESTINATION_APPROACH,
+                text = if (currentRoute.endsBeforeProviderEndpoint)
+                    "안내 종점 부근입니다. 실제 목적지 입구는 주변에서 확인해 주세요."
+                else "경로 종점 부근입니다. " + unconfirmedDestinationAccessWarning() + POSSIBLE_DESTINATION_APPROACH,
                 destinationApproach = true,
             )
             else instruction
@@ -2894,7 +2909,7 @@ class RouteNavigator(
 
     private fun arrivalConfirmationRequiredUpdate(stepProgressConsistent: Boolean?): RouteNavigatorUpdate {
         return RouteNavigatorUpdate(
-            instruction = "도착했습니다. 안내를 종료합니다",
+            instruction = arrivalAnnouncement(),
             arrived = false,
             offRoute = false,
             shouldReroute = false,
@@ -2927,7 +2942,7 @@ class RouteNavigator(
     internal fun nearbyArrivalConfirmationAvailable(nowMs: Long): Boolean {
         val updatedAt = latestUpdateNowMs ?: return false
         if (route == null || !nearbyArrivalFixCurrent || nowMs < updatedAt) return false
-        val destination = requestedDestination ?: return false
+        val destination = route?.arrivalTarget() ?: return false
         val sample = latestLocationSample ?: return false
         if (sample.navigationOnly || !sample.hasCurrentCoordinates(nowMs)) return false
         val raw = sample.rawLocation
@@ -2945,7 +2960,7 @@ class RouteNavigator(
     internal fun arrivalDiagnosticLine(navigationReason: String, nowMs: Long): String {
         val sample = latestLocationSample?.takeIf { latestUpdateNowMs == nowMs && it.hasCurrentCoordinates(nowMs) }
         val raw = sample?.rawLocation
-        val destination = requestedDestination ?: route?.polyline?.lastOrNull()
+        val destination = route?.let { it.arrivalTarget() ?: it.polyline.lastOrNull() }
         val remaining = if (sample == null || initialRouteJoinPending) null else progressDistanceM?.let { walked ->
             route?.summary?.distanceM?.let { (it - walked).coerceAtLeast(0.0) }
         }
@@ -4217,7 +4232,7 @@ class RouteNavigator(
             )
         }
         val endpoint = route.polyline.last()
-        val destination = requestedDestination ?: endpoint
+        val destination = route.arrivalTarget() ?: endpoint
         val endpointGapM = haversineMeters(endpoint.latitude, endpoint.longitude, destination.latitude, destination.longitude)
         val routeRemainingM = speechProgressM?.let { progressM ->
             (route.summary.distanceM - progressM).coerceAtLeast(0.0).roundToInt()
@@ -4238,7 +4253,8 @@ class RouteNavigator(
             }
         } else {
             routeRemainingM?.let { remainingM ->
-                "목적지까지 약 ${remainingM}m 남았습니다."
+                val label = if (route.endsBeforeProviderEndpoint) "안내 종점" else "목적지"
+                "${label}까지 약 ${remainingM}m 남았습니다."
             } ?: "남은 거리를 확인 중입니다."
         }
         return RouteInstruction(text = text, guideIndex = null, distanceM = routeRemainingM,

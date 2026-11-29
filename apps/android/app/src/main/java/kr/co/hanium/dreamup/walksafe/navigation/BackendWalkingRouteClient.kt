@@ -14,6 +14,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kr.co.hanium.dreamup.walksafe.network.CancellableNetworkCall
@@ -607,8 +608,54 @@ private fun parseWalkingRoute(
         distanceSource = distanceSource,
         provider = expectedProvider,
     )
-    validateWalkingRoute(route, request)
-    return route
+    return validateWalkingRoute(route, request)
+}
+
+/** Validate the full provider answer first, then remove only its final distinct edge. */
+private fun WalkingRoute.withoutKakaoFinalEdge(fullLengthM: Double, guideProgressM: List<Double>): WalkingRoute {
+    val oldEnd = polyline.last()
+    val endIndex = polyline.indexOfLast { !it.sameCoordinates(oldEnd) }
+    if (endIndex < 1) return this
+    val end = polyline[endIndex]
+    val removedM = routePointDistanceM(end, oldEnd)
+    val keptM = fullLengthM - removedM
+    if (keptM <= 0.0) return this // A one-edge route would otherwise have no walk.
+
+    val lastMovingStep = steps.indexOfLast { step -> step.points.any { !it.sameCoordinates(oldEnd) } }
+    if (lastMovingStep < 0) return this
+    val tail = steps[lastMovingStep]
+    val retainedTail = tail.points.take(tail.points.indexOfLast { !it.sameCoordinates(oldEnd) } + 1)
+    var tailLengthM = 0.0
+    for (i in 1 until tail.points.size) tailLengthM += routePointDistanceM(tail.points[i - 1], tail.points[i])
+    val keptTailTime = (tail.durationS * (1.0 - removedM / tailLengthM).coerceIn(0.0, 1.0)).roundToInt()
+    val distanceM = (summary.distanceM * (keptM / fullLengthM)).roundToInt().coerceAtLeast(1)
+    val durationS = (summary.durationS.toLong() - (tail.durationS - keptTailTime) -
+        steps.subList(lastMovingStep + 1, steps.size).sumOf { it.durationS.toLong() }).coerceAtLeast(1).toInt()
+    val retainedSteps = buildList {
+        var cumulativeM = 0.0
+        var previousDistanceM = 0
+        for (i in 0..lastMovingStep) {
+            val step = steps[i]
+            val points = if (i == lastMovingStep) retainedTail else step.points
+            if (i == lastMovingStep && points.size < 2) break
+            for (edge in 1 until points.size) cumulativeM += routePointDistanceM(points[edge - 1], points[edge])
+            val distanceAtEnd = (cumulativeM * distanceM / keptM).roundToInt().coerceIn(previousDistanceM, distanceM)
+            add(step.copy(distanceM = distanceAtEnd - previousDistanceM,
+                durationS = if (i == lastMovingStep) keptTailTime else step.durationS, points = points))
+            previousDistanceM = distanceAtEnd
+        }
+    }
+    val guides = buildList {
+        for ((i, guide) in guidePoints.withIndex()) {
+            if (guide.turnType == 201 || guide.pointType.equals("EP", ignoreCase = true)) continue
+            if (guideProgressM[i] >= keptM - 1e-6) continue
+            val progress = (guideProgressM[i] * distanceM / keptM).roundToInt().coerceIn(0, distanceM)
+            add(guide.copy(index = size, distanceFromStartM = progress, remainingDistanceM = distanceM - progress))
+        }
+        add(WalkingRouteGuidePoint(size, end, null, distanceM, 0, turnType = 201))
+    }
+    return copy(summary = WalkingRouteSummary(distanceM, durationS), polyline = polyline.subList(0, endIndex + 1),
+        steps = retainedSteps, guidePoints = guides, endsBeforeProviderEndpoint = true)
 }
 
 fun parseDestinationSearchResponse(
@@ -667,7 +714,7 @@ private fun requireKakaoSuccessResult(json: JSONObject, reason: String) {
     if (json.opt("provider_result_code") != 0) throw GatewayResponseProtocolException(reason)
 }
 
-private fun validateWalkingRoute(route: WalkingRoute, request: WalkingRouteRequest) {
+private fun validateWalkingRoute(route: WalkingRoute, request: WalkingRouteRequest): WalkingRoute {
     if (
         !request.origin.isValidCoordinate() ||
         !request.destination.isValidCoordinate() ||
@@ -767,6 +814,9 @@ private fun validateWalkingRoute(route: WalkingRoute, request: WalkingRouteReque
         projectedGuideDistancesM += projection.distanceFromStartM
     }
     validateTurnGuideCompleteness(route, projectedGuideDistancesM)
+    return if (route.provider == KAKAO_WALKING_PROVIDER) {
+        route.withoutKakaoFinalEdge(geometryDistanceM, projectedGuideDistancesM)
+    } else route
 }
 
 /** A start or later-visit guide cannot stand in for a missing guide at a clear step turn. */

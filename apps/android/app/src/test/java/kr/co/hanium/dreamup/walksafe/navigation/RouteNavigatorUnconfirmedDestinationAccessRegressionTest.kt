@@ -25,17 +25,37 @@ class RouteNavigatorUnconfirmedDestinationAccessRegressionTest {
     @Test fun automaticQuestionRetainsAccessUncertaintyWithoutChangingUserAck() {
         val nav = navigator()
         walk(nav)
-        sample(nav, 190.0, 61_000L)
-        listOf(62_000L, 63_000L, 64_000L).forEach { at ->
+        assertFalse(sample(nav, 190.0, 61_000L).arrivalCandidate)
+        listOf(62_000L, 63_000L).forEach { at ->
             assertFalse(sample(nav, 200.0, at).arrivalCandidate)
         }
-        val question = sample(nav, 200.0, 65_000L)
+        val question = sample(nav, 200.0, 64_000L)
         assertTrue(question.arrivalCandidate)
         assertFalse(question.arrived)
         assertEquals("arrival_confirmation_required", question.reason)
         assertEquals("도착했습니다. 안내를 종료합니다", question.instruction)
         val token = requireNotNull(nav.pendingDecisionToken())
         assertTrue(nav.confirmArrival(token).arrived)
+        assertFalse(nav.hasRoute())
+    }
+
+    @Test fun shortenedKakaoRouteConfirmsAtGuidanceEndWithoutReachingThePoi() {
+        val nav = RouteNavigator(RouteNavigatorConfig(maximumProgressAdvanceM = 40.0, guidanceIntervalMs = 0L))
+        val kakao = route().copy(provider = KAKAO_WALKING_PROVIDER, endsBeforeProviderEndpoint = true)
+        nav.setRoute(kakao, destination = point(240.0), origin = fix(0.0, 0L))
+        walk(nav)
+        assertFalse(sample(nav, 190.0, 61_000L).arrivalCandidate)
+        assertTrue(nav.nearbyArrivalConfirmationAvailable(61_000L))
+        assertEquals("arrival_waiting_for_trusted_evidence", nav.requestArrivalConfirmation(61_000L).reason)
+        for (at in 62_000L..63_000L step 1_000L) {
+            assertFalse(sample(nav, 200.0, at).arrivalCandidate)
+        }
+        val end = sample(nav, 200.0, 64_000L)
+        assertTrue(end.arrivalCandidate)
+        assertTrue(requireNotNull(end.instruction).contains("안내 경로의 끝"))
+        val confirmed = nav.confirmArrival(requireNotNull(nav.pendingDecisionToken()))
+        assertTrue(confirmed.arrived)
+        assertTrue(requireNotNull(confirmed.instruction).contains("입구"))
         assertFalse(nav.hasRoute())
     }
 

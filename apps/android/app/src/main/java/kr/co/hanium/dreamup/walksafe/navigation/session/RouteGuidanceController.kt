@@ -92,6 +92,7 @@ internal class RouteGuidanceController(
         fun submitInstalledStart(message: String, current: () -> Boolean, terminal: () -> Unit): Boolean
     }
     interface ArrivalCompletion {
+        val announcement: String get() = "도착했습니다. 안내를 종료합니다"
         fun isCurrent(): Boolean
         fun finish()
     }
@@ -164,7 +165,7 @@ internal class RouteGuidanceController(
         callbacks.postDelayed(timeout, ARRIVAL_COMPLETION_TIMEOUT_MS)
         val previousResponseGeneration = speech.commandGeneration
         val accepted = try {
-            submitSpeech("도착했습니다. 안내를 종료합니다", ::current, ::terminal, ::terminal)
+            submitSpeech(owner.announcement, ::current, ::terminal, ::terminal)
         } catch (_: RuntimeException) {
             terminal()
             false
