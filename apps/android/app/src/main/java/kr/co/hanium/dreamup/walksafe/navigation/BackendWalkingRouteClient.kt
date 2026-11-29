@@ -146,6 +146,14 @@ interface WalkingRouteTransport {
 
 /** Blocking transport that fully consumes each response before disconnecting the connection. */
 class HttpUrlConnectionWalkingRouteTransport : WalkingRouteTransport {
+    internal var kakaoDebugLog: KakaoApiDebugLog? = null
+
+    override fun postKakaoCall(url: String, body: String) =
+        NavigationHttp.kakaoCall(url, "POST", body, kakaoDebugLog)
+
+    override fun getKakaoCall(url: String) =
+        NavigationHttp.kakaoCall(url, "GET", null, kakaoDebugLog)
+
     override fun post(url: String, body: String, session: GatewayFieldSession): String {
         return postCall(url, body, session).execute()
     }
@@ -178,7 +186,7 @@ class HttpUrlConnectionWalkingRouteTransport : WalkingRouteTransport {
 }
 
 private object NavigationHttp {
-    fun kakaoCall(url: String, method: String, body: String?): CancellableNetworkCall<String> {
+    fun kakaoCall(url: String, method: String, body: String?, debugLog: KakaoApiDebugLog? = null): CancellableNetworkCall<String> {
         val walking = method == "POST"
         require(
             if (walking) url == "$KAKAO_RELAY_ORIGIN/api/navigation/walking"
@@ -191,6 +199,7 @@ private object NavigationHttp {
             body = body,
             session = null,
             failureReason = if (walking) "walking_route_failed" else "destination_search_failed",
+            kakaoDebugLog = debugLog,
         )
     }
 
@@ -200,6 +209,7 @@ private object NavigationHttp {
         body: String?,
         session: GatewayFieldSession?,
         failureReason: String,
+        kakaoDebugLog: KakaoApiDebugLog? = null,
     ): CancellableNetworkCall<String> {
         val authenticatedNavigationSession = session?.takeIf {
             val origin = it.gatewayBaseUrl.trimEnd('/')
@@ -216,6 +226,9 @@ private object NavigationHttp {
                 endpoint.openConnection() as HttpURLConnection
             }
             cancellation.attach(connection)
+            val trace = kakaoDebugLog?.begin(method == "POST",
+                "$method ${endpoint.file}" + if (body == null) "" else "\n$body")
+            var responseCaptured = false
             try {
                 connection.apply {
                     requestMethod = method
@@ -227,6 +240,7 @@ private object NavigationHttp {
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Accept-Encoding", "identity")
                     setRequestProperty("Connection", "close")
+                    if (trace != null) setRequestProperty("X-WalkMate-Kakao-Debug", "1")
                     session?.requestHeaders()?.forEach(::setRequestProperty)
                 }
                 if (body != null) {
@@ -242,10 +256,14 @@ private object NavigationHttp {
                     }
                 }
                 val response = connection.readBoundedResponse(
-                    WALKING_ROUTE_MAX_RESPONSE_BYTES,
+                    if (trace == null) WALKING_ROUTE_MAX_RESPONSE_BYTES else KAKAO_DEBUG_MAX_RESPONSE_BYTES,
                     cancellation,
                     strictSuccessFraming = true,
                 )
+                if (trace != null) {
+                    responseCaptured = true
+                    trace("HTTP ${response.statusCode}", response.body)
+                }
                 if (response.statusCode in 200..299 && response.statusCode != 200) {
                     throw GatewayResponseProtocolException("navigation_http_status_invalid")
                 }
@@ -265,6 +283,9 @@ private object NavigationHttp {
                     )
                 }
                 response.body
+            } catch (error: Exception) {
+                if (!responseCaptured) trace?.invoke(error.javaClass.simpleName, "")
+                throw error
             } finally {
                 cancellation.detach(connection)
                 connection.disconnect()
@@ -1274,6 +1295,7 @@ private const val MAX_DESTINATION_COORDINATE_CANDIDATES = 4
 private const val MAX_DESTINATION_QUERY_CODE_POINTS = 80
 private const val MAX_DESTINATION_QUERY_INPUT_CHARS = 1_024
 internal const val WALKING_ROUTE_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+private const val KAKAO_DEBUG_MAX_RESPONSE_BYTES = 6 * 1024 * 1024
 private const val MAX_ROUTE_POLYLINE_POINTS = 8_192
 private const val MAX_ROUTE_STEPS = 1_024
 private const val MAX_ROUTE_GUIDE_POINTS = 1_024

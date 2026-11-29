@@ -44,6 +44,7 @@ internal class DestinationGuidancePanel(
         val onRecognitionDisplay: () -> Unit = {},
         val onStationaryReport: () -> Unit = {},
         val onConfirmNearbyArrival: () -> Unit = {},
+        val onKakaoDiagnostics: (() -> Unit)? = null,
     )
 
     val voiceReportButton = Button(context).apply {
@@ -214,7 +215,7 @@ internal class DestinationGuidancePanel(
         destinationCancelButton,
         destinationSearchResultsContainer,
         destinationMoreButton,
-    )
+    ).apply { actions.onKakaoDiagnostics?.let { addView(style.accessiblePriorityUserButton("카카오 API 로그", onClick = it)) } }
 
     val nativeDestinationConfirmationControls = style.walkSection(
         null,
@@ -264,7 +265,7 @@ internal class DestinationGuidancePanel(
         nativeGuidanceStatusText,
         nativeGuidanceMeasurementText,
         nativeGuidanceRetryButton,
-    )
+    ).apply { actions.onKakaoDiagnostics?.let { addView(style.accessiblePriorityUserButton("카카오 API 로그", onClick = it)) } }
 
     val nativeVoiceControls = style.walkSection(
         null,

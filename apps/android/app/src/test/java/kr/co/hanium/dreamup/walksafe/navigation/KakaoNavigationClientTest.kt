@@ -135,6 +135,36 @@ class KakaoNavigationClientTest {
         }
     }
 
+    @Test fun `debug records keep the latest raw route separately and discard late private data`() {
+        val log = KakaoApiDebugLog()
+        assertNull(log.begin(true, "before foreground"))
+        log.resume()
+        val search = requireNotNull(log.begin(false, "GET search"))
+        val earlier = requireNotNull(log.begin(true, "POST older route"))
+        val route = requireNotNull(log.begin(true, "POST active route"))
+        val json = """{"kakao_debug":{"calls":[{"response":{"status":"END_LINK_NOT_FOUND"}}]}}"""
+        search("HTTP 200", SEARCH_RESPONSE)
+        route("HTTP 422", json)
+        earlier("HTTP 200", ROUTE_RESPONSE)
+        assertEquals(listOf(
+            KakaoApiDebugLog.Entry("GET search", "HTTP 200", SEARCH_RESPONSE),
+            KakaoApiDebugLog.Entry("POST active route", "HTTP 422", json),
+        ), log.snapshot())
+        log.pause()
+        log.resume()
+        route("HTTP 200", ROUTE_RESPONSE)
+        assertEquals(emptyList<KakaoApiDebugLog.Entry>(), log.snapshot())
+    }
+
+    @Test fun `full diagnostic envelope does not change normalized route validation`() {
+        val transport = RecordingTransport()
+        val client = BackendWalkingRouteClient(transport, RELAY)
+        val expected = client.fetchRoute(SESSION, REQUEST)
+        transport.route = JSONObject(ROUTE_RESPONSE).put("kakao_debug", JSONObject().put("calls",
+            JSONArray().put(JSONObject().put("response", JSONObject().put("status", "OK"))))).toString()
+        assertEquals(expected, client.fetchRoute(SESSION, REQUEST))
+    }
+
     private fun assertProtocolError(reason: String, action: () -> Unit) {
         assertEquals(reason, assertThrows(GatewayResponseProtocolException::class.java) { action() }.reason)
     }
