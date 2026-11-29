@@ -405,9 +405,10 @@ class RiskFeedbackDeliveryBehaviorTest {
 
 internal class RiskFixture(
     val policy: WalkSafeFeedbackPolicy = WalkSafeFeedbackPolicy(),
+    traceEnabled: Boolean = false,
     publishMeasuredWarningTarget: ((SelectedMeasuredWarning, Long) -> Unit)? = null,
-    traceEnabled: Boolean = publishMeasuredWarningTarget != null,
 ) {
+    private val hasWarningTrace = traceEnabled || publishMeasuredWarningTarget != null
     val warningTrace = mutableListOf<String>()
     val runtime=DeliveryNativeRuntime();val lock=Any();val mountingLock=Any()
     var generation=7;var foreground=true;var epoch:WalkRuntimeEpoch?=WalkRuntimeEpoch("risk-walk",0)
@@ -428,7 +429,7 @@ internal class RiskFixture(
     val coordinator: AndroidTactileFrameCoordinator = createProductionAndroidTactileFrameCoordinator(policy,TactileFrameFeedbackActuator { deliverDispatch(it) })
     init {
         coordinator.measuredWarningDisplayRequested = { publishMeasuredWarningTarget != null }
-        coordinator.warningSelectionTraceEnabled = traceEnabled
+        coordinator.warningSelectionTraceEnabled = hasWarningTrace
     }
     val controller: RiskFeedbackDeliveryController<Any> = RiskFeedbackDeliveryController<Any>(policy,lock,mountingLock,
         admission=port { n,a -> when(n){
@@ -475,7 +476,7 @@ internal class RiskFixture(
                 return dispatchTactileFrameFeedback(frame,stale,deviceGateAllowsAlerts,nowMs,feedbackActuatorOverride,independentFreshOutputs,warningContext)
             }
         }, publishMeasuredWarningTarget = publishMeasuredWarningTarget,
-        warningTrace = if (traceEnabled) ({ warningTrace += it }) else null)
+        warningTrace = if (hasWarningTrace) ({ warningTrace += it }) else null)
     fun completedBatch(): UnknownObjectFeedbackBatch {
         val measured = deliveryRiskOutput().copy(trackId = "unknown:1:7", className = UnknownObjectFeedbackPolicy.CLASS_NAME,
             walkingObstacleCandidate = true, userFacing = UserFacingDepth(null, MessageLevel.CAUTION, "독립 물체 경고"))
