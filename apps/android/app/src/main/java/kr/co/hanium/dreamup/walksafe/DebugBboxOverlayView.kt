@@ -122,7 +122,9 @@ class DebugBboxOverlayView private constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w != oldw || h != oldh) clear()
+        if (w != oldw || h != oldh) {
+            if (recognitionWarning == null) clear() else postInvalidateOnAnimation()
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -138,7 +140,8 @@ class DebugBboxOverlayView private constructor(
             val nextExpiry = warning.paint(nowMs) { box ->
                 val bounds = box.rect
                 val rect = drawingRect
-                rect.set(bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height)
+                rect.set(bounds.x * width, bounds.y * height,
+                    (bounds.x + bounds.width) * width, (bounds.y + bounds.height) * height)
                 val isSam = box.model == SelectedMeasuredWarning.Model.FASTSAM
                 canvas.drawRect(rect, if (isSam) samWarningPaint else detectionPaint)
                 drawLabel(canvas, box.label, rect.left, if (isSam) rect.bottom else rect.top)
@@ -163,7 +166,7 @@ class DebugBboxOverlayView private constructor(
             canvas.drawRect(rect, paint)
             canvas.drawCircle(rect.centerX(), rect.centerY(), CENTER_RADIUS, centerPaint)
             val label = when {
-                compactHomeCaptions -> if (presentation.stale) HomeCameraCaptions.withoutDistance(box.label) else box.label
+                compactHomeCaptions -> box.label
                 presentation.interpolated -> "${box.label} · interp"
                 // A smooth display is not a current observation: show how old its source is.
                 presentation.stale -> "${box.label} · stale ${presentation.sourceAgeMs}ms"
@@ -229,8 +232,10 @@ class DebugBboxOverlayView private constructor(
 
     companion object {
         internal fun homeCamera(context: Context, samDisplayMaxAgeMs: Long? = null): DebugBboxOverlayView {
-            val continuity = if (samDisplayMaxAgeMs == null) DebugOverlayContinuity()
-            else DebugOverlayContinuity(maxSourceAgeMs = samDisplayMaxAgeMs + 1L)
+            val continuity = DebugOverlayContinuity(
+                maxSourceAgeMs = (samDisplayMaxAgeMs ?: HomeCameraCaptions.DISTANCE_MAX_AGE_MS) + 1L,
+                homeCaptions = true,
+            )
             return DebugBboxOverlayView(context, continuity, samDisplayMaxAgeMs != null, compactHomeCaptions = true)
         }
 

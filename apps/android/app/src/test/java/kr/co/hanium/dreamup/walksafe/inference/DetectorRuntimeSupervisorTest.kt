@@ -370,6 +370,43 @@ class DetectorRuntimeSupervisorTest {
     }
 
     @Test
+    fun briefStarvationCanRecoverWithoutEverAcceptingAnOldFrame() {
+        val supervisor = DetectorRuntimeSupervisor(maximumValidOutputGapMs = 2_000L,
+            maximumCaptureAgeMs = 800L, ownsCurrentWork = { true })
+        supervisor.succeed(atElapsedRealtimeMs = 100L)
+        val late = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.empty(), 200L, 1_350L)
+        assertFalse(late.freshOutputAccepted)
+        assertEquals(KEEP, late.action)
+        val recovered = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.empty(), 1_400L, 1_800L)
+        assertTrue(recovered.freshOutputAccepted)
+        assertEquals(KEEP, recovered.action)
+
+        val beforeDeadline = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.empty(), 2_500L, 3_799L)
+        assertFalse(beforeDeadline.freshOutputAccepted)
+        assertEquals(KEEP, beforeDeadline.action)
+        val afterDeadline = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.unavailable(), 3_800L, 3_801L)
+        assertFalse(afterDeadline.freshOutputAccepted)
+        assertEquals(DetectorRuntimeFailureAction.SAFE_STOP, afterDeadline.action)
+    }
+
+    @Test
+    fun aCompletedExactWarningOnlyCallDoesNotCountAsARegularFreshOutput() {
+        val supervisor = DetectorRuntimeSupervisor(maximumValidOutputGapMs = 2_000L,
+            maximumCaptureAgeMs = 800L, ownsCurrentWork = { true })
+        supervisor.succeed(atElapsedRealtimeMs = 100L)
+        val measured = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.empty(), 900L, 2_900L,
+            measuredWarningMaxAgeMs = 2_000L)
+        assertTrue(measured.warningOnlyOutputAccepted)
+        assertFalse(measured.freshOutputAccepted)
+        assertEquals(KEEP, measured.action)
+
+        val expired = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.empty(), 3_200L, 5_201L,
+            measuredWarningMaxAgeMs = 2_000L)
+        assertFalse(expired.warningOnlyOutputAccepted)
+        assertEquals(DetectorRuntimeFailureAction.SAFE_STOP, expired.action)
+    }
+
+    @Test
     fun unavailableCallsOnlyDuringAWalkStopAfterTheFreshnessBoundWithoutAddingFailures() {
         val afterSuccess = owned(maximumConsecutiveFailures = 3)
         afterSuccess.succeed(atElapsedRealtimeMs = 0L)

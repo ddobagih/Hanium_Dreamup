@@ -12,7 +12,8 @@ public final class FastSamDecoder {
     public static final int PROTO_SIZE = 192, MASK_CHANNELS = 32, MAX_DETECTIONS = 100;
     /** Empty masks may refill the result, with bounded extra CPU work on mobile hardware. */
     private static final int MAX_MASK_ATTEMPTS = MAX_DETECTIONS * 2;
-    public static final float CONFIDENCE = .25f, NMS_IOU = .7f;
+    public static final float CONFIDENCE = .20f, NMS_IOU = .7f;
+    private static final float FROZEN_RESEARCH_CONFIDENCE = .25f;
 
     private static final class Candidate {
         final int anchor;
@@ -148,7 +149,7 @@ public final class FastSamDecoder {
                 if (research) {
                     masks.add(tightMask(bits, area, candidate, originalWidth, originalHeight,
                         roiLeft, roiTop, roiRight, roiBottom));
-                    if (candidate.score > CONFIDENCE) {
+                    if (candidate.score > FROZEN_RESEARCH_CONFIDENCE) {
                         if (selected.size() <= 100) prefixes[0]++;
                         if (selected.size() <= 200) prefixes[1]++;
                     }

@@ -64,6 +64,32 @@ object UnknownSpatialRelevance {
         }, scene, context, origin, up, right, forward)
     }
 
+    /** Full Depth has no confidence plane. Only a connected, independently visible surround
+     * can corroborate its flat geometry; no tracked AR plane or per-pixel confidence is invented. */
+    internal fun corroboratesFullDepthGround(
+        samples: List<UnknownSpatialSample>, context: UnknownSpatialContext,
+        surroundings: Sequence<UnknownSpatialSample>, height: Float,
+    ): Boolean {
+        if (-height !in 1.1f..2.2f || samples.size < 8) return false
+        val pose = context.pose
+        val origin = Vec3(pose.positionX, pose.positionY, pose.positionZ)
+        val up = context.gravityUpInAnchor ?: return false
+        val forward = horizontalForward(context, up) ?: return false
+        val right = cross(forward, up).normalized()
+        fun coordinates(sample: UnknownSpatialSample): Coordinates {
+            val delta = sample.pointInAnchor - origin
+            return Coordinates(sample, delta.dot(right), delta.dot(forward), delta.dot(up))
+        }
+        val mask = samples.map(::coordinates)
+        val support = surroundings.map(::coordinates).filter {
+            agreesWithFloor(it.height, height) && it.forward in .1f..3f && abs(it.lateral) <= 1.2f
+        }.toList()
+        return hasContinuousGround(mask, support)
+    }
+
+    internal fun agreesWithFloor(sampleHeight: Float, floorHeight: Float): Boolean =
+        abs(sampleHeight - floorHeight) <= FLOOR_RESIDUAL_M
+
     private fun horizontalTravel(context: UnknownSpatialContext, up: Vec3): Vec3? =
         context.travelVelocityInAnchorMps?.takeIf { finite(it) && it.norm() in .15f..3.5f }
             ?.let { it - up * it.dot(up) }?.takeIf { it.norm() >= .15f }
@@ -158,38 +184,42 @@ object UnknownSpatialRelevance {
                     Coordinates(sample, d.dot(right), d.dot(forward), d.dot(up)) } }
                 .filter { abs(it.height - height) <= FLOOR_RESIDUAL_M && it.forward in .1f..3f &&
                     abs(it.lateral) <= 1.2f && insidePolygon(it.lateral, it.forward, bounds) }
-            if (support.size < 24) continue
-            // A disconnected far horizontal shelf does not establish traversable ground near feet.
-            val cells = support.groupBy(Coordinates::cell)
-            val remaining = cells.keys.toMutableSet()
-            while (remaining.isNotEmpty()) {
-                val queue = ArrayDeque<Pair<Int, Int>>()
-                val seed = remaining.first(); remaining.remove(seed); queue.add(seed)
-                val component = mutableListOf<Coordinates>()
-                val componentCells = mutableSetOf(seed)
-                while (queue.isNotEmpty()) {
-                    val cell = queue.removeFirst(); component.addAll(cells.getValue(cell))
-                    // Cells accelerate lookup only. Floating point rounding at a cell boundary
-                    // must not break genuinely adjacent depth samples or bridge a physical gap.
-                    for (dx in -2..2) for (dy in -2..2) {
-                        val neighbor = cell.first + dx to cell.second + dy
-                        if (neighbor !in remaining) continue
-                        val connected = cells.getValue(cell).any { a -> cells.getValue(neighbor).any { b ->
-                            val lateral = a.lateral - b.lateral; val ahead = a.forward - b.forward
-                            lateral * lateral + ahead * ahead <= .25f * .25f
-                        } }
-                        if (connected && remaining.remove(neighbor)) {
-                            componentCells.add(neighbor)
-                            queue.add(neighbor)
-                        }
+            if (hasContinuousGround(mask, support)) return true
+        }
+        return false
+    }
+
+    private fun hasContinuousGround(mask: List<Coordinates>, support: List<Coordinates>): Boolean {
+        if (support.size < 24) return false
+        // A disconnected far horizontal shelf does not establish traversable ground near feet.
+        val cells = support.groupBy(Coordinates::cell)
+        val remaining = cells.keys.toMutableSet()
+        while (remaining.isNotEmpty()) {
+            val queue = ArrayDeque<Pair<Int, Int>>()
+            val seed = remaining.first(); remaining.remove(seed); queue.add(seed)
+            val component = mutableListOf<Coordinates>()
+            val componentCells = mutableSetOf(seed)
+            while (queue.isNotEmpty()) {
+                val cell = queue.removeFirst(); component.addAll(cells.getValue(cell))
+                // Neighbouring buckets alone cannot bridge a physical gap.
+                for (dx in -2..2) for (dy in -2..2) {
+                    val neighbor = cell.first + dx to cell.second + dy
+                    if (neighbor !in remaining) continue
+                    val connected = cells.getValue(cell).any { a -> cells.getValue(neighbor).any { b ->
+                        val lateral = a.lateral - b.lateral; val ahead = a.forward - b.forward
+                        lateral * lateral + ahead * ahead <= .25f * .25f
+                    } }
+                    if (connected && remaining.remove(neighbor)) {
+                        componentCells.add(neighbor)
+                        queue.add(neighbor)
                     }
                 }
-                if (component.size >= 24 && component.minOf { it.forward } <= .70f &&
-                    component.maxOf { it.forward } >= 1.5f &&
-                    component.maxOf { it.forward } - component.minOf { it.forward } >= 1f &&
-                    component.minOf { it.lateral } <= -.4f && component.maxOf { it.lateral } >= .4f &&
-                    mask.all { touchesFloorSupport(it, componentCells, cells) }) return true
             }
+            if (component.size >= 24 && component.minOf { it.forward } <= .70f &&
+                component.maxOf { it.forward } >= 1.5f &&
+                component.maxOf { it.forward } - component.minOf { it.forward } >= 1f &&
+                component.minOf { it.lateral } <= -.4f && component.maxOf { it.lateral } >= .4f &&
+                mask.all { touchesFloorSupport(it, componentCells, cells) }) return true
         }
         return false
     }

@@ -8,6 +8,7 @@ import kr.co.hanium.dreamup.walksafe.inference.RuntimeLoadCompletion
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualTrackingConfig
 import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointTracker
 import kr.co.hanium.dreamup.walksafe.inference.tracking.UnknownMaterialPointCaptureLease
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.FastSamDecoder
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
 import kr.co.hanium.dreamup.walksafe.device.CameraDetectorAdmissionPolicy
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
@@ -36,6 +37,8 @@ import kr.co.hanium.dreamup.walksafe.feedback.PROXIMITY_WARNING_MESSAGE
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageDiagnostics
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.RecognitionStageReason
 import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.note
+import kr.co.hanium.dreamup.walksafe.CameraUnknownObservation
+import kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
 import kr.co.hanium.dreamup.walksafe.depth.unknown.FrozenUnknownDepthCapture
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownDepthFrameResult
 import kr.co.hanium.dreamup.walksafe.depth.unknown.sameCapture
@@ -68,6 +71,7 @@ internal class UnknownCaptureCoordinator(
     fun clearGroupedSamPanel() = synchronized(frameStateLock) {
         unknownProcessingContext?.grouped?.join?.retire()
         unknownProcessingContext?.grouped = null
+        unknownProcessingContext?.recognitionDistances = null
         groupedLane.clear()
     }
     @Volatile private var unknownFrameCopyOwner: UnknownFrameCopyClaim? = null
@@ -109,6 +113,19 @@ internal class UnknownCaptureCoordinator(
     private data class HistoricalSamObservation(val modelGeneration: Long, val geometryVersion: Long,
         val display: HistoricalSamDisplay)
 
+    private data class SamRecognitionDistances(val panel: Long, val model: Long, val geometry: Long,
+        val feedbackGeneration: Int, val frame: GuidanceRecognitionDisplay.Frame)
+
+    fun recognitionDistances(panel: Long, nowMs: Long): List<GuidanceRecognitionDisplay.Item> {
+        val context = unknownProcessingContext ?: return emptyList()
+        val observation = context.recognitionDistances ?: return emptyList()
+        val runtime = scopeReader.runtime()
+        return if (observation.panel == panel && runtime.modelGeneration == observation.model &&
+            runtime.geometryVersion == observation.geometry && runtime.feedbackLifecycleGeneration == observation.feedbackGeneration &&
+            isUnknownCaptureOwnerCurrent(context)
+        ) observation.frame.visibleItems(nowMs).filter { it.hasDistance(nowMs) } else emptyList()
+    }
+
     fun historicalSamDisplay(): HistoricalSamDisplay? {
         val context = unknownProcessingContext ?: return null
         val observation = context.historicalSam ?: return null
@@ -124,11 +141,6 @@ internal class UnknownCaptureCoordinator(
         if (trackId.startsWith("unknown:")) unknownProcessingContext?.let { context ->
             trackId.startsWith("unknown:${context.identity}:") && isUnknownContextCurrent(context)
         } == true else true
-
-    /** Display holds follow producer retirement but not an ordinary metric freshness gap. */
-    internal fun ownsFeedbackTrack(trackId: String): Boolean = unknownProcessingContext?.let { context ->
-        trackId.startsWith("unknown:${context.identity}:") && isUnknownCaptureOwnerCurrent(context)
-    } == true
 
     private fun isCurrentFrameGeneration(generation: Int, epoch: WalkRuntimeEpoch): Boolean =
         scopeReader.ownsFrame(generation, epoch)
@@ -176,6 +188,7 @@ internal class UnknownCaptureCoordinator(
         var tactileJoin: UnknownTactileJoin? = null
         @Volatile var grouped: GroupedCapture? = null
         @Volatile var historicalSam: HistoricalSamObservation? = null
+        @Volatile var recognitionDistances: SamRecognitionDistances? = null
     }
 
     private data class UnknownTactileJoin(
@@ -551,6 +564,7 @@ internal class UnknownCaptureCoordinator(
         val capturedAtMs = token.capturedElapsedNs / 1_000_000L
         val strict = started - capturedAtMs in 0L..MAX_DEPTH_DETECTION_SOURCE_AGE_MS
         var processed: UnknownDepthFrameResult? = null
+        var obstacleMasks: List<InstanceMask> = emptyList()
         var recognized = false
         var warned = false
         try {
@@ -564,7 +578,7 @@ internal class UnknownCaptureCoordinator(
             }
             note(RecognitionStageReason.SAM_COMPLETED, context.detectorGeneration)
             recognized = true
-            val obstacleMasks = walkingObstacleMasks(result.masks)
+            obstacleMasks = walkingObstacleMasks(result.masks)
             if (exactCaptureProximity) context.historicalSam = HistoricalSamObservation(
                 attachment.modelGeneration, attachment.geometryVersion, HistoricalSamDisplay(capturedAtMs, obstacleMasks.size))
             attachment.grouped?.let { grouping ->
@@ -685,6 +699,25 @@ internal class UnknownCaptureCoordinator(
             }
             if (supplemental != null) scheduleCompletedRisk(supplemental, context, attachment.processingLease,
                 attachment.feedbackGeneration, attachment.geometryVersion, attachment.modelGeneration)
+            val panel = attachment.grouped
+            if (panel != null && panel.current() &&
+                completed - capturedAtMs in 0L..GuidanceRecognitionDisplay.DISTANCE_MAX_AGE_MS) {
+                val selected = CameraUnknownObservation.selectForDisplay(depth.observations,
+                    depth.objects + depth.proximityObjects, emptyList(), limit = 3, homeCaptions = true)
+                val rows = selected.map { GuidanceRecognitionDisplay.samRangeItem(it, capturedAtMs, token.cpuImageTimestampNs) }
+                val frame = GuidanceRecognitionDisplay.Frame(capturedAtMs, rows.size, rows, "")
+                synchronized(frameStateLock) {
+                    val previous = context.recognitionDistances?.takeIf { it.panel == panel.panel.id &&
+                        it.model == attachment.modelGeneration && it.geometry == attachment.geometryVersion &&
+                        it.feedbackGeneration == attachment.feedbackGeneration }
+                    if (panel.current() && isUnknownContextCurrent(context) &&
+                        (previous == null || previous.frame.capturedAtMs < capturedAtMs)) {
+                        context.recognitionDistances = SamRecognitionDistances(panel.panel.id, attachment.modelGeneration,
+                            attachment.geometryVersion, attachment.feedbackGeneration,
+                            frame.retainDistancesFrom(previous?.frame, completed))
+                    }
+                }
+            }
         } finally {
             val completed = attachment.attempt.complete(
                 clock.elapsedRealtimeMs(),
@@ -706,17 +739,18 @@ internal class UnknownCaptureCoordinator(
             clearAttempt(context, attachment.attempt)
             if (recognized && completed) {
                 recognitionLog?.fastSam(context.identity, token, result.masks)
-                logUnknownDepth(result, processed, warned)
+                logUnknownDepth(result, obstacleMasks, processed, warned)
             }
         }
     }
 
-    private fun logUnknownDepth(result: FastSamResult<UnknownRuntimeAttachment>, depth: UnknownDepthFrameResult?, warned: Boolean) {
+    private fun logUnknownDepth(result: FastSamResult<UnknownRuntimeAttachment>, obstacleMasks: List<InstanceMask>,
+                                depth: UnknownDepthFrameResult?, warned: Boolean) {
         val log = warningLog ?: return
         val frame = result.token.frameId
         var obstacleIndex = 0
         result.masks.forEachIndexed { rawIndex, mask ->
-            val qualifies = mask.score() > WALKING_OBSTACLE_MASK_CONFIDENCE
+            val qualifies = obstacleMasks.getOrNull(obstacleIndex) === mask
             val index = if (qualifies) obstacleIndex++ else -1
             val observation = depth?.observations?.getOrNull(index)?.takeIf { it.sourceDetectionIndex == index }
                 ?: depth?.observations?.firstOrNull { it.sourceDetectionIndex == index }
@@ -732,7 +766,8 @@ internal class UnknownCaptureCoordinator(
             runCatching {
                 log("model=FASTSAM stage=measurement camera=AR frame=$frame mask_index=$rawIndex " +
                     "track=${output?.trackId ?: "-"} range_m=${output?.riskDistanceM ?: "-"} " +
-                    "depth_confidence=${output.loggedDistanceConfidence() ?: "-"} source=${output?.source ?: "-"} reason=$reason")
+                    "depth_confidence=${output.loggedDistanceConfidence() ?: "-"} source=${output?.source ?: "-"} " +
+                    "reason=$reason")
             }
         }
         runCatching {
@@ -1034,10 +1069,7 @@ internal class UnknownCaptureCoordinator(
     }
 }
 
-private const val WALKING_OBSTACLE_MASK_CONFIDENCE = .40f
-
-/** The decoder's >.25 result remains intact for the independent tactile join. */
-internal fun walkingObstacleMasks(masks: List<InstanceMask>): List<InstanceMask> =
-    if (masks.any { !(it.score() > WALKING_OBSTACLE_MASK_CONFIDENCE) })
-        masks.filter { it.score() > WALKING_OBSTACLE_MASK_CONFIDENCE }
-    else masks
+internal fun walkingObstacleMasks(masks: List<InstanceMask>): List<InstanceMask> {
+    if (masks.all { it.score() > FastSamDecoder.CONFIDENCE }) return masks
+    return masks.filter { it.score() > FastSamDecoder.CONFIDENCE }
+}

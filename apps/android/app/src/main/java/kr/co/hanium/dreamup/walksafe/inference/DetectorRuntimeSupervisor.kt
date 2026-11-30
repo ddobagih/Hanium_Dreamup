@@ -16,8 +16,8 @@ enum class DetectorRuntimeFailureKind {
 }
 
 /**
- * S10-4: only unavailable calls or old captures arrived for longer than the freshness bound. Waiting
- * for a failure count would keep walking on stale detection (FP-043-DETAIL-01), so it stops at once.
+ * S10-4: only unavailable calls or old captures arrived past the no-output deadline.
+ * Do not wait for a failure count once the independent recovery window expires.
  */
 internal class DetectorValidOutputExpired :
     IllegalStateException("no fresh completed detector output within the freshness bound")
@@ -49,12 +49,13 @@ class DetectorWorkClaim(
 data class DetectorOutputDecision(
     val freshOutputAccepted: Boolean,
     val action: DetectorRuntimeFailureAction,
+    val warningOnlyOutputAccepted: Boolean = false,
 )
 
 /** Prevents model replacement during a walk while retaining an offline next-walk fallback choice. */
 class DetectorRuntimeSupervisor(
     private val maximumConsecutiveFailures: Int = 3,
-    /** Detection freshness bound (VisualTrackingConfig.maxDetectionAgeMs upper bound). */
+    /** Time allowed to get another valid output; never the age of usable detection evidence. */
     private val maximumValidOutputGapMs: Long = 800L,
     /**
      * S14-35: time window for the failure rate, next to the count window. The initial value covers the
@@ -62,6 +63,7 @@ class DetectorRuntimeSupervisor(
      * window and rate are measured on supported devices.
      */
     private val failureRateWindowMs: Long = maximumValidOutputGapMs * FAILURE_RATE_WINDOW_FRESHNESS_MULTIPLE,
+    private val maximumCaptureAgeMs: Long = maximumValidOutputGapMs,
     /**
      * S14-36: the ownership check of an admitted call (current detector run and pacing ticket). The
      * supervisor applies it itself, so a late output of an earlier call cannot count. Default: none owns.
@@ -101,12 +103,15 @@ class DetectorRuntimeSupervisor(
         timedFailureCount = 0
     }
 
+    internal fun isCaptureFresh(capturedAtMs: Long, observedAtMs: Long): Boolean =
+        observedAtMs - capturedAtMs in 0L..maximumCaptureAgeMs
+
     /**
      * The only way an inference outcome reaches the supervisor (S14-36, S10-4). A call that no longer
-     * owns the current run and pacing ticket changes nothing. A completed inference whose capture is
-     * within the freshness bound is a valid output. An unavailable call or an old capture is neither a
-     * success nor a failure: it keeps the no-valid-output clock running, and during an active walk the
-     * clock past the freshness bound stops without waiting for a count.
+     * owns the current run and pacing ticket changes nothing. Completed same-capture warning
+     * output may refresh the liveness clock without entering ordinary tracking or depth joins.
+     * An unavailable call or an expired capture leaves the clock running; once it expires during
+     * a walk, stop without waiting for the failure count.
      */
     fun onDetectorOutput(
         claim: DetectorWorkClaim,
@@ -114,17 +119,21 @@ class DetectorRuntimeSupervisor(
         capturedAtElapsedRealtimeMs: Long,
         completedAtElapsedRealtimeMs: Long,
         activeWalk: Boolean = true,
+        measuredWarningMaxAgeMs: Long? = null,
     ): DetectorOutputDecision {
         if (!ownsCurrentWork(claim)) {
             return DetectorOutputDecision(false, DetectorRuntimeFailureAction.KEEP_CURRENT)
         }
         enterRun(claim.run)
-        val captureAgeMs = completedAtElapsedRealtimeMs - capturedAtElapsedRealtimeMs
-        if (result.inferenceCompleted && captureAgeMs in 0L..maximumValidOutputGapMs) {
+        val fresh = result.inferenceCompleted && isCaptureFresh(capturedAtElapsedRealtimeMs, completedAtElapsedRealtimeMs)
+        val warningOnly = !fresh && result.inferenceCompleted && !result.partial &&
+            capturedAtElapsedRealtimeMs >= 0L && measuredWarningMaxAgeMs != null &&
+            completedAtElapsedRealtimeMs - capturedAtElapsedRealtimeMs in 0L..measuredWarningMaxAgeMs
+        if (fresh || warningOnly) {
             consecutiveFailures = 0
             rememberOutcome(failed = false, atElapsedRealtimeMs = completedAtElapsedRealtimeMs)
             validOutputClockStartMs = completedAtElapsedRealtimeMs
-            return DetectorOutputDecision(true, DetectorRuntimeFailureAction.KEEP_CURRENT)
+            return DetectorOutputDecision(fresh, DetectorRuntimeFailureAction.KEEP_CURRENT, warningOnly)
         }
         val clockStart = validOutputClockStartMs
             ?: completedAtElapsedRealtimeMs.also { validOutputClockStartMs = it }

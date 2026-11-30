@@ -25,6 +25,27 @@ class DebugOverlayContinuityTest {
         assertEquals(2_000L, continuity.render(3_000L).boxes.single().sourceAgeMs)
         assertTrue(continuity.render(3_001L).boxes.isEmpty())
     }
+
+    @Test fun homeDistanceSurvivesAYoungerSameTrackBoxButNeverRenewsItsOwnCapture() {
+        val continuity = DebugOverlayContinuity(maxSourceAgeMs = 2_001L, homeCaptions = true)
+        val measured = box(0f).copy(label = "사람 · 약 1.25m (추정)", trackKey = "person-1")
+        val missing = measured.copy(label = "사람")
+        continuity.update(listOf(measured), 1L, 1_000L, 1_890L, animate = false)
+        assertEquals("사람 · 이전 약 1.25m (추정)", continuity.render(1_891L).boxes.single().box.label)
+        continuity.update(listOf(missing), 2L, 1_600L, 2_000L, animate = false)
+        assertEquals("사람 · 이전 약 1.25m (추정)", continuity.render(3_000L).boxes.single().box.label)
+        assertEquals(1L, continuity.render(3_000L).nextRedrawDelayMs)
+        assertEquals("사람", continuity.render(3_001L).boxes.single().box.label)
+    }
+
+    @Test fun homeDistanceNeverMovesToAnotherTrackAtTheSameBox() {
+        val continuity = DebugOverlayContinuity(maxSourceAgeMs = 2_001L, homeCaptions = true)
+        val first = box(0f).copy(label = "사람 · 1.25m", trackKey = "person-1")
+        continuity.update(listOf(first), 1L, 1_000L, 1_400L, animate = false)
+        continuity.update(listOf(first.copy(label = "사람", trackKey = "person-2")),
+            2L, 1_300L, 1_600L, animate = false)
+        assertEquals("사람", continuity.render(1_600L).boxes.single().box.label)
+    }
     @Test
     fun smallMovementInterpolatesOnDisplayTimeAndStopsAtObservedTarget() {
         val continuity = DebugOverlayContinuity()

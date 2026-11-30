@@ -187,8 +187,34 @@ class RouteCompassSessionTest {
         assertFalse(playing.current())
     }
 
-    private class Fixture(vicinityEnabled: Boolean = false) {
-        val g = GuidanceFixture(vicinityEnabled = vicinityEnabled)
+    @Test fun fieldCompassLogsTheSourceGateBeforeQueryAndBoundsTheAdmittedReasonLog() {
+        val fixture = Fixture(fieldDiagnostics = true)
+        val session = fixture.session
+        val state = fixture.g
+        assertNull(session.currentRouteCompassHeadingResult(1_000L))
+        assertNull(session.currentRouteCompassHeadingResult(1_100L))
+        assertNull(session.lastUnavailableReason)
+        assertEquals(1, state.logs.size)
+        assertTrue("gate=SOURCE_NOT_ADMITTED" in state.logs.single().second)
+        assertTrue("orientation_active=false" in state.logs.single().second)
+        state.now = 2_000L
+        session.ensureEarthOrientationForLocation()
+        val evidence = RouteCompassCheckEvidence(RouteFacingSource.ROTATION_VECTOR, state.now,
+            rejectedCheck = RouteCompassRejectedCheck.MAGNETIC_FIELD_INCLINATION, expectedMagneticFieldMicrotesla = 45.4321)
+        state.heading = RouteCompassHeadingResult(null, RouteCompassHeadingReason.MAGNETIC_FIELD_ANOMALY, evidence)
+        assertEquals(state.heading, session.currentRouteCompassHeadingResult(state.now))
+        session.currentRouteCompassHeadingResult(2_001L)
+        assertEquals(2, state.logs.size)
+        val log = state.logs.last()
+        assertEquals("WalkSafeNavigation", log.first)
+        assertTrue("gate=MAGNETIC_FIELD_ANOMALY" in log.second)
+        assertTrue("rejected_check=MAGNETIC_FIELD_INCLINATION" in log.second)
+        assertFalse("45.4321" in log.second)
+        assertTrue(state.recorded.isEmpty())
+    }
+
+    private class Fixture(vicinityEnabled: Boolean = false, fieldDiagnostics: Boolean = false) {
+        val g = GuidanceFixture(vicinityEnabled = vicinityEnabled, fieldDiagnostics = fieldDiagnostics)
         val ui = mutableListOf<Runnable>()
         val scheduled = mutableListOf<Pair<Long, Runnable>>()
         val evaluations = mutableListOf<Long>()

@@ -3,6 +3,10 @@ package kr.co.hanium.dreamup.walksafe.ui
 import android.content.Context
 import android.graphics.Typeface
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.method.LinkMovementMethod
+import android.text.style.URLSpan
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -13,6 +17,7 @@ import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.session.DeletionInventoryItem
 import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_BUTTON_TEXT
 import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_EMPHASIS
+import kr.co.hanium.dreamup.walksafe.ui.WalkSafeViewStyle.Companion.WS_COLOR_NOTICE_TEXT
 
 /** Settings views; consent, deletion, and session decisions remain with the caller. */
 internal class SettingsPrivacyPanel(
@@ -238,6 +243,20 @@ internal class SettingsPrivacyPanel(
         addView(reportPrivacyConsentButton)
         addView(trainingReuseConsentButton)
         guidanceDiagnosticButton?.let { addView(guidanceDiagnosticDisclosure); addView(it) }
+        if (BuildConfig.WALKSAFE_KAKAO_OSM_ROUTING) {
+            addView(TextView(context).apply {
+                text = SpannableString("도보 경로 데이터: © OpenStreetMap contributors (ODbL)").apply {
+                    setSpan(URLSpan("https://www.openstreetmap.org/copyright"), 0, length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                movementMethod = LinkMovementMethod.getInstance()
+                textSize = 14f
+                minHeight = style.accessibilityTargetSizePx()
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setTextColor(WS_COLOR_NOTICE_TEXT)
+                setLinkTextColor(WS_COLOR_NOTICE_TEXT)
+            })
+        }
     }
 
     val accountDeletionControls: LinearLayout = LinearLayout(context).apply {

@@ -8,7 +8,7 @@ import org.junit.Test
 
 /** Real Navigator and controller; SDK admission, UI scheduling and speech terminals are explicit ports. */
 class RouteGuidanceControllerTest {
-    @Test fun checkedTenMeterTurnStartsAcrossCompassInvalidationButNotRouteReplacement() {
+    @Test fun checkedEightMeterTurnStartsAcrossCompassInvalidationButNotRouteReplacement() {
         val f = GuidanceFixture(vicinityEnabled = true)
         f.installTurn()
         f.controller.updateRouteGuidance(f.fix)
@@ -84,7 +84,7 @@ class RouteGuidanceControllerTest {
         }
     }
 
-    @Test fun verifiedApproachRetiresOnlyItsOwnSubmittedInstalledSummary() {
+    @Test fun verifiedApproachWaitsForTheSubmittedSummaryBeforeSpeaking() {
         for (turnType in listOf(13, 213)) {
             val f = GuidanceFixture(vicinityEnabled = true)
             f.installTurn(turnType = turnType)
@@ -95,17 +95,13 @@ class RouteGuidanceControllerTest {
 
             val update = f.nav.update(f.fix, f.now, requestInFlight = false, facingObservation = f.heading.observation)
             f.controller.tryDispatchRouteInstruction(update, f.epoch)
-            assertFalse(summary.current())
-            assertEquals(1, f.retiredInstalledStarts)
-            val urgent = f.sent.single()
-            assertTrue(urgent.current())
-            assertEquals(listOf("ROUTE_START_SPEECH_REQUESTED", "ROUTE_START_SPEECH_TERMINAL"), f.startStages)
-
-            val replacement = f.installedStart.install("Replacement summary") { true }
+            assertTrue(summary.current())
+            assertEquals(0, f.retiredInstalledStarts)
+            assertTrue(f.sent.isEmpty())
             summary.done()
-            summary.failed()
-            assertSame("Late terminal from the retired introduction cannot clear a new route", replacement, f.installedStart.pending)
-            assertEquals(2, f.startStages.size)
+            f.runNextSpeechCallback()
+            assertTrue(f.sent.single().current())
+            assertEquals(listOf("ROUTE_START_SPEECH_REQUESTED", "ROUTE_START_SPEECH_TERMINAL"), f.startStages)
         }
     }
 
@@ -240,6 +236,52 @@ class RouteGuidanceControllerTest {
             f.validatingStarted = true
             assertFalse(speech.current())
         }
+    }
+
+    @Test fun nonDirectionalFallbackSurvivesCompassInvalidationButNotPositionOwnerChange() {
+        val f = GuidanceFixture().apply { captureStatus = true }
+        f.install()
+        f.heading = RouteCompassHeadingResult(null, RouteCompassHeadingReason.STALE)
+        f.controller.updateRouteGuidance(f.fix)
+        assertTrue(f.sent.isEmpty())
+        f.now += 1_500L
+        f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+        f.statusSent.single().done()
+        f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+        val explanation = f.sent.single()
+        assertTrue(explanation.message.contains("방향이 확인되면"))
+        assertFalse(explanation.message.contains("가세요"))
+        f.revision++
+        f.invalidation = true
+        assertFalse(f.nav.invalidateDirectionClaim(preserveMappedTurn = true))
+        f.validatingStarted = true
+        assertTrue("A compass-only fault cannot revoke an otherwise valid non-facing explanation", explanation.current())
+        f.positioningGeneration++
+        assertFalse(explanation.current())
+    }
+
+    @Test fun fieldGateLogsAreBoundedAndContainOnlyNavigationEvidenceCodes() {
+        val f = GuidanceFixture(vicinityEnabled = true, fieldDiagnostics = true)
+        f.install(KAKAO_WALKING_PROVIDER)
+        f.heading = RouteCompassHeadingResult(null, RouteCompassHeadingReason.REAR_AXIS_VERTICAL)
+        f.controller.updateRouteGuidance(f.fix)
+        val log = f.logs.single()
+        assertEquals("WalkSafeNavigation", log.first)
+        assertTrue("trigger=fix" in log.second)
+        assertTrue("mode=guidance_facing_recheck_wait" in log.second)
+        assertTrue("match=MATCHED" in log.second)
+        assertTrue("branch_samples=0" in log.second)
+        assertTrue("direction_gate=no_observation" in log.second)
+        assertTrue("turn_gate=guide_not_a_turn" in log.second)
+        assertTrue("compass_result=REAR_AXIS_VERTICAL" in log.second)
+        assertFalse(log.second.contains("127."))
+        assertFalse(log.second.contains("guidance-private"))
+        assertFalse(log.second.contains("안내"))
+        f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+        f.now += 100L
+        f.controller.retryCurrentNavigationSpeechAfterReady(f.now)
+        assertEquals(listOf("fix", "retry"), f.logs.map { it.second.substringAfter("trigger=").substringBefore(' ') })
+        assertTrue(f.recorded.isEmpty())
     }
 
     @Test fun arrivalAcceptanceWaitsForOneTerminalAndRetiresItsTimeout() {
@@ -431,6 +473,7 @@ internal class GuidanceFixture(
     suppliedRun: NavigationRunState? = null,
     vicinityEnabled: Boolean = false,
     recordDiagnostics: Boolean = false,
+    fieldDiagnostics: Boolean = false,
 ) {
     var now = 1_000L
     var scopeReads = 0
@@ -479,10 +522,12 @@ internal class GuidanceFixture(
     val lastResults = mutableListOf<String>()
     val events = mutableListOf<String>()
     val recorded = mutableListOf<Pair<String, Map<String, Any?>>>()
+    val logs = mutableListOf<Pair<String, String>>()
     val diagnostics = object : RouteGuidanceController.Diagnostics {
         override val debug = false
         override val recording = recordDiagnostics
-        override fun log(tag: String, message: String) = Unit
+        override val guidanceFieldLogEnabled = fieldDiagnostics
+        override fun log(tag: String, message: String) { logs += tag to message }
         override fun record(event: String, values: Map<String, Any?>) {
             recorded += event to values
         }
@@ -593,9 +638,9 @@ internal class GuidanceFixture(
             val current:()->Boolean={positioningAvailable&&positioningGeneration==capturedGeneration}
             current.takeIf{positioningAvailable}
         })
-    fun install() {
+    fun install(provider: String = TMAP_WALKING_PROVIDER) {
         nav.setRoute(WalkingRoute("TEST", WalkingRouteSummary(200, 200), listOf(point(0.0), point(200.0)),
-            listOf(WalkingRouteGuidePoint(0, point(100.0), null, 100, 100, turnType = 11))))
+            listOf(WalkingRouteGuidePoint(0, point(100.0), null, 100, 100, turnType = 11)), provider = provider))
         run.markRequestActive(); run.selectDestination(point(200.0))
     }
     fun installTurn(announceStartSummary: Boolean = false, turnType: Int = 13) {
@@ -603,7 +648,7 @@ internal class GuidanceFixture(
         nav.setRoute(WalkingRoute("TEST", WalkingRouteSummary(200, 200), listOf(point(0.0), point(200.0)),
             listOf(
                 WalkingRouteGuidePoint(0, point(0.0), null, 0, 0, pointType = "SP"),
-                WalkingRouteGuidePoint(1, point(59.9), null, 60, 140, turnType = turnType),
+                WalkingRouteGuidePoint(1, point(57.9), null, 58, 142, turnType = turnType),
             )), announceStartSummary = announceStartSummary)
     }
 

@@ -24,7 +24,7 @@ private val warningDistanceM = MessagePolicyConfig().warningDistanceM
 private val checkedRiskMinConfidence = FeedbackPolicyConfig().minConfidence
 
 internal const val DEMO_MEASURED_WARNING_MAX_AGE_MS = 2_000L
-private const val MIN_GENERAL_OBSTACLE_CONFIDENCE = 0.50f
+private const val MIN_GENERAL_OBSTACLE_CONFIDENCE = 0.20f
 private const val MIN_URGENT_OBSTACLE_CONFIDENCE = 0.30f
 internal const val PROXIMITY_WARNING_MESSAGE = "주변에 장애물이 있습니다. 주변을 확인하세요."
 internal const val MEASURED_PROXIMITY_WARNING_REASON = "fresh_metric_depth_alert"

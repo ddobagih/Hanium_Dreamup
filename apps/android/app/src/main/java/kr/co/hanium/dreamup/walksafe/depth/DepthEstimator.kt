@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.depth
 
+import kr.co.hanium.dreamup.walksafe.feedback.usesMeasuredProximity
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPoint
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPointId
 import kotlin.math.abs
@@ -39,6 +40,15 @@ data class ObjectDepthInput(
 internal const val PERSON_P20_MARGIN_M = .20f
 internal const val MIN_RAW_VALID_SAMPLES = 30
 internal const val MIN_FULL_VALID_SAMPLES = 50
+private const val MIN_SAME_CAPTURE_FULL_PROXIMITY_SAMPLES = 24
+private const val MIN_HOME_FULL_ESTIMATE_CONFIDENCE = .30f
+
+internal enum class DepthMeasurementRejection {
+    DETECTOR_CONFIDENCE, TRACK_GEOMETRY_UNASSIGNED, DEPTH_POLYGON_UNMAPPABLE,
+    RAW_FOREGROUND_AMBIGUOUS, FULL_FOREGROUND_AMBIGUOUS, RAW_FULL_DISAGREEMENT,
+    FULL_DEPTH_MISSING, FULL_DEPTH_UNALIGNED, FULL_INSUFFICIENT_SAMPLES, FULL_CONFIDENCE,
+    FULL_SPATIAL_SUPPORT, TRACK_DEPTH_DISAGREEMENT,
+}
 
 /** Only current, valid rotation-corrected image geometry can support a screen-side phrase. */
 internal fun ObjectGeometry.cameraScreenLateralPosition(): CameraScreenLateralPosition {
@@ -83,9 +93,20 @@ class ObjectDepthEstimator(
     }
 
     @JvmOverloads
-    fun estimate(input: ObjectDepthInput, riskGuidanceNowElapsedRealtimeMs: Long? = null): TrackedObjectDepth {
+    fun estimate(input: ObjectDepthInput, riskGuidanceNowElapsedRealtimeMs: Long? = null): TrackedObjectDepth =
+        estimateFrozen(input, riskGuidanceNowElapsedRealtimeMs, sameCaptureOnly = false, onRejection = null)
+
+    internal fun estimateFrozen(
+        input: ObjectDepthInput,
+        riskGuidanceNowElapsedRealtimeMs: Long?,
+        sameCaptureOnly: Boolean,
+        onRejection: ((DepthMeasurementRejection) -> Unit)?,
+        fullDepthMissing: Boolean = input.fullDepth == null,
+        onHomeFullEstimate: ((Float) -> Unit)? = null,
+    ): TrackedObjectDepth {
         val depthPolygon = input.mapper.imagePolygonToDepthPolygon(input.geometry.polygonNorm)
         if (depthPolygon.size < 3) {
+            onRejection?.invoke(DepthMeasurementRejection.DEPTH_POLYGON_UNMAPPABLE)
             return buildPseudoTrendResult(input, reasonHardGate = 0f)
         }
 
@@ -103,7 +124,17 @@ class ObjectDepthEstimator(
         // Full smoothing cannot establish that ambiguous nearer Raw support was just noise.
         val preferFreshFull = !input.hasRiskAge(DepthSource.ARCORE_RAW_DEPTH, riskGuidanceNowElapsedRealtimeMs) &&
             input.hasRiskAge(DepthSource.ARCORE_FULL_DEPTH, riskGuidanceNowElapsedRealtimeMs)
+        // Ordinary guidance may use recent reprojected Raw, but the original warning cannot.
+        // Let fresh Full compete without relaxing the existing Raw foreground/disagreement gates.
+        val cameraAlignedFull = !input.rawDepthMatchesCameraFrame &&
+            input.fullDepth != null && input.fullDepthMatchesCameraFrame &&
+            input.depthObservationTime(DepthSource.ARCORE_FULL_DEPTH)?.let {
+                it.frameTimestampMs == input.timestampMs && it.capturedAtElapsedRealtimeMs != null &&
+                    it.capturedAtElapsedRealtimeMs == input.capturedAtElapsedRealtimeMs
+            } == true
+        val exactFull = sameCaptureOnly && cameraAlignedFull
         if (rawStats?.foregroundAmbiguous == true && !preferFreshFull) {
+            onRejection?.invoke(DepthMeasurementRejection.RAW_FOREGROUND_AMBIGUOUS)
             return buildPseudoTrendResult(input, reasonHardGate = 0f)
         }
         val rawUsable = rawStats != null && rawStats.validSampleCount >= MIN_RAW_VALID_SAMPLES && rawStats.medianM != null &&
@@ -111,51 +142,102 @@ class ObjectDepthEstimator(
         val rawSupported = rawStats?.takeIf { rawUsable && it.hasSpatialSupport() }
         // S12-29: an old Raw capture may still be displayed, but cannot hide a Full capture
         // whose original observation is within the existing guidance age budget.
-        if (rawSupported != null && !preferFreshFull) {
-            return buildMetricResult(DepthSource.ARCORE_RAW_DEPTH, rawSupported, input, interpretPose = true)
+        if (rawSupported != null && !preferFreshFull && !exactFull) {
+            return buildMetricResult(DepthSource.ARCORE_RAW_DEPTH, rawSupported, input, interpretPose = true,
+                onRejection = onRejection)
         }
         // S11-6-F1: a usable Raw source without spatial support is kept aside as proximity-only
         // evidence; it is used only if no spatially supported source follows.
         val rawLimited = rawStats?.takeIf { rawUsable && admitsSpatiallyLimited(DepthSource.ARCORE_RAW_DEPTH, it, input) }
 
-        // Full Depth is denser but has no per-pixel confidence, so it uses a larger sample gate.
+        // Permit narrower masks only in the camera-aligned proximity path, not for motion or reports.
+        val minFullSamples = if (cameraAlignedFull && usesMeasuredProximity(input.geometry.className))
+            MIN_SAME_CAPTURE_FULL_PROXIMITY_SAMPLES else MIN_FULL_VALID_SAMPLES
         val fullStats = input.fullDepth?.let { fullDepth ->
             sampler.sampleObjectDepth(
                 depthImage = fullDepth,
                 confidenceImage = null,
                 polygonDepthNorm = depthPolygon,
-                options = DepthSampleOptions(minValidSamples = MIN_FULL_VALID_SAMPLES, minConfidence = null),
+                options = DepthSampleOptions(minValidSamples = minFullSamples, minConfidence = null),
             )
         }
         if (fullStats?.foregroundAmbiguous == true) {
             // Full ambiguity cannot release nearer Raw proximity evidence either.
-            return rawSupported?.let { buildMetricResult(DepthSource.ARCORE_RAW_DEPTH, it, input, interpretPose = true) }
-                ?: rawLimited?.let { spatiallyLimitedResult(DepthSource.ARCORE_RAW_DEPTH, it, input) }
-                ?: buildPseudoTrendResult(input, reasonHardGate = 0f)
+            if (!exactFull) {
+                rawSupported?.let { return buildMetricResult(DepthSource.ARCORE_RAW_DEPTH, it, input,
+                    interpretPose = true, onRejection = onRejection) }
+                rawLimited?.let { return spatiallyLimitedResult(DepthSource.ARCORE_RAW_DEPTH, it, input, onRejection) }
+            }
+            onRejection?.invoke(DepthMeasurementRejection.FULL_FOREGROUND_AMBIGUOUS)
+            return buildPseudoTrendResult(input, reasonHardGate = 0f)
         }
-        val fullUsable = fullStats != null && fullStats.validSampleCount >= MIN_FULL_VALID_SAMPLES && fullStats.medianM != null &&
-            hasUsableCandidateConfidence(DepthSource.ARCORE_FULL_DEPTH, fullStats, input)
+        val fullConfidence = fullStats?.takeIf { it.validSampleCount >= minFullSamples && it.medianM != null }
+            ?.let { candidateConfidence(DepthSource.ARCORE_FULL_DEPTH, it, input) }
+        val fullUsable = fullConfidence != null && fullConfidence >= sourceMinConfidence(DepthSource.ARCORE_FULL_DEPTH)
         if (fullUsable && checkNotNull(fullStats).hasSpatialSupport()) {
             // Full smoothing cannot release a current, independently supported near Raw band.
             // This keeps Raw's existing proximity-only cap; it does not promote sparse support
             // to a full object distance, STOP, motion, or TTC.
-            if (rawLimited != null && !preferFreshFull) {
-                val rawRisk = chooseRiskDistance(input.geometry.className, rawLimited, input.groundDistanceM)
+            val nearerRaw = if (exactFull) rawSupported ?: rawLimited else rawLimited
+            if (nearerRaw != null && !preferFreshFull) {
+                val rawRisk = chooseRiskDistance(input.geometry.className, nearerRaw, input.groundDistanceM)
                 val fullRisk = chooseRiskDistance(input.geometry.className, fullStats, input.groundDistanceM)
                 if (rawRisk != null && fullRisk != null && rawRisk < fullRisk) {
-                    return spatiallyLimitedResult(DepthSource.ARCORE_RAW_DEPTH, rawLimited, input)
+                    if (exactFull) {
+                        onRejection?.invoke(DepthMeasurementRejection.RAW_FULL_DISAGREEMENT)
+                        return buildPseudoTrendResult(input, reasonHardGate = 0f)
+                    }
+                    return spatiallyLimitedResult(DepthSource.ARCORE_RAW_DEPTH, nearerRaw, input, onRejection)
                 }
             }
-            return buildMetricResult(DepthSource.ARCORE_FULL_DEPTH, fullStats, input, interpretPose = true)
+            if (fullStats.validSampleCount < MIN_FULL_VALID_SAMPLES) {
+                if (admitsSpatiallyLimited(DepthSource.ARCORE_FULL_DEPTH, fullStats, input)) {
+                    return spatiallyLimitedResult(DepthSource.ARCORE_FULL_DEPTH, fullStats, input, onRejection)
+                }
+                onRejection?.invoke(DepthMeasurementRejection.FULL_INSUFFICIENT_SAMPLES)
+                return buildPseudoTrendResult(input)
+            }
+            return buildMetricResult(DepthSource.ARCORE_FULL_DEPTH, fullStats, input, interpretPose = true,
+                onRejection = onRejection)
         }
         // Failed Full admission does not remove Raw's separate, longer display allowance.
-        rawSupported?.let { return buildMetricResult(DepthSource.ARCORE_RAW_DEPTH, it, input, interpretPose = true) }
-        rawLimited?.let { return spatiallyLimitedResult(DepthSource.ARCORE_RAW_DEPTH, it, input) }
-        fullStats?.takeIf { fullUsable && admitsSpatiallyLimited(DepthSource.ARCORE_FULL_DEPTH, it, input) }
-            ?.let { return spatiallyLimitedResult(DepthSource.ARCORE_FULL_DEPTH, it, input) }
+        if (!exactFull) {
+            rawSupported?.let { return buildMetricResult(DepthSource.ARCORE_RAW_DEPTH, it, input,
+                interpretPose = true, onRejection = onRejection) }
+            rawLimited?.let { return spatiallyLimitedResult(DepthSource.ARCORE_RAW_DEPTH, it, input, onRejection) }
+        }
+        fullStats?.takeIf { fullUsable && admitsSpatiallyLimited(DepthSource.ARCORE_FULL_DEPTH, it, input) }?.let {
+            if (exactFull && !preferFreshFull) {
+                val raw = rawSupported ?: rawLimited
+                val rawRisk = raw?.let { chooseRiskDistance(input.geometry.className, it, input.groundDistanceM) }
+                val fullRisk = rawRisk?.let { _ -> chooseRiskDistance(input.geometry.className, it, input.groundDistanceM) }
+                if (rawRisk != null && fullRisk != null && rawRisk < fullRisk) {
+                    onRejection?.invoke(DepthMeasurementRejection.RAW_FULL_DISAGREEMENT)
+                    return buildPseudoTrendResult(input, reasonHardGate = 0f)
+                }
+            }
+            return spatiallyLimitedResult(DepthSource.ARCORE_FULL_DEPTH, it, input, onRejection)
+        }
+
+        // A lower-confidence, aligned Full sample is an optional home caption, not tracker or warning evidence.
+        if (onHomeFullEstimate != null && !fullUsable && cameraAlignedFull && rawStats?.foregroundAmbiguous != true &&
+            fullConfidence != null && fullConfidence >= MIN_HOME_FULL_ESTIMATE_CONFIDENCE &&
+            fullStats.hasSpatialSupport()
+        ) {
+            chooseRiskDistance(input.geometry.className, fullStats, input.groundDistanceM)
+                ?.takeIf { it.isFinite() && it > 0f }?.let(onHomeFullEstimate)
+        }
 
         // Candidate evaluation never records an unsupported metric observation. Only the
         // selected usable source reaches buildMetricResult and updates distance tracking.
+        if (onRejection != null) onRejection(when {
+            fullDepthMissing -> DepthMeasurementRejection.FULL_DEPTH_MISSING
+            fullStats == null -> DepthMeasurementRejection.FULL_DEPTH_UNALIGNED
+            fullStats.validSampleCount < minFullSamples || fullStats.medianM == null ->
+                DepthMeasurementRejection.FULL_INSUFFICIENT_SAMPLES
+            !fullUsable -> DepthMeasurementRejection.FULL_CONFIDENCE
+            else -> DepthMeasurementRejection.FULL_SPATIAL_SUPPORT
+        })
         return buildPseudoTrendResult(input)
     }
 
@@ -184,8 +266,9 @@ class ObjectDepthEstimator(
     }
 
     /** Proximity-only (no motion, TTC or gap prediction), capped below STOP, never reportable. */
-    private fun spatiallyLimitedResult(source: DepthSource, stats: DepthStats, input: ObjectDepthInput): TrackedObjectDepth =
-        buildMetricResult(source, stats, input, interpretPose = true, spatiallyLimited = true)
+    private fun spatiallyLimitedResult(source: DepthSource, stats: DepthStats, input: ObjectDepthInput,
+                                       onRejection: ((DepthMeasurementRejection) -> Unit)?): TrackedObjectDepth =
+        buildMetricResult(source, stats, input, interpretPose = true, spatiallyLimited = true, onRejection = onRejection)
 
     /**
      * S11-6: many samples crowded into one part of the object may be background, not the object.
@@ -196,15 +279,20 @@ class ObjectDepthEstimator(
         spatialCoverage?.let { it.isFinite() && it >= MIN_LONG_AXIS_DEPTH_COVERAGE } != false
 
     private fun hasUsableCandidateConfidence(source: DepthSource, stats: DepthStats, input: ObjectDepthInput): Boolean =
+        candidateConfidence(source, stats, input) >= sourceMinConfidence(source)
+
+    private fun candidateConfidence(source: DepthSource, stats: DepthStats, input: ObjectDepthInput): Float =
         computeConfidence(source, stats, input.geometry, input.track, input.motionContext,
             input.depthFreshnessQuality(source), input.visualTrackingQuality,
-            if (input.track.idSwitchSuspected) 0f else 1f).finalScore >=
-            (defaultMetricSourceMinConfidence()[source] ?: 1f)
+            if (input.track.idSwitchSuspected) 0f else 1f).finalScore
+
+    private fun sourceMinConfidence(source: DepthSource): Float = defaultMetricSourceMinConfidence()[source] ?: 1f
 
     private fun buildMetricResult(source: DepthSource, stats: DepthStats, input: ObjectDepthInput,
                                   supportedPositionInAnchor: Vec3? = null,
                                   interpretPose: Boolean = false,
-                                  spatiallyLimited: Boolean = false): TrackedObjectDepth {
+                                  spatiallyLimited: Boolean = false,
+                                  onRejection: ((DepthMeasurementRejection) -> Unit)? = null): TrackedObjectDepth {
         input.track.observeMaterialPointIdentity(input.materialPoint?.id)
         val depthObservation = input.depthObservationTime(source)
         val riskDistance = chooseRiskDistance(input.geometry.className, stats, input.groundDistanceM)
@@ -250,6 +338,7 @@ class ObjectDepthEstimator(
             depthObservedAtFrameMs = depthObservation?.frameTimestampMs,
         )
         if (!metricObservationAccepted) {
+            onRejection?.invoke(DepthMeasurementRejection.TRACK_DEPTH_DISAGREEMENT)
             // Continuity is a final safety veto, not permission to replace a rejected near
             // Raw observation with smoothed Full background. Keep its pending confirmation,
             // withhold metric output, and do not commit a second source for this frame.

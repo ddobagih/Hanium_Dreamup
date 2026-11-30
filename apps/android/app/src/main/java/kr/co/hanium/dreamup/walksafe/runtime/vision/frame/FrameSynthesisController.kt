@@ -11,7 +11,9 @@ import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualTrackingConfig
 import kr.co.hanium.dreamup.walksafe.inference.tracking.AdaptiveVisualTrackingBudget
 import com.google.ar.core.Session
 import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
+import kr.co.hanium.dreamup.walksafe.depth.DepthMeasurementRejection
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
+import kr.co.hanium.dreamup.walksafe.depth.DepthSource
 import kr.co.hanium.dreamup.walksafe.depth.NamedWalkingCorridor
 import kr.co.hanium.dreamup.walksafe.depth.ObjectDepthRuntimePipeline
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
@@ -40,9 +42,19 @@ internal class FrameSynthesisController(
         tracker = ObjectTracker(trackIdPrefix = "visual-0-track-"))
     private var latestVisualTrackingStatus = "visual=waiting"
     @Volatile private var latestDetectionSnapshot = DetectionSnapshot.empty()
-    private var proximitySnapshot: DetectionSnapshot? = null
-    private var proximityOutputs = emptyList<TrackedObjectDepth>()
-    private var lateProximityPipeline: ObjectDepthRuntimePipeline? = null
+    private class ExactCaptureLane {
+        var snapshot: DetectionSnapshot? = null
+        var result = ExactYoloProximity()
+        var pipeline: ObjectDepthRuntimePipeline? = null
+    }
+    private data class WarningCapture(val snapshot: DetectionSnapshot, val generation: Int, val epoch: WalkRuntimeEpoch)
+    @Volatile private var auxiliaryCapture: WarningCapture? = null
+    @Volatile private var latePrimaryWarning: WarningCapture? = null
+    private var primaryProximity = ExactCaptureLane()
+    private var auxiliaryProximity = ExactCaptureLane()
+    private data class RecognitionEstimates(val panel: Long, val frameId: Long, val capturedAtMs: Long,
+        val geometry: Long, val completedAtMs: Long, val meters: Map<Int, Float>)
+    private var recognitionEstimates: RecognitionEstimates? = null
     val geometryVersion get() = visualGeometryVersion
     val trackingBudgetNs get() = currentVisualTrackingBudgetNs
     val trackingStatus get() = latestVisualTrackingStatus
@@ -51,12 +63,15 @@ internal class FrameSynthesisController(
     fun setUserStepLength(value: Float) {
         objectDepthPipeline.setUserStepLength(value)
         currentObjectDepthPipeline.setUserStepLength(value)
-        lateProximityPipeline?.setUserStepLength(value)
+        primaryProximity.pipeline?.setUserStepLength(value)
+        auxiliaryProximity.pipeline?.setUserStepLength(value)
     }
     fun resetFrozenDepthPipeline(stepLength: () -> Float) {
-        proximitySnapshot = null
-        proximityOutputs = emptyList()
-        lateProximityPipeline = null
+        recognitionEstimates = null
+        primaryProximity = ExactCaptureLane()
+        auxiliaryProximity = ExactCaptureLane()
+        auxiliaryCapture = null
+        latePrimaryWarning = null
         objectDepthPipeline = ObjectDepthRuntimePipeline(rawDepthMotionOnly = true).also {
             it.setUserStepLength(stepLength())
         }
@@ -76,9 +91,58 @@ internal class FrameSynthesisController(
             .also { it.setUserStepLength(stepLength()) }
     }
     fun clearDetectionSnapshot() {
+        recognitionEstimates = null
         latestDetectionSnapshot = DetectionSnapshot.empty()
-        proximitySnapshot = null
-        proximityOutputs = emptyList()
+        primaryProximity.snapshot = null
+        primaryProximity.result = ExactYoloProximity()
+        auxiliaryCapture = null
+        latePrimaryWarning = null
+        auxiliaryProximity = ExactCaptureLane()
+    }
+
+    fun publishAuxiliarySnapshot(snapshot: DetectionSnapshot, generation: Int, epoch: WalkRuntimeEpoch) =
+        synchronized(frameStateLock) {
+            if (authority.ownsFrame(generation, epoch) && snapshot.frameEvidence?.geometryVersion == visualGeometryVersion) {
+                auxiliaryCapture = snapshot.takeIf { it.detections.isNotEmpty() }
+                    ?.let { WarningCapture(it, generation, epoch) }
+            }
+        }
+
+    fun auxiliarySnapshot(generation: Int, epoch: WalkRuntimeEpoch): DetectionSnapshot? =
+        auxiliaryCapture?.takeIf { it.generation == generation && it.epoch == epoch }?.snapshot
+
+    /** A slow primary result has no authority over the working tracker or report state. */
+    fun publishLatePrimaryWarning(snapshot: DetectionSnapshot, generation: Int, epoch: WalkRuntimeEpoch): DetectionSnapshot? =
+        synchronized(frameStateLock) {
+            val evidence = snapshot.frameEvidence ?: return@synchronized null
+            val capturedAt = snapshot.capturedAtElapsedRealtimeMs ?: return@synchronized null
+            val frameId = evidence.frameId
+            if (!authority.ownsFrame(generation, epoch) || snapshot.partial || snapshot.completedAtMs == null ||
+                snapshot.detections.isEmpty() || capturedAt < 0L ||
+                elapsedRealtimeMs() - capturedAt !in 0L..DEMO_MEASURED_WARNING_MAX_AGE_MS ||
+                evidence.geometryVersion != visualGeometryVersion || snapshot.captureFrameId != frameId ||
+                !FrameRecognitionAdmission.hasExactWarningDepth(evidence) ||
+                evidence.visualFrameKey?.let {
+                    it.frameId != frameId || it.capturedAtElapsedRealtimeMs != capturedAt ||
+                        it.geometryVersion != visualGeometryVersion || it.cameraTimestampNs != evidence.depthSnapshot.cameraImageTimestampNs
+                } == true ||
+                latePrimaryWarningSnapshot(generation, epoch)?.captureFrameId?.let { it >= frameId } == true ||
+                latestDetectionSnapshot.captureFrameId?.let { it > frameId || it == frameId && !latestDetectionSnapshot.partial } == true
+            ) return@synchronized null
+            val detached = snapshot.copy(frameEvidence = evidence.copy(visualFrameKey = null),
+                reportImage = null, reportCaptureFacts = null, originalCaptureOnly = true)
+            latePrimaryWarning = WarningCapture(detached, generation, epoch)
+            detached
+        }
+
+    fun latePrimaryWarningSnapshot(generation: Int, epoch: WalkRuntimeEpoch): DetectionSnapshot? {
+        val stored = latePrimaryWarning?.takeIf { it.generation == generation && it.epoch == epoch }?.snapshot ?: return null
+        val working = latestDetectionSnapshot
+        val storedId = stored.captureFrameId ?: return null
+        return stored.takeIf {
+            it.frameEvidence?.geometryVersion == visualGeometryVersion &&
+                working.captureFrameId?.let { id -> id < storedId || id == storedId && working.partial } != false
+        }
     }
 
     // These methods consume the original source reservations; no copied tracker or lease owner exists.
@@ -140,14 +204,30 @@ internal class FrameSynthesisController(
         } ?: "visual=source_or_current_image_unavailable"
     }
     fun processFrozenDepth(snapshot: DetectionSnapshot, evidence: DetectionFrameEvidence,
-        depthDetections: List<DetectionCandidate>, generation: Int, epoch: WalkRuntimeEpoch): List<TrackedObjectDepth> =
+        depthDetections: List<DetectionCandidate>, generation: Int, epoch: WalkRuntimeEpoch,
+        rejections: MutableMap<Int, DepthMeasurementRejection>? = null,
+        recognitionPanel: Long? = null): List<TrackedObjectDepth> =
         synchronized(frameStateLock) {
             if (!authority.ownsFrame(generation, epoch)) emptyList()
-            else measureFrozenDepth(objectDepthPipeline, snapshot, evidence, depthDetections)
+            else measureFrozenDepth(objectDepthPipeline, snapshot, evidence, depthDetections,
+                rejections = rejections, recognitionPanel = recognitionPanel)
+        }
+
+    fun recognitionFullEstimates(snapshot: DetectionSnapshot, panel: Long?): Map<Int, Float> =
+        synchronized(frameStateLock) {
+            val saved = recognitionEstimates ?: return@synchronized emptyMap()
+            if (!snapshot.partial && panel == saved.panel && snapshot.captureFrameId == saved.frameId &&
+                snapshot.completedAtMs == saved.completedAtMs && snapshot.capturedAtElapsedRealtimeMs == saved.capturedAtMs &&
+                snapshot.frameEvidence?.geometryVersion == saved.geometry && saved.geometry == visualGeometryVersion
+            ) saved.meters else emptyMap()
         }
 
     private fun measureFrozenDepth(pipeline: ObjectDepthRuntimePipeline, snapshot: DetectionSnapshot,
-        evidence: DetectionFrameEvidence, detections: List<DetectionCandidate>): List<TrackedObjectDepth> {
+        evidence: DetectionFrameEvidence, detections: List<DetectionCandidate>, sameCaptureOnly: Boolean = false,
+        rejections: MutableMap<Int, DepthMeasurementRejection>? = null,
+        clockOwner: ObjectDepthRuntimePipeline = objectDepthPipeline,
+        recognitionPanel: Long? = null,
+    ): List<TrackedObjectDepth> {
         val capturedAt = snapshot.capturedAtElapsedRealtimeMs?.takeIf { at ->
             snapshot.frameEvidence?.frameId == evidence.frameId && evidence.visualFrameKey?.let { key ->
                 key.frameId == evidence.frameId && key.capturedAtElapsedRealtimeMs == at
@@ -155,42 +235,124 @@ internal class FrameSynthesisController(
         }
         val mapper = requireNotNull(evidence.depthMapper)
         val corridor = NamedWalkingCorridor.from(evidence.depthSnapshot, mapper, evidence.motionContext)
-        return pipeline.process(snapshot = evidence.depthSnapshot, frameId = evidence.frameId,
-            timestampMs = evidence.frameTimestampMs, detections = detections, detectionSequenceId = evidence.frameId,
-            detectionCompleted = true, mapper = mapper, mapperFrameId = mapper.frameId, motionContext = evidence.motionContext,
-            imageQuarterTurns = evidence.imageQuarterTurns, capturedAtElapsedRealtimeMs = capturedAt).map { output ->
+        val completedAt = snapshot.completedAtMs
+        val geometry = evidence.geometryVersion
+        val estimates = if (recognitionPanel != null && completedAt != null && capturedAt != null && !snapshot.partial &&
+            detections === snapshot.detections && geometry != null && geometry == visualGeometryVersion &&
+            snapshot.captureFrameId == evidence.frameId && evidence.depthSnapshot.hasFreshFullDepth
+        ) mutableMapOf<Int, Float>() else null
+        val outputs = pipeline.processFrozenCapture(snapshot = evidence.depthSnapshot, frameId = evidence.frameId,
+            timestampMs = evidence.frameTimestampMs, detections = detections, mapper = mapper,
+            mapperFrameId = mapper.frameId, motionContext = evidence.motionContext,
+            imageQuarterTurns = evidence.imageQuarterTurns, capturedAtElapsedRealtimeMs = capturedAt,
+            sameCaptureOnly = sameCaptureOnly, captureClockOwner = clockOwner, rejections = rejections,
+            homeFullEstimates = estimates).map { output ->
             val bound = bindLegacyFeedbackToCapture(output, evidence.frameId, evidence.frameTimestampMs, capturedAt, elapsedRealtimeMs())
             if (corridor != null && usesMeasuredProximity(bound.className)) corridor.mark(bound) else bound
         }
+        if (!estimates.isNullOrEmpty() && recognitionPanel != null && capturedAt != null && completedAt != null && geometry != null &&
+            recognitionEstimates?.let { it.panel == recognitionPanel && it.geometry == visualGeometryVersion &&
+                it.frameId > evidence.frameId } != true
+        ) {
+            recognitionEstimates = RecognitionEstimates(recognitionPanel, evidence.frameId, capturedAt,
+                geometry, completedAt, estimates)
+        }
+        return outputs
     }
 
     /** Warning-only original image measurements; never extend the working tracker or report lease. */
     fun exactCapturedProximity(snapshot: DetectionSnapshot, evidence: DetectionFrameEvidence, capturedAt: Long,
         alreadyProcessed: List<TrackedObjectDepth>?, generation: Int, epoch: WalkRuntimeEpoch,
-    ): List<TrackedObjectDepth> = synchronized(frameStateLock) {
-        if (!authority.ownsFrame(generation, epoch) || latestDetectionSnapshot !== snapshot ||
-            capturedAt !in 0L..(Long.MAX_VALUE - DEMO_MEASURED_WARNING_MAX_AGE_MS)
-        ) return@synchronized emptyList()
-        if (proximitySnapshot !== snapshot) {
-            val outputs = alreadyProcessed ?: measureFrozenDepth(
-                lateProximityPipeline ?: ObjectDepthRuntimePipeline(rawDepthMotionOnly = true,
-                    tracker = ObjectTracker(trackIdPrefix = "exact-yolo-track-"))
-                    .also { it.setUserStepLength(authority.userStepLengthM()); lateProximityPipeline = it },
-                snapshot, evidence, snapshot.detections,
-            )
-            proximityOutputs = outputs.filter { output ->
-                usesMeasuredProximity(output.className) && output.source.metric && !output.namedDisplayDepthContested &&
-                    output.frameId == evidence.frameId && output.timestampMs == evidence.frameTimestampMs &&
-                    output.depthObservedAtMs == evidence.frameTimestampMs && output.depthReprojected == false &&
-                    output.sourceObservedAtElapsedRealtimeMs == capturedAt &&
-                    output.sourceValidUntilElapsedRealtimeMs != Long.MIN_VALUE
-            }.map { output ->
-                output.copy(sourceValidUntilElapsedRealtimeMs = capturedAt + DEMO_MEASURED_WARNING_MAX_AGE_MS,
-                    sourceMaxAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS)
-            }
-            proximitySnapshot = snapshot
+        rejections: MutableMap<Int, DepthMeasurementRejection>? = null,
+        auxiliary: Boolean = false,
+        recognitionPanel: Long? = null,
+    ): ExactYoloProximity = synchronized(frameStateLock) {
+        val current = if (auxiliary) auxiliarySnapshot(generation, epoch) === snapshot
+            else latestDetectionSnapshot === snapshot || latePrimaryWarningSnapshot(generation, epoch) === snapshot
+        if (!authority.ownsFrame(generation, epoch) || !current) {
+            return@synchronized ExactYoloProximity(captureRejection = "CAPTURE_RETIRED")
         }
-        proximityOutputs
+        if (snapshot.partial || snapshot.completedAtMs == null) {
+            return@synchronized ExactYoloProximity(captureRejection = "DETECTION_INCOMPLETE")
+        }
+        val now = elapsedRealtimeMs()
+        if (capturedAt != snapshot.capturedAtElapsedRealtimeMs ||
+            capturedAt !in 0L..minOf(now, Long.MAX_VALUE - DEMO_MEASURED_WARNING_MAX_AGE_MS)
+        ) return@synchronized ExactYoloProximity(captureRejection = "CAPTURE_CLOCK_MISSING")
+        if (now - capturedAt > DEMO_MEASURED_WARNING_MAX_AGE_MS) {
+            return@synchronized ExactYoloProximity(captureRejection = "CAPTURE_EXPIRED")
+        }
+        if (snapshot.frameEvidence !== evidence || snapshot.captureFrameId != evidence.frameId ||
+            evidence.frameId / 1_000_000L != evidence.frameTimestampMs ||
+            evidence.frameId <= 0L || evidence.depthSnapshot.frameTimestampNs != evidence.frameId ||
+            evidence.tactileContext.captureFrameId != evidence.frameId ||
+            evidence.geometryVersion != visualGeometryVersion ||
+            evidence.visualFrameKey?.let { it.frameId != evidence.frameId ||
+                it.cameraTimestampNs != evidence.depthSnapshot.cameraImageTimestampNs ||
+                it.capturedAtElapsedRealtimeMs != capturedAt || it.geometryVersion != visualGeometryVersion } == true
+        ) return@synchronized ExactYoloProximity(captureRejection = "CAPTURE_IDENTITY_MISMATCH")
+        if (evidence.depthMapper?.frameId != evidence.frameId) {
+            return@synchronized ExactYoloProximity(captureRejection = "DEPTH_MAPPER_UNAVAILABLE")
+        }
+        val lane = if (auxiliary) auxiliaryProximity else primaryProximity
+        if (lane.snapshot !== snapshot) {
+            val depth = evidence.depthSnapshot
+            // The working/report pipeline can legitimately select reprojected Raw. It cannot
+            // supply this warning. Only this case needs a separate same-capture source decision.
+            val needsExactSource = depth.hasFreshFullDepth && depth.hasMetricRawDepth && !depth.hasFreshMetricRawDepth
+            val replaceableIndices = if (alreadyProcessed != null && needsExactSource) {
+                alreadyProcessed.mapNotNullTo(mutableSetOf()) { output ->
+                    output.sourceDetectionIndex.takeIf {
+                        output.source == DepthSource.ARCORE_RAW_DEPTH && output.depthReprojected == true
+                    }
+                }
+            } else emptySet()
+            val outputs = if (alreadyProcessed != null && replaceableIndices.isEmpty()) alreadyProcessed else {
+                val exactRejections = if (alreadyProcessed != null && rejections != null) {
+                    mutableMapOf<Int, DepthMeasurementRejection>()
+                } else rejections
+                val exactPipeline = lane.pipeline ?: ObjectDepthRuntimePipeline(rawDepthMotionOnly = true,
+                    tracker = ObjectTracker(trackIdPrefix = if (auxiliary) "aux-yolo-track-" else "exact-yolo-track-"))
+                    .also { it.setUserStepLength(authority.userStepLengthM()); lane.pipeline = it }
+                val measured = measureFrozenDepth(exactPipeline, snapshot, evidence, snapshot.detections,
+                    sameCaptureOnly = true, rejections = exactRejections,
+                    clockOwner = if (auxiliary) exactPipeline else objectDepthPipeline,
+                    recognitionPanel = recognitionPanel.takeUnless { auxiliary })
+                if (alreadyProcessed == null) measured else {
+                    // Do not replace other candidates' exact measurements or their safety vetoes.
+                    if (rejections != null && exactRejections != null) for (index in replaceableIndices) {
+                        exactRejections[index]?.let { rejections[index] = it }
+                    }
+                    alreadyProcessed.filterNot { it.sourceDetectionIndex in replaceableIndices } +
+                        measured.filter { it.sourceDetectionIndex in replaceableIndices }
+                }
+            }
+            val failures = rejections?.mapValuesTo(mutableMapOf()) { (_, reason) -> reason.name }
+            val exact = outputs.mapNotNull { output ->
+                val reason = when {
+                    !usesMeasuredProximity(output.className) -> "REFERENCE_CLASS"
+                    !output.source.metric -> "DISTANCE_UNAVAILABLE"
+                    output.namedDisplayDepthContested -> "NAMED_DEPTH_CONTESTED"
+                    output.frameId != evidence.frameId || output.timestampMs != evidence.frameTimestampMs ||
+                        output.depthObservedAtMs != evidence.frameTimestampMs ||
+                        output.depthReprojected != false -> "DEPTH_CAPTURE_MISMATCH"
+                    output.sourceObservedAtElapsedRealtimeMs != capturedAt ||
+                        output.sourceValidUntilElapsedRealtimeMs == null ||
+                        output.sourceValidUntilElapsedRealtimeMs == Long.MIN_VALUE -> "CAPTURE_LEASE_MISSING"
+                    else -> null
+                }
+                if (reason != null) {
+                    output.sourceDetectionIndex?.let { failures?.putIfAbsent(it, reason) }
+                    null
+                } else {
+                    output.copy(sourceValidUntilElapsedRealtimeMs = capturedAt + DEMO_MEASURED_WARNING_MAX_AGE_MS,
+                        sourceMaxAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS)
+                }
+            }
+            lane.result = ExactYoloProximity(exact, failures.orEmpty())
+            lane.snapshot = snapshot
+        }
+        lane.result
     }
     fun processCurrentDepth(observation: CurrentTrackedFrameObservation, evidence: DetectionFrameEvidence,
         generation: Int, epoch: WalkRuntimeEpoch, visualSourceAllowsWork: () -> Boolean): List<TrackedObjectDepth> =
@@ -349,4 +511,10 @@ internal class FrameSynthesisController(
         const val MAX_OVERLAY_DETECTION_FRAME_DELTA_MS = 1_200L
     }
 }
+
+internal data class ExactYoloProximity(
+    val outputs: List<TrackedObjectDepth> = emptyList(),
+    val rejections: Map<Int, String> = emptyMap(),
+    val captureRejection: String? = null,
+)
 

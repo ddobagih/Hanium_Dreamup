@@ -84,6 +84,39 @@ class GuidanceRecognitionDisplayTest {
         }
     }
 
+    @Test fun displayDistanceKeepsOriginalDeadlineAcrossMatchingFramesOnly() {
+        val measured = output().copy(source = DepthSource.ARCORE_FULL_DEPTH)
+        fun frame(at: Long, depth: TrackedObjectDepth): GuidanceRecognitionDisplay.Frame {
+            val row = GuidanceRecognitionDisplay.item(depth.className, depth.detectionConfidence, depth.bboxNorm, at,
+                output = depth.copy(riskDistanceM = null))
+            return GuidanceRecognitionDisplay.Frame(at, 1, listOf(row), "")
+        }
+        val initial = frame(60_000, measured)
+        val old = initial.copy(items = initial.items.map {
+            GuidanceRecognitionDisplay.withCapturedDistance(it, measured, 60_000)
+        })
+        val carried = frame(61_000, measured).retainDistancesFrom(old, 61_000)
+        assertTrue(carried.visibleItems(61_000).single().label(61_000).contains("이전 거리 추정 1.25m · 표시용"))
+        val again = frame(61_900, measured).retainDistancesFrom(carried, 61_900)
+        assertTrue(again.visibleItems(62_000).single().hasDistance(62_000))
+        assertFalse(again.visibleItems(62_001).single().hasDistance(62_001))
+        for (different in listOf(measured.copy(trackId = "another-person"),
+            measured.copy(bboxNorm = RectNorm(.7f, .2f, .2f, .5f)))) {
+            val candidate = frame(61_000, different).retainDistancesFrom(old, 61_000)
+            assertFalse(candidate.visibleItems(61_000).single().hasDistance(61_000))
+        }
+    }
+
+    @Test fun estimateCannotOutliveItsCaptureEvenIfDisplayedLate() {
+        val row = GuidanceRecognitionDisplay.item("person", .8f, null, 60_000)
+        val estimated = GuidanceRecognitionDisplay.withDisplayDistance(row, 1.4f, 60_000)
+        val frame = GuidanceRecognitionDisplay.Frame(60_000, 1, listOf(estimated), "")
+        assertTrue(frame.visibleItems(62_000).single().label(62_000).contains("이전 거리 추정 1.40m"))
+        assertTrue(frame.visibleItems(62_001).isEmpty())
+        assertFalse(estimated.hasDistance(59_999))
+        val predicted = output().copy(depthReprojected = true)
+        assertFalse(GuidanceRecognitionDisplay.withCapturedDistance(row, predicted, 60_000).hasDistance(60_000))
+    }
     private fun item(output: TrackedObjectDepth) = GuidanceRecognitionDisplay.item(
         output.className, output.detectionConfidence, null, 60_000, output)
 

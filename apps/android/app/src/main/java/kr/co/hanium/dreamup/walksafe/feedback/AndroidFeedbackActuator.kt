@@ -470,6 +470,7 @@ class AndroidFeedbackActuator private constructor(
             outputTrace?.invoke("actuator_gate", "OUTPUT_NOT_CURRENT")
             return RiskFeedbackDispatchResult(NavigationSpeechDispatchResult.SUPPRESSED, false)
         }
+        var sourceRejected = false
         val speech = speak(
             message = action.message,
             priority = SpeechPriority.RISK,
@@ -504,9 +505,22 @@ class AndroidFeedbackActuator private constructor(
             onCloseCancelled = onSpeechCancelled,
             messageFamily = SpeechMessageFamily.RISK,
             supplementalObstacleWarning = supplementalObstacleWarning,
+            onValidatedStart = if (measuredWarning) {
+                {
+                    // Retry once using this utterance's validated START, not a second frame check.
+                    // The original output lifetime, owner and waveform deduplication still apply.
+                    if (sourceRejected) vibrate(
+                        action.vibrationPatternMs, rank = action.level.ordinal,
+                        validUntilMs = action.validUntilMs, generation = generation,
+                        isStillValid = { policyOwner?.isClaimed() != false },
+                        traceObstacle = true, hapticTrace = outputTrace?.let { trace ->
+                            { reason -> trace("haptic_at_validated_start", reason) }
+                        },
+                    )
+                }
+            } else null,
         )
         if (speech == NavigationSpeechDispatchResult.ACCEPTED) onSpeechAccepted?.invoke()
-        var sourceRejected = false
         val vibrationCurrent = {
             val valid = (policyOwner == null || policyOwner.isClaimed()) && current() &&
                 (policyOwner == null || policyOwner.isClaimed())
@@ -1255,6 +1269,7 @@ class AndroidFeedbackActuator private constructor(
         deferToCurrentSpeech: Boolean = false,
         supplementalObstacleWarning: Boolean = false,
         mappedTurn: Boolean = false,
+        onValidatedStart: (() -> Unit)? = null,
     ): NavigationSpeechDispatchResult {
         if (message.isBlank()) return NavigationSpeechDispatchResult.SUPPRESSED
         if (!speechAllowed()) return NavigationSpeechDispatchResult.UNAVAILABLE
@@ -1289,6 +1304,7 @@ class AndroidFeedbackActuator private constructor(
             deferToCurrentSpeech,
             supplementalObstacleWarning,
             mappedTurn,
+            onValidatedStart,
         )
     }
 
@@ -1316,6 +1332,7 @@ class AndroidFeedbackActuator private constructor(
         deferToCurrentSpeech: Boolean = false,
         supplementalObstacleWarning: Boolean = false,
         mappedTurn: Boolean = false,
+        onValidatedStart: (() -> Unit)? = null,
     ): NavigationSpeechDispatchResult {
         if (!outputGate.isCurrent()) return NavigationSpeechDispatchResult.SUPPRESSED
         // A synchronous native stop callback must not reenter TTS speak before stop returns.
@@ -1415,6 +1432,7 @@ class AndroidFeedbackActuator private constructor(
                 },
                 supplementalObstacleWarning,
                 mappedTurn,
+                onValidatedStart,
             )
         }
         var queueMode = TextToSpeech.QUEUE_ADD
@@ -1425,17 +1443,11 @@ class AndroidFeedbackActuator private constructor(
                 return NavigationSpeechDispatchResult.UNAVAILABLE
             }
             if (speechEngineStopInProgress) return NavigationSpeechDispatchResult.UNAVAILABLE
-            // Automatic status and nonurgent caution must never flush a sentence already owned
-            // by navigation, a command or a risk. Their producer retains the current retry.
-            if ((deferToCurrentSpeech || (isRisk && riskRank == MessageLevel.CAUTION.ordinal)) &&
+            // Navigation/status retry from current state rather than queuing stale native TTS.
+            // Only a warning may replace active native speech.
+            if ((!isRisk || deferToCurrentSpeech || riskRank == MessageLevel.CAUTION.ordinal) &&
                 synchronized(pendingUtterances) { pendingUtterances.isNotEmpty() }
             ) return NavigationSpeechDispatchResult.SUPPRESSED
-            val strictTrainingUtterance = synchronized(pendingUtterances) {
-                utteranceCallbacks.protectedUtteranceIds().firstOrNull()
-            }
-            if (strictTrainingUtterance != null) {
-                if (!isRisk) return NavigationSpeechDispatchResult.SUPPRESSED
-            }
             if (isRisk) {
                 val activeRiskRank = synchronized(pendingUtterances) {
                     if (replacedPolicyOwner != null && authorizedReplacementIdLocked() == null) {
@@ -1456,29 +1468,9 @@ class AndroidFeedbackActuator private constructor(
             if (!isAdvisory && isDuplicateMessage(message, priority, messagePriorityMs)) {
                 return NavigationSpeechDispatchResult.SUPPRESSED
             }
-            if (isAdvisory && synchronized(pendingUtterances) { pendingUtterances.isNotEmpty() }) {
-                return NavigationSpeechDispatchResult.SUPPRESSED
-            }
-            val riskPending = synchronized(pendingUtterances) {
-                pendingUtterances.any { it.startsWith("$ANNOUNCE_ASSERTIVE_PREFIX-") }
-            }
-            if (isInteraction && riskPending) return NavigationSpeechDispatchResult.SUPPRESSED
-            var navigationReplacesAdvisory = false
-            if (priority == SpeechPriority.NAVIGATION) {
-                val pendingIds = synchronized(pendingUtterances) { pendingUtterances.toList() }
-                if (pendingIds.any { !it.startsWith("$ANNOUNCE_ADVISORY_PREFIX-") }) {
-                    return NavigationSpeechDispatchResult.SUPPRESSED
-                }
-                navigationReplacesAdvisory = pendingIds.isNotEmpty()
-            }
             // Do not let an expiring ordinary obstacle warning replace the active short turn.
             if (supplementalObstacleWarning && isMappedTurnPending()) return NavigationSpeechDispatchResult.SUPPRESSED
-            queueMode = when (priority) {
-                SpeechPriority.RISK -> TextToSpeech.QUEUE_FLUSH
-                SpeechPriority.INTERACTION -> if (riskPending) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-                SpeechPriority.NAVIGATION -> TextToSpeech.QUEUE_ADD
-                SpeechPriority.ADVISORY -> TextToSpeech.QUEUE_ADD
-            }
+            queueMode = if (isRisk) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val effects = if (queueMode == TextToSpeech.QUEUE_FLUSH) {
                 logSpeechEvent("queue_flush priority=$priority")
                 // Publish every replacement before old owners can reenter from cancellation.
@@ -1501,15 +1493,10 @@ class AndroidFeedbackActuator private constructor(
                     }
                     cancelQueuedCompletionCallbacks(keepRisk = false, replacement = registerUtterance)
                 }
-            } else if (navigationReplacesAdvisory) {
-                val cancelled = cancelQueuedCompletionCallbacks(keepRisk = false)
-                registerUtterance()
-                cancelled
             } else {
                 registerUtterance()
                 null
             }
-            if (navigationReplacesAdvisory) stopSpeechEngine()
             effects
         }
         // Reuse the request timestamp already bound to registration; notify outside both locks.
@@ -1875,6 +1862,7 @@ class AndroidFeedbackActuator private constructor(
         advisoryDelivery: AdvisoryDeliveryRegistration?,
         supplementalObstacleWarning: Boolean,
         mappedTurn: Boolean,
+        onValidatedStart: (() -> Unit)?,
     ) {
         synchronized(pendingUtterances) {
             pendingUtterances.reserve(UtteranceRecord(
@@ -1888,6 +1876,7 @@ class AndroidFeedbackActuator private constructor(
                 requiresExplicitTerminalCallback = requiresExplicitTerminalCallback,
                 supplementalObstacleWarning = supplementalObstacleWarning,
                 mappedTurn = mappedTurn,
+                onValidatedStart = onValidatedStart,
             ))
             utteranceCallbacks.register(utteranceId, onCompleted, onFailed, protectsFromFollowingSpeech,
                 onCancelled, onCloseCancelled)
@@ -1925,7 +1914,7 @@ class AndroidFeedbackActuator private constructor(
     private fun armUtteranceTerminalWatchdog(utteranceId: String, startedAtMs: Long) {
         val inferredWatchdogs = mutableListOf<Runnable>()
         val inferredTerminalCallbacks = mutableListOf<() -> Unit>()
-        val supplementalObstacleStarted: Boolean
+        val started: UtteranceRecord
         synchronized(pendingUtterances) {
             if (pendingUtterances[utteranceId]?.started != false) return
             val predecessors = pendingUtterances.detachPredecessors(utteranceId)
@@ -1939,14 +1928,14 @@ class AndroidFeedbackActuator private constructor(
                     notifyFailure = true,
                 )?.let(inferredTerminalCallbacks::add)
             }
-            val started = pendingUtterances.markStarted(utteranceId) ?: return
-            supplementalObstacleStarted = started.supplementalObstacleWarning
+            started = pendingUtterances.markStarted(utteranceId) ?: return
             scheduleUtteranceWatchdogLocked(
                 utteranceId,
                 started.terminalBudgetMs,
             )
         }
-        if (supplementalObstacleStarted) {
+        started.onValidatedStart?.let { runCatching(it) }
+        if (started.supplementalObstacleWarning) {
             logSpeechEvent("obstacle_start_validated", utteranceId)
             runCatching { onValidatedObstacleSpeechStart?.invoke(startedAtMs) }
         }
@@ -2105,7 +2094,7 @@ class AndroidFeedbackActuator private constructor(
             armNextUtteranceStartWatchdogLocked()
         }
         return {
-            // Both callers preempt queued speech for a higher-priority or replacing output.
+            // The higher-priority warning owns the replacement before callbacks can reenter.
             cancelledIds.forEach { emitSpeechOutcome(SpeechOutputOutcome.CANCELLED_BY_PRIORITY, it) }
             watchdogs.forEach(mainHandler::removeCallbacks)
             advisoryFailures.forEach { callback ->

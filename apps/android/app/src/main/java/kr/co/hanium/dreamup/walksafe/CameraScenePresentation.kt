@@ -27,10 +27,12 @@ internal object CameraScenePresentation {
         observations: List<UnknownDepthObservation>, outputs: List<TrackedObjectDepth>,
         admitted: List<TrackedObjectDepth>, viewBasis: FloatArray, compactHomeCaptions: Boolean = false): UnknownSnapshot {
         require(viewBasis.size >= 6 && viewBasis.all { it.isFinite() })
-        val selected = CameraUnknownObservation.selectForDisplay(observations, outputs, admitted, limit = Int.MAX_VALUE)
+        val selected = CameraUnknownObservation.selectForDisplay(observations, outputs, admitted,
+            limit = Int.MAX_VALUE, homeCaptions = compactHomeCaptions)
         val mapped = selected.map { candidate ->
             mappedUnknownBox(viewBasis, candidate.bboxNorm,
-                if (compactHomeCaptions) HomeCameraCaptions.fastSam(candidate) else label(candidate))
+                if (compactHomeCaptions) HomeCameraCaptions.fastSam(candidate) else label(candidate),
+                trackKey = candidate.feedbackId.takeIf { compactHomeCaptions })
         }
         val regions = selected.map { candidate ->
             CameraObjectPresentation.Region(candidate.bboxNorm, candidate.feedbackId,
@@ -61,7 +63,8 @@ internal object CameraScenePresentation {
         return UnknownSnapshot(capture, emptyList(), emptyList(), boxes, emptyList())
     }
 
-    private fun mappedUnknownBox(basis: FloatArray, rect: RectNorm, label: String): DebugBboxOverlayView.DebugOverlayBox {
+    private fun mappedUnknownBox(basis: FloatArray, rect: RectNorm, label: String,
+        trackKey: String? = null): DebugBboxOverlayView.DebugOverlayBox {
         val dx = basis[2] - basis[0]
         val dy = basis[4] - basis[0]
         val ex = basis[3] - basis[1]
@@ -73,7 +76,7 @@ internal object CameraScenePresentation {
             basis[1] + minOf(ex * rect.x, ex * right) + minOf(ey * rect.y, ey * bottom),
             basis[0] + maxOf(dx * rect.x, dx * right) + maxOf(dy * rect.y, dy * bottom),
             basis[1] + maxOf(ex * rect.x, ex * right) + maxOf(ey * rect.y, ey * bottom)),
-            label, true, "unnamed-obstacle")
+            label, true, "unnamed-obstacle", trackKey = trackKey)
     }
 
     /** Called on UI after source authority checks; returns the exact set sent to the actual View. */

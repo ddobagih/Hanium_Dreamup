@@ -196,10 +196,11 @@ class RouteDirectionRecheckGraceTest {
         assertNull(near.retryGuidance(3_101L, null))
     }
 
-    @Test fun besideRouteAndUnpassedTurnsAreNotHeldByTheDirectionRecheckGrace() {
+    @Test fun aLateralHoldIsSilentAndAnUnpassedTurnIsNotHeldByDirectionGrace() {
         val beside = navigator().update(fix(northM = 12.0, accuracyM = 10f), 1_000L, false,
             facingObservation = null)
-        assertTrue(beside.instruction.orEmpty().contains("잠시 멈춰 주변 보행로를 확인"))
+        assertEquals("guidance_lateral_hold", beside.reason)
+        assertNull(beside.instruction)
         val corner = WalkingRoute("TEST", WalkingRouteSummary(100, 100),
             listOf(point(0.0), point(20.0), point(20.0, -80.0)),
             listOf(WalkingRouteGuidePoint(0, point(20.0), null, 20, 80, turnType = 13)))
@@ -332,12 +333,12 @@ class RouteDirectionRecheckGraceTest {
         assertRecheck(requireNotNull(nav.retryGuidance(2_500L)))
     }
 
-    @Test fun aBesideRouteSafetyNoticeDoesNotEraseAnAlreadyPendingDirectionDeadline() {
+    @Test fun aSilentLateralHoldDoesNotEraseAnAlreadyPendingDirectionDeadline() {
         val nav = navigator()
         assertWaiting(nav.update(fix(accuracyM = 10f), 1_000L, false))
         val beside = nav.update(fix(2_000L, northM = 12.0, accuracyM = 10f), 2_000L, false)
-        assertTrue(beside.instruction.orEmpty().contains("잠시 멈춰 주변 보행로를 확인"))
-        assertFalse(beside.instruction.orEmpty().contains("몸을 돌리세요"))
+        assertEquals("guidance_lateral_hold", beside.reason)
+        assertNull(beside.instruction)
         assertTrue(nav.isDirectionRecheckPending())
         assertWaiting(nav.update(fix(2_499L, accuracyM = 10f), 2_499L, false))
         assertRecheck(requireNotNull(nav.retryGuidance(2_500L)))

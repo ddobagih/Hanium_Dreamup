@@ -1,0 +1,47 @@
+# From the repository root, with the Tailscale Serve container running:
+# docker compose -f apps/android-gateway/tools/compose.osrm.yaml run --rm prepare
+# docker compose -f apps/android-gateway/tools/compose.osrm.yaml up -d osrm
+# Stop osrm before regenerating the graph. After recreating the Tailscale container,
+# run up -d --force-recreate osrm so it joins the new network namespace.
+name: walkmate-osrm
+
+x-osrm-image: &osrm-image ghcr.io/project-osrm/osrm-backend:v26.11.0-amd64-debian@sha256:641770fc71eb46209353a547143b13237bb63bd984cc38ddaa20f6c666bda8dd
+
+services:
+  prepare:
+    image: *osrm-image
+    platform: linux/amd64
+    profiles: [prepare]
+    network_mode: none
+    entrypoint: [sh, -ec]
+    command:
+      - >-
+        osrm-extract --profile /opt/foot.lua --threads 2 --output /data/campus.osrm /input/campus.osm &&
+        osrm-partition /data/campus.osrm &&
+        exec osrm-customize /data/campus.osrm
+    volumes:
+      # The OSM XML needs no conversion; mount it under the recognized .osm extension.
+      # © OpenStreetMap contributors, ODbL (https://www.openstreetmap.org/copyright).
+      - type: bind
+        source: ${WALKMATE_OSRM_EXTRACT:-./campus.osm}
+        target: /input/campus.osm
+        read_only: true
+        bind:
+          create_host_path: false
+      - campus-graph:/data
+
+  osrm:
+    image: *osrm-image
+    platform: linux/amd64
+    network_mode: container:${WALKMATE_OSRM_TAILSCALE_CONTAINER:-walksafe-local-20261030-tailscale-1}
+    restart: unless-stopped
+    read_only: true
+    environment:
+      DISABLE_ACCESS_LOGGING: '1'
+    # No ports or Serve mapping. Only the shared namespace can reach loopback.
+    command: [osrm-routed, --algorithm, mld, --ip, '127.0.0.1', --port, '18873', --threads, '2', --default-radius, '20', /data/campus.osrm]
+    volumes:
+      - campus-graph:/data:ro
+
+volumes:
+  campus-graph:

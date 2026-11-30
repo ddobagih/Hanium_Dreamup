@@ -26,6 +26,7 @@ internal data class UtteranceRecord(
     val watchdog: Runnable? = null,
     val mappedTurn: Boolean = false,
     val supplementalObstacleWarning: Boolean = false,
+    val onValidatedStart: (() -> Unit)? = null,
 )
 
 /**

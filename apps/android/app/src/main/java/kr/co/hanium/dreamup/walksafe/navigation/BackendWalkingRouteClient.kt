@@ -8,6 +8,8 @@ import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -33,9 +35,20 @@ import org.json.JSONObject
 class BackendWalkingRouteClient(
     private val transport: WalkingRouteTransport = HttpUrlConnectionWalkingRouteTransport(),
     kakaoNavigationOrigin: String? = null,
+    kakaoOsmRouting: Boolean = false,
 ) {
     private val kakaoOrigin = kakaoNavigationOrigin?.takeIf(String::isNotEmpty)?.also {
         require(it == KAKAO_RELAY_ORIGIN) { "invalid Kakao navigation relay origin" }
+    }
+
+    init {
+        require(!kakaoOsmRouting || kakaoOrigin != null) { "OSM routing requires the Kakao navigation relay" }
+    }
+
+    internal val routeProvider: String = when {
+        kakaoOsmRouting -> OSM_WALKING_PROVIDER
+        kakaoOrigin != null -> KAKAO_WALKING_PROVIDER
+        else -> TMAP_WALKING_PROVIDER
     }
 
     fun fetchRoute(
@@ -46,17 +59,25 @@ class BackendWalkingRouteClient(
     fun fetchRouteCall(
         session: GatewayFieldSession,
         request: WalkingRouteRequest,
+    ): CancellableNetworkCall<WalkingRoute> =
+        fetchRouteCall(session, request, routeProvider).withDeadline(NAVIGATION_CALL_DEADLINE_MS)
+
+    private fun fetchRouteCall(
+        session: GatewayFieldSession,
+        request: WalkingRouteRequest,
+        provider: String,
     ): CancellableNetworkCall<WalkingRoute> {
         val relay = kakaoOrigin
         val endpoint = (relay ?: session.gatewayBaseUrl.trimEnd('/')) + "/api/navigation/walking"
         val wireRequest = if (relay == null) request else request.copy(priority = KAKAO_ACCESSIBLE_PRIORITY)
-        val body = wireRequest.toJson(includeNames = relay == null).toString()
+        val body = wireRequest.toJson(includeNames = relay == null).apply {
+            if (relay != null) put("turn_clock_hours", true)
+            if (provider == OSM_WALKING_PROVIDER) put("route_provider", OSM_WALKING_PROVIDER)
+        }.toString()
         val call = if (relay == null) transport.postCall(endpoint, body, session)
             else transport.postKakaoCall(endpoint, body)
-        val expectedProvider = if (relay == null) TMAP_WALKING_PROVIDER else KAKAO_WALKING_PROVIDER
         return call
-            .map { response -> parseWalkingRoute(JSONObject(response), wireRequest, expectedProvider) }
-            .withDeadline(NAVIGATION_CALL_DEADLINE_MS)
+            .map { response -> parseWalkingRoute(JSONObject(response), wireRequest, provider) }
     }
 
     fun searchDestinations(
@@ -94,11 +115,61 @@ class BackendWalkingRouteClient(
         }
         val call = if (relay == null) transport.getCall(endpoint, session) else transport.getKakaoCall(endpoint)
         val expectedProvider = if (relay == null) TMAP_POI_PROVIDER else KAKAO_POI_PROVIDER
-        return call
-            .map { response ->
-                parseDestinationSearchResponse(JSONObject(response), safeQuery, safeLimit, expectedProvider)
-            }
-            .withDeadline(NAVIGATION_CALL_DEADLINE_MS)
+        val searchCall = call.map { response ->
+            parseDestinationSearchResponse(JSONObject(response), safeQuery, safeLimit, expectedProvider)
+        }
+        val resultCall = if (routeProvider == OSM_WALKING_PROVIDER && origin != null &&
+            origin.latitude in 36.1404..36.1412 && origin.longitude in 128.3958..128.3966
+        ) {
+            withCampusKakaoEndpoint(searchCall, session, origin)
+        } else searchCall
+        return resultCall.withDeadline(NAVIGATION_CALL_DEADLINE_MS)
+    }
+
+    /** Bind the validated endpoint once; initial routes and reroutes keep their own live origins. */
+    private fun withCampusKakaoEndpoint(
+        searchCall: CancellableNetworkCall<DestinationSearchResponse>,
+        session: GatewayFieldSession,
+        origin: RoutePoint,
+    ): CancellableNetworkCall<DestinationSearchResponse> {
+        val active = AtomicReference<CancellableNetworkCall<*>>(searchCall)
+        lateinit var combined: CancellableNetworkCall<DestinationSearchResponse>
+        combined = CancellableNetworkCall(
+            executeBlock = {
+                val search = searchCall.execute()
+                if (combined.isCancelled()) throw CancellationException("network call cancelled")
+                val hallIndex = search.results.indexOfFirst {
+                    it.resultType == "poi" && it.id == "17563291" &&
+                        it.point.latitude == 36.1458591848598 && it.point.longitude == 128.392785370132
+                }
+                if (hallIndex == -1) {
+                    search
+                } else {
+                    val hall = search.results[hallIndex]
+                    val kakaoCall = fetchRouteCall(
+                        session, WalkingRouteRequest(origin, hall.point), KAKAO_WALKING_PROVIDER,
+                    )
+                    active.set(kakaoCall)
+                    // Cancellation may have hit the completed search leg before the handoff.
+                    if (combined.isCancelled()) {
+                        kakaoCall.cancel()
+                        throw CancellationException("network call cancelled")
+                    }
+                    val endpoint = kakaoCall.execute().polyline.last().copy(name = hall.point.name)
+                    val results = search.results.toMutableList()
+                    results[hallIndex] = hall.copy(
+                        point = endpoint,
+                        distanceM = routePointDistanceM(origin, endpoint).roundToInt(),
+                        distanceSource = DestinationDistanceSource.STRAIGHT_LINE,
+                        coordinateEvidence = null, // Kakao's POI evidence is not evidence for the route vertex.
+                    )
+                    search.copy(results = results)
+                }
+            },
+            cancelBlock = { active.get().cancel() },
+            rejectLateResult = true,
+        )
+        return combined
     }
 
     private fun WalkingRouteRequest.toJson(includeNames: Boolean): JSONObject {
@@ -369,7 +440,8 @@ data class NavigationBackendFailure(
         get() = when {
             isKakaoConfigurationError(backendCode) ->
                 "카카오 길안내 서버의 API 키나 이용 권한을 확인해야 합니다. 서비스 관리자에게 문의해 주세요."
-            backendCode?.startsWith("kakao_") == true || backendCode == "invalid_kakao_response" ->
+            backendCode?.startsWith("kakao_") == true || backendCode == "invalid_kakao_response" ||
+                backendCode?.startsWith("osm_") == true || backendCode == "invalid_osm_response" ->
                 kind.userMessage
             layer == NavigationFailureLayer.PROVIDER -> tmapProviderRouteUserMessage()
             else -> kind.userMessage
@@ -436,18 +508,18 @@ fun classifyNavigationBackendFailure(error: Throwable): NavigationBackendFailure
                 failure(NavigationBackendErrorKind.GUIDANCE_INCOMPLETE,
                     NavigationFailureLayer.BACKEND, NavigationFailureReason.GUIDANCE_INCOMPLETE,
                     NavigationFailureRetryability.SERVICE_RECOVERY)
-            code == "tmap_timeout" || code == "kakao_timeout" -> failure(
+            code == "tmap_timeout" || code == "kakao_timeout" || code == "osm_timeout" -> failure(
                 NavigationBackendErrorKind.TIMEOUT, NavigationFailureLayer.PROVIDER,
                 NavigationFailureReason.TIMEOUT, NavigationFailureRetryability.RETRY_LATER)
             error.statusCode == 504 -> failure(
                 NavigationBackendErrorKind.TIMEOUT, NavigationFailureLayer.GATEWAY,
                 NavigationFailureReason.TIMEOUT, NavigationFailureRetryability.RETRY_LATER)
-            code in setOf("tmap_network_error", "tmap_provider_error", "kakao_provider_error") ->
+            code in setOf("tmap_network_error", "tmap_provider_error", "kakao_provider_error", "osm_provider_error") ->
                 failure(NavigationBackendErrorKind.PROVIDER_UNAVAILABLE,
                     NavigationFailureLayer.PROVIDER,
                     NavigationFailureReason.SERVICE_UNAVAILABLE,
                     NavigationFailureRetryability.RETRY_LATER)
-            code == "invalid_tmap_response" || code == "invalid_kakao_response" -> failure(
+            code in setOf("invalid_tmap_response", "invalid_kakao_response", "invalid_osm_response") -> failure(
                 NavigationBackendErrorKind.INVALID_RESPONSE, NavigationFailureLayer.PROVIDER,
                 NavigationFailureReason.INVALID_RESPONSE,
                 NavigationFailureRetryability.SERVICE_RECOVERY)
@@ -550,10 +622,10 @@ private fun parseWalkingRoute(
     expectedProvider: String,
 ): WalkingRoute {
     requireProtocolValue(json, "schema_version", WALKING_ROUTE_SCHEMA)
-    requireProtocolValue(json, "provider", expectedProvider)
-    val kakao = expectedProvider == KAKAO_WALKING_PROVIDER
-    if (kakao) {
-        requireKakaoSuccessResult(json, "route_provider_result_invalid")
+    val provider = requireProtocolValue(json, "provider", expectedProvider)
+    val relayRoute = provider.isRelayWalkingRouteProvider
+    if (relayRoute) {
+        requireIntegerSuccessResult(json, "route_provider_result_invalid")
     } else if (json.optNonNegativeIntOrNull("provider_result_code") != TMAP_SUCCESS_RESULT_CODE) {
         throw GatewayResponseProtocolException("route_provider_result_invalid")
     }
@@ -566,17 +638,17 @@ private fun parseWalkingRoute(
         ?: throw GatewayResponseProtocolException("route_polyline_invalid")
     val steps = json.optJSONArray("steps").toRouteStepsOrNull()
         ?: throw GatewayResponseProtocolException("route_steps_invalid")
-    if (kakao && steps.isEmpty()) throw GatewayResponseProtocolException("route_steps_invalid")
+    if (relayRoute && steps.isEmpty()) throw GatewayResponseProtocolException("route_steps_invalid")
     val guideArray = if (!json.has("guide_points") || json.isNull("guide_points")) {
         null
     } else {
         json.opt("guide_points") as? JSONArray
             ?: throw GatewayResponseProtocolException("route_guide_points_invalid")
     }
-    val guidePoints = guideArray.toGuidePointsOrNull()?.takeIf { it.isNotEmpty() }
+    val guidePoints = guideArray.toGuidePointsOrNull(allowTurnClockHours = relayRoute)?.takeIf { it.isNotEmpty() }
         ?: throw GatewayResponseProtocolException("route_guide_points_invalid")
     val priority = json.optString("priority")
-    if (priority != (if (kakao) KAKAO_ACCESSIBLE_PRIORITY else STAIR_AVOID_PRIORITY)) {
+    if (priority != (if (relayRoute) KAKAO_ACCESSIBLE_PRIORITY else STAIR_AVOID_PRIORITY)) {
         throw GatewayResponseProtocolException("route_priority_invalid")
     }
     val providerRouteId = when {
@@ -606,7 +678,7 @@ private fun parseWalkingRoute(
         steps = steps,
         providerRouteId = providerRouteId,
         distanceSource = distanceSource,
-        provider = expectedProvider,
+        provider = provider,
     )
     return validateWalkingRoute(route, request)
 }
@@ -716,9 +788,9 @@ private fun parseDestinationSearchResponse(
     expectedProvider: String,
 ): DestinationSearchResponse {
     requireProtocolValue(json, "schema_version", DESTINATION_SEARCH_SCHEMA)
-    requireProtocolValue(json, "provider", expectedProvider)
-    if (expectedProvider == KAKAO_POI_PROVIDER) {
-        requireKakaoSuccessResult(json, "destination_provider_result_invalid")
+    val provider = requireProtocolValue(json, "provider", expectedProvider)
+    if (provider == KAKAO_POI_PROVIDER) {
+        requireIntegerSuccessResult(json, "destination_provider_result_invalid")
     }
     if (limit !in 1..MAX_DESTINATION_RESULT_LIMIT) {
         throw GatewayResponseProtocolException("destination_limit_invalid")
@@ -747,7 +819,7 @@ private fun parseDestinationSearchResponse(
         null
     }
     return DestinationSearchResponse(
-        provider = expectedProvider,
+        provider = provider,
         query = normalizedQuery,
         results = parsedResults,
         totalCount = totalCount,
@@ -755,7 +827,7 @@ private fun parseDestinationSearchResponse(
     )
 }
 
-private fun requireKakaoSuccessResult(json: JSONObject, reason: String) {
+private fun requireIntegerSuccessResult(json: JSONObject, reason: String) {
     if (json.opt("provider_result_code") != 0) throw GatewayResponseProtocolException(reason)
 }
 
@@ -1162,10 +1234,12 @@ private fun validDestinationSearchQuery(query: String): Boolean =
         Charsets.UTF_8.newEncoder().canEncode(query) &&
         query.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
 
-private fun requireProtocolValue(json: JSONObject, name: String, expected: String) {
-    if (json.optString(name) != expected) {
+private fun requireProtocolValue(json: JSONObject, name: String, expected: String): String {
+    val actual = json.opt(name)
+    if (actual !is String || actual != expected) {
         throw GatewayResponseProtocolException("${name}_invalid")
     }
+    return actual
 }
 
 private fun JSONArray?.toRequiredRoutePoints(): List<RoutePoint>? {
@@ -1176,7 +1250,7 @@ private fun JSONArray?.toRequiredRoutePoints(): List<RoutePoint>? {
     return points.takeIf { points.distinctBy { point -> point.latitude to point.longitude }.size >= 2 }
 }
 
-private fun JSONArray?.toGuidePointsOrNull(): List<WalkingRouteGuidePoint>? {
+private fun JSONArray?.toGuidePointsOrNull(allowTurnClockHours: Boolean): List<WalkingRouteGuidePoint>? {
     if (this == null) return emptyList()
     if (length() > MAX_ROUTE_GUIDE_POINTS) return null
     return (0 until length()).map { index ->
@@ -1190,6 +1264,15 @@ private fun JSONArray?.toGuidePointsOrNull(): List<WalkingRouteGuidePoint>? {
         if (item.hasNonNull("bearing_deg") && (bearing == null || bearing !in 0f..<360f)) return null
         val turnType = item.optNonNegativeIntOrNull("turn_type")
         if (item.hasNonNull("turn_type") && turnType == null) return null
+        val turnClockHour = if (allowTurnClockHours && item.hasNonNull("turn_clock_hour")) {
+            val hour = item.optNonNegativeIntOrNull("turn_clock_hour") ?: return null
+            when (turnType) {
+                13, 18, 19 -> hour.takeIf { it in 1..5 }
+                12, 16, 17 -> hour.takeIf { it in 7..11 }
+                14 -> hour.takeIf { it == 6 }
+                else -> null
+            } ?: return null
+        } else null
         val facilityType = item.optNonNegativeIntOrNull("facility_type")
         if (item.hasNonNull("facility_type") && facilityType == null) return null
         WalkingRouteGuidePoint(
@@ -1202,6 +1285,7 @@ private fun JSONArray?.toGuidePointsOrNull(): List<WalkingRouteGuidePoint>? {
             turnType = turnType,
             pointType = item.optString("point_type").takeIf { it.isNotBlank() },
             facilityType = facilityType,
+            turnClockHour = turnClockHour,
         )
     }
 }

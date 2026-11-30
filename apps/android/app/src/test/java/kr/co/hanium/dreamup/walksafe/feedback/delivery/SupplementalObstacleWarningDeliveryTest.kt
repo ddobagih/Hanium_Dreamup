@@ -148,6 +148,16 @@ class SupplementalObstacleWarningDeliveryTest {
         }
     }
 
+    @Test fun invalidSpeechStartCannotReplayACompanionVibration() {
+        val f = fixture()
+        f.runtime.acceptsVibration = true
+        f.runtime.onSpeak = { f.measuredScopeCurrent = false }
+        assertNotNull(f.publish(f.measurement()))
+        assertEquals(0, f.runtime.vibrationCalls)
+        f.runtime.start(f.runtime.spoken.single().id)
+        assertEquals(0, f.runtime.vibrationCalls)
+    }
+
     @Test fun defaultSafetyOwnerAllowsBothMeasuredBoxesEvenWhenSpeechIsBlocked() {
         val targets = mutableListOf<SelectedMeasuredWarning>()
         val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, _ -> targets += target }
@@ -187,11 +197,16 @@ class SupplementalObstacleWarningDeliveryTest {
 
     @Test fun checkedMeasurementNeedsFiniteConfidenceAndIndependentSameCaptureDepthButNotAStableTrack() {
         val f = fixture()
-        val measured = f.measurement()
-        assertEquals(0.5f, measured.confidence.finalScore, 0f)
+        val input = f.measurement()
+        val measured = input.copy(confidence = input.confidence.copy(sourceQuality = .20f))
+        assertEquals(0.20f, measured.confidence.finalScore, 0f)
+        assertEquals(MeasuredProximityRejection.DEPTH_UNRELIABLE,
+            measured.measuredProximityRejection(f.runtime.now, generalWarning = false))
+        val urgent = input.copy(confidence = input.confidence.copy(sourceQuality = .30f))
+        assertNull(urgent.measuredProximityRejection(f.runtime.now, generalWarning = false))
         for (rejected in listOf(
             measured.copy(validSampleCount = 0),
-            measured.copy(confidence = measured.confidence.copy(sourceQuality = .499f)),
+            measured.copy(confidence = measured.confidence.copy(sourceQuality = .199f)),
             measured.copy(confidence = measured.confidence.copy(sampleQuality = Float.NaN)),
             measured.copy(depthAvailability = kr.co.hanium.dreamup.walksafe.depth.DepthAvailability.PREDICTED),
             measured.copy(namedDisplayDepthContested = true),

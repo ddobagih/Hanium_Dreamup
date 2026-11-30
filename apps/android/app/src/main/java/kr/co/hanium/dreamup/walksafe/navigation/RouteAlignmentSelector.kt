@@ -156,7 +156,10 @@ internal class RouteAlignmentSelector(private val routeGuideVicinityEnabled: Boo
             // Only the validated request anchor can authorize an explicit start-point connector.
             if (origin != null) listOf(first) else emptyList()
         }
-        if (local.isEmpty()) return unavailable(RouteAlignmentReason.NO_ROUTE_BEARING)
+        // The accepted relay-route match already chose this leg; the lateral check still forbids walking onto it.
+        if (local.isEmpty() && !(route.provider.isRelayWalkingRouteProvider &&
+                accepted != null && accepted.projection.distanceM <= maximumDistanceToRouteM)
+        ) return unavailable(RouteAlignmentReason.NO_ROUTE_BEARING)
 
         // The 8 m search floor finds nearby geometry, not equally plausible user positions.
         // Keep a matched branch when the opposite leg lies outside the reported position area.
@@ -246,7 +249,9 @@ internal class RouteAlignmentSelector(private val routeGuideVicinityEnabled: Boo
         if (current == segments.last() && remainingM <= 1.0) {
             return unavailable(RouteAlignmentReason.NEAR_ROUTE_END).copy(beyondPendingTurnVertex = beyondPendingVertex)
         }
-        val from = current.pointAt(current.projection.fraction)
+        val from = if (route.provider.isRelayWalkingRouteProvider && remainingM <= .01 &&
+            current.lengthM >= DEPARTURE_MINIMUM_BEARING_BASELINE_M
+        ) current.start else current.pointAt(current.projection.fraction)
         // S08-17: a sub-metre leg (coordinate noise or a micro vertex) cannot define a walkable
         // direction, and its own 15 m look-ahead would end within it. Look along the legs that
         // continue it instead; never across a corner, and give no bearing when one follows.

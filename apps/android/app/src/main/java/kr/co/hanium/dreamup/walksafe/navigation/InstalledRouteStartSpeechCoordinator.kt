@@ -80,19 +80,13 @@ internal class InstalledRouteStartSpeechCoordinator {
         return null
     }
 
-    fun preemptForVerifiedApproach(verifiedTurnApproach: () -> Boolean) {
-        val current = currentState() ?: return
-        preemptForVerifiedApproach(current, verifiedTurnApproach)
-    }
-
-    private fun preemptForVerifiedApproach(
-        current: PendingState,
-        verifiedTurnApproach: () -> Boolean,
-    ): Boolean {
-        val submitted = current.terminal
-        if (submitted?.retiring == true || !verifiedTurnApproach()) return false
-        if (submitted != null) submitted.retire() else state = null
-        return true
+    /** Skip an unsent introduction for a verified maneuver; do not stop a submitted one. */
+    fun holdVerifiedApproach(verifiedTurnApproach: () -> Boolean): Boolean {
+        val current = currentState() ?: return false
+        if (!verifiedTurnApproach() || state !== current) return false
+        current.terminal?.let { return !it.retiring }
+        state = null
+        return false
     }
 
     fun hold(
@@ -107,7 +101,12 @@ internal class InstalledRouteStartSpeechCoordinator {
         verifiedTurnApproach: () -> Boolean = { false },
     ): Boolean {
         val pendingState = currentState() ?: return false
-        if (preemptForVerifiedApproach(pendingState, verifiedTurnApproach) || pendingState.terminal?.retiring == true) return false
+        pendingState.terminal?.let { return !it.retiring }
+        if (verifiedTurnApproach()) {
+            if (state === pendingState) state = null
+            return false
+        }
+        if (state !== pendingState) return false
         val owner = pendingState.start
         fun canPlay() = state === pendingState && owner.isCurrent() && locationReady()
         if (pendingState.terminal != null) return true

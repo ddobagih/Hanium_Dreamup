@@ -55,6 +55,44 @@ class RouteAlignmentSelectorMicroSegmentTest {
         assertTrue("bearing=${dense.bearingDegrees}", angle(requireNotNull(dense.bearingDegrees), 90.0) < 1.0)
     }
 
+    @Test fun kakaoAcceptedLegOutsideLocalSearchProvidesOrientationButNoWalkableConnection() {
+        val route = route(90.0 to 30.0, 90.0 to 30.0).copy(provider = KAKAO_WALKING_PROVIDER)
+        val point = route.polyline[0].copy(latitude = start.latitude + 10.0 / metersPerDegree,
+            longitude = (route.polyline[0].longitude + route.polyline[1].longitude) / 2)
+        val match = RouteCorridorMatchResult(
+            "route", point, point, 0, .5, 10.0, null, null, .9, RouteMatchQuality.MEDIUM, RouteMatchReason.MATCHED,
+        )
+        val selection = RouteAlignmentSelector(true)
+            .select(route, FilteredRoutePosition(point, 3.0, 1_000L), match, 1_000L, 35.0)
+        assertTrue(selection.lateralOffsetBeyondUncertainty)
+        assertTrue(angle(requireNotNull(selection.bearingDegrees), 90.0) < 1.0)
+    }
+
+    @Test fun kakaoAcceptedLegKeepsItsBearingUntilItReachesTheNextVertex() {
+        val route = route(90.0 to 50.0, 0.0 to 50.0).copy(provider = KAKAO_WALKING_PROVIDER)
+        val end = route.polyline[1]
+        val point = end.copy(longitude = end.longitude - .004 / (metersPerDegree * cos(Math.toRadians(end.latitude))))
+        val match = RouteCorridorMatchResult(
+            "route", point, point, 0, .99992, 0.0, null, null, .9, RouteMatchQuality.HIGH, RouteMatchReason.MATCHED,
+        )
+        val selection = RouteAlignmentSelector(true)
+            .select(route, FilteredRoutePosition(point, 1.0, 1_000L), match, 1_000L, 35.0)
+        assertEquals(0, selection.diagnostic.segmentIndex)
+        assertTrue(angle(requireNotNull(selection.bearingDegrees), 90.0) < 1.0)
+    }
+
+    @Test fun validCompassDoesNotStartACompassRecheckForMissingKakaoRouteBearing() {
+        val origin = TrustedLocation(start.latitude, start.longitude, 5f, 1_000L)
+        val route = route(0.0 to .5, 90.0 to 200.0).copy(provider = KAKAO_WALKING_PROVIDER)
+        val nav = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true))
+        nav.setRoute(route, origin = origin)
+        val update = nav.update(origin, 1_000L, false, facingObservation = RouteFacingObservation(90.0, 3.0, 1_000L))
+        assertEquals(RouteAlignmentReason.NO_ROUTE_BEARING, update.routeAlignmentDiagnostic?.reason)
+        assertEquals("route_guidance", update.reason)
+        assertEquals(false, update.speechCueToken?.requiresFacingEvidence)
+        assertTrue(requireNotNull(update.instruction).contains("경로의 진행 방향"))
+    }
+
     private fun route(vararg legs: Pair<Double, Double>): WalkingRoute {
         var lat = start.latitude
         var lon = start.longitude

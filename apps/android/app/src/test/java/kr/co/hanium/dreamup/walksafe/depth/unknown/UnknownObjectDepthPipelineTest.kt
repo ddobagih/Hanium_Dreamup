@@ -7,6 +7,7 @@ import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
 import org.junit.Assert.*
 import org.junit.Test
 import kr.co.hanium.dreamup.walksafe.CameraUnknownObservation
+import kr.co.hanium.dreamup.walksafe.HomeCameraCaptions
 
 class UnknownObjectDepthPipelineTest {
     @Test fun hiddenDuplicateCannotTransitivelyRemoveASeparateVisibleRegion() {
@@ -404,6 +405,30 @@ class UnknownObjectDepthPipelineTest {
         assertNull(empty.rejectionReason); assertTrue(empty.objects.isEmpty()); assertTrue(empty.observations.isEmpty())
         val next = process(p, token(2)).objects.single()
         assertNull(next.approachSpeedMps)
+    }
+
+    @Test fun clippedFreshFullMaskHasOnlyAPartialHomeDistance() {
+        val t = token(0)
+        val s = snapshot(t).copy(rawDepth = null, rawConfidence = null, fullDepthTimestampNs = t.cpuImageTimestampNs)
+        val cropped = process(pipeline(), t, capture(t, s, h().also { it[2] = .40 }))
+        val observation = cropped.observations.single()
+        assertEquals("mask_outside_calibrated_depth_coverage", observation.suppressionReason)
+        assertFalse(requireNotNull(observation.walkingSelection).warningCandidate)
+        assertNull(cropped.objects.single().riskDistanceM)
+        val visible = CameraUnknownObservation.selectForDisplay(cropped.observations, cropped.objects, emptyList(),
+            homeCaptions = true).single()
+        assertTrue(HomeCameraCaptions.fastSam(visible).startsWith("FastSAM 영역 · 일부 영역 약 "))
+        assertTrue(HomeCameraCaptions.fastSam(visible).endsWith("m (추정)"))
+        val at = t.capturedElapsedNs / 1_000_000
+        val panel = kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.samRangeItem(visible, at, t.cpuImageTimestampNs)
+        assertTrue(panel.label(at).startsWith("FastSAM · 일부 영역 약 "))
+        assertTrue(panel.label(at + 2_000).contains("이전 일부 영역"))
+        assertFalse(panel.hasDistance(at + 2_001))
+        assertFalse(kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay
+            .samRangeItem(visible, at, t.cpuImageTimestampNs + 1).hasDistance(at))
+        val outside = observation.copy(walkingSelection = UnknownObstacleSelection(false, false, "outside_forward_corridor"))
+        assertTrue(CameraUnknownObservation.selectForDisplay(listOf(outside), cropped.objects, emptyList(),
+            homeCaptions = true).isEmpty())
     }
 }
 

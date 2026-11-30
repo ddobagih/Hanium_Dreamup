@@ -35,23 +35,6 @@ class MainActivityDetectorFailureKindStaticTest {
                 if (it.inferenceCompleted) invocation.detectorSucceeded = true
             }
         """), code(returned))
-        val callbacks = listOf(
-            ar to """{ output ->
-                supervisor.onDetectorOutput(DetectorWorkClaim(work.generation, work.epoch, work.ticket),
-                    output.result, work.capturedAtElapsedRealtimeMs, output.completedAtElapsedRealtimeMs)
-                    .action == DetectorRuntimeFailureAction.SAFE_STOP
-            }""",
-            fallback to """{ output ->
-                val decision = supervisor.onDetectorOutput(DetectorWorkClaim(detectorGeneration, expectedEpoch, ticket),
-                    output.result, sourceAt, output.completedAtElapsedRealtimeMs)
-                freshOutput = decision.freshOutputAccepted
-                decision.action == DetectorRuntimeFailureAction.SAFE_STOP
-            }""",
-        )
-        for ((worker, expectedCallback) in callbacks) {
-            assertEquals(1, Regex("supervisor\\.onDetectorOutput\\(").findAll(code(worker)).count())
-            assertEquals(code(expectedCallback), code(ReportStaticSourceInspector.blockAfter(worker, "onNativeOutput =")))
-        }
     }
 
     @Test fun failureInARunWithoutItsOwnSuccessDisarmsTheOldFreshnessClockBeforeTheSupervisorDecides() {

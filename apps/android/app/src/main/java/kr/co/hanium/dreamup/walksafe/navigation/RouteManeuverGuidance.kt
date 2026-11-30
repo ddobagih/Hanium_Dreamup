@@ -62,22 +62,35 @@ internal fun routeGuidanceDistanceBand(distanceM: Int?): Int = when {
  * describe the following LineString, so its distance must not be parsed as approach distance.
  * https://tmapapi.tmapmobility.com/webservice/docs/tmapRoutePedestrianDoc.html
  */
-internal fun WalkingRouteGuidePoint.maneuverInstruction(): String? = when (turnType) {
-    11 -> "직진하세요."
-    12 -> "9시 방향으로 꺾으세요."
-    13 -> "3시 방향으로 꺾으세요."
-    14 -> "6시 방향으로 돌아가세요."
-    16 -> "8시 방향 길로 이동하세요."
-    17 -> "10시 방향 길로 이동하세요."
-    18 -> "2시 방향 길로 이동하세요."
-    19 -> "4시 방향 길로 이동하세요."
-    125 -> "육교 진입 지점입니다."
-    126 -> "지하보도 진입 지점입니다."
-    128 -> "경사로 진입 지점입니다."
-    218 -> "엘리베이터 진입 지점입니다."
-    201 -> "목적지 근처 안내 지점입니다. 실제 목적지를 확인해 주세요."
-    // Never promote unverified provider text to a movement command.
-    else -> directionalCrosswalkHour()?.let { "다음 횡단보도는 ${it}시 방향입니다." }
+internal fun WalkingRouteGuidePoint.maneuverInstruction(): String? {
+    ordinaryTurnClockHour()?.let { hour ->
+        return when {
+            hour == 6 -> "6시 방향으로 돌아가세요."
+            turnClockHour != null || hour == 3 || hour == 9 -> "${hour}시 방향으로 꺾으세요."
+            else -> "${hour}시 방향 길로 이동하세요."
+        }
+    }
+    return when (turnType) {
+        11 -> "직진하세요."
+        125 -> "육교 진입 지점입니다."
+        126 -> "지하보도 진입 지점입니다."
+        128 -> "경사로 진입 지점입니다."
+        218 -> "엘리베이터 진입 지점입니다."
+        201 -> "목적지 근처 안내 지점입니다. 실제 목적지를 확인해 주세요."
+        // Never promote unverified provider text to a movement command.
+        else -> directionalCrosswalkHour()?.let { "다음 횡단보도는 ${it}시 방향입니다." }
+    }
+}
+
+internal fun WalkingRouteGuidePoint.ordinaryTurnClockHour(): Int? = turnClockHour ?: when (turnType) {
+    12 -> 9
+    13 -> 3
+    14 -> 6
+    16 -> 8
+    17 -> 10
+    18 -> 2
+    19 -> 4
+    else -> null
 }
 
 /** These provider codes describe direction relative to the route, not permission to cross. */
@@ -113,17 +126,8 @@ internal fun WalkingRouteGuidePoint.maneuverOverview(distanceM: Int?): String? {
         val approach = if (distanceM != null && distanceM > 0) "경로를 따라 ${distanceM}m 가면" else "다음 안내 지점에"
         return "$approach $facility 진입 지점이 있습니다."
     }
-    val maneuver = when (turnType) {
-        11 -> "경로는 직진으로 이어집니다."
-        12 -> "경로 기준 9시 방향 회전이 있습니다."
-        13 -> "경로 기준 3시 방향 회전이 있습니다."
-        14 -> "경로 기준 6시 방향 회전이 있습니다."
-        16 -> "경로 기준 8시 방향 회전이 있습니다."
-        17 -> "경로 기준 10시 방향 회전이 있습니다."
-        18 -> "경로 기준 2시 방향 회전이 있습니다."
-        19 -> "경로 기준 4시 방향 회전이 있습니다."
-        else -> null
-    }
+    val maneuver = ordinaryTurnClockHour()?.let { "경로 기준 ${it}시 방향 회전이 있습니다." }
+        ?: "경로는 직진으로 이어집니다.".takeIf { turnType == 11 }
     val place = if (distanceM != null && distanceM > 0) "경로를 따라 ${distanceM}m 가면 다음 안내 지점" else "다음 안내 지점"
     if (CrosswalkReferencePolicy.isCrosswalkGuide(this)) {
         if (turnType in 212..217) {

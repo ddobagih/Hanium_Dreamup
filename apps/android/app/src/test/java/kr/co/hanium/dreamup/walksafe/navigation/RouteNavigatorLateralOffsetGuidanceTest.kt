@@ -3,29 +3,32 @@ package kr.co.hanium.dreamup.walksafe.navigation
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchQuality
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** S08-20: beside the route its progress direction is described, never turned into a movement command. */
+/** A lateral projection never authorizes a movement command or automatic lateral narration. */
 class RouteNavigatorLateralOffsetGuidanceTest {
     @Test
-    fun anAcceptedLegFarBesideThePositionIsDescribedWithoutACommand() {
+    fun anAcceptedLegFarBesideThePositionKeepsGuidanceSilentWithoutRejectingTheMatch() {
         // A large reported radius lets the matcher accept a leg 12 m or 25 m away; that offset still
         // exceeds both the radius and the 8 m search floor, so the user is beside the leg.
         for ((northM, accuracyM) in listOf(12.0 to 10f, 25.0 to 20f)) {
-            mapOf(90.0 to "약 12시 방향", 0.0 to "약 3시 방향", 270.0 to "약 6시 방향").forEach { (heading, clock) ->
+            for (observation in listOf(facing(1_000, 90.0), facing(1_000, 0.0), facing(1_000, 270.0), null)) {
                 val navigator = navigator()
-                val update = navigator.update(fix(northM, accuracyM), 1_000, false, facingObservation = facing(1_000, heading))
-                val instruction = requireNotNull(update.instruction)
+                val raw = fix(northM, accuracyM)
+                val update = navigator.update(raw, 1_000, false, facingObservation = observation)
                 assertTrue(navigator.currentRouteMatch()?.quality in setOf(RouteMatchQuality.HIGH, RouteMatchQuality.MEDIUM))
                 assertEquals(RouteAlignmentReason.CURRENT_SEGMENT, update.routeAlignmentDiagnostic?.reason)
                 assertFalse(update.directionOnly)
-                assertTrue(instruction, instruction.contains("경로 진행 방향은 바라보고 있는 방향 기준 ${clock}입니다."))
-                assertTrue(instruction.contains(
-                    "현재 위치는 경로 옆으로 떨어져 있으며, 현재 위치에서 경로까지 걸어갈 수 있는 통로는 확인되지 않았습니다."))
-                // The upcoming turn stays as a route overview, not as an action from this position.
-                assertTrue(instruction, instruction.contains("경로를 따라 150m 가면 다음 안내 지점에는 경로 기준 3시 방향 회전이 있습니다."))
-                assertNoCommand(instruction)
+                assertEquals("guidance_lateral_hold", update.reason)
+                assertNull(update.instruction)
+                assertNull(update.speechCueToken)
+                assertNull(update.pendingUserDecision)
+                assertFalse(update.offRoute)
+                assertNull(navigator.retryGuidance(1_100, observation)?.instruction)
+                assertNull(navigator.currentGuidance(1_100, observation)?.instruction)
+                assertNull(navigator.currentInstruction(raw))
             }
         }
     }
@@ -41,33 +44,12 @@ class RouteNavigatorLateralOffsetGuidanceTest {
     }
 
     @Test
-    fun anUnknownFacingBesideTheRouteStillGivesNoCommand() {
-        val instruction = requireNotNull(navigator().update(fix(12.0, 10f), 1_000, false, facingObservation = null).instruction)
-        assertTrue(instruction, instruction.contains("사용자 방향을 확인할 수 없어 다음 방향 안내를 보류합니다. 현재 위치는 경로 옆으로"))
-        assertTrue(instruction.contains("경로를 따라 150m 가면 다음 안내 지점에는 경로 기준 3시 방향 회전이 있습니다."))
-        assertNoCommand(instruction)
-    }
-
-    /** nav-F9 (08.txt:221): the movement command is replaced by one action that does not move the user. */
-    @Test
-    fun besideTheRouteTheActionIsToStopCheckTheWalkwayAndAskAgain() {
-        val action = "잠시 멈춰 주변 보행로를 확인한 뒤 다시 안내를 요청해 주세요."
-        for (observation in listOf(facing(1_000, 90.0), null)) {
-            val instruction = requireNotNull(navigator().update(fix(12.0, 10f), 1_000, false,
-                facingObservation = observation).instruction)
-            assertTrue(instruction, instruction.endsWith(action))
-            assertTrue(instruction.indexOf("경로 기준 3시 방향 회전이 있습니다.") < instruction.indexOf(action))
-            assertNoCommand(instruction)
-        }
-        val onRoute = requireNotNull(navigator().update(fix(0.0, 5f), 1_000, false,
-            facingObservation = facing(1_000, 90.0)).instruction)
-        assertFalse(onRoute.contains(action))
-    }
-
-    private fun assertNoCommand(instruction: String) {
-        listOf("꺾으세요", "이동하세요", "직진하세요", "돌아가세요", "돌리세요", "맞추세요", "걸으세요").forEach {
-            assertFalse("$it in $instruction", instruction.contains(it))
-        }
+    fun onRouteMovementResumesAfterALateralHold() {
+        val navigator = navigator()
+        assertNull(navigator.update(fix(12.0, 10f), 1_000, false, facingObservation = facing(1_000, 90.0)).instruction)
+        val newFix = fix(9.0, 10f).copy(elapsedRealtimeMs = 2_000)
+        val recovered = navigator.update(newFix, 2_000, false, facingObservation = facing(2_000, 90.0))
+        assertTrue(requireNotNull(recovered.instruction).contains("3시 방향으로 꺾으세요."))
     }
 
     private fun navigator() = RouteNavigator().apply {

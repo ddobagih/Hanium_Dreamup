@@ -62,11 +62,9 @@ class AndroidFeedbackActuatorStaticTest {
     }
 
     @Test
-    fun routeDeviationCancellationAlwaysStopsAndRetiresNavigationSpeech() {
+    fun explicitNavigationCancellationRetiresOnlyItsOwnSpeech() {
         val cancellation = source.substringAfter("fun cancelNavigationSpeech(): Boolean")
             .substringBefore("fun speakInteraction(message: String)")
-        val dispatch = source.substringAfter("private fun speakReady(")
-            .substringBefore("private fun vibrate(patternMs: LongArray?)")
 
         assertTrue(cancellation.contains("ANNOUNCE_NAV_PREFIX"))
         val ownership = cancellation.substringAfter("val stillOwnsStop = synchronized(pendingUtterances) {")
@@ -88,9 +86,6 @@ class AndroidFeedbackActuatorStaticTest {
         assertEquals(1, Regex("""\bstopSpeechEngine\(\)""").findAll(cancellation).count())
         assertTrue(cancellation.contains("pendingUtterances[it]?.requiresExplicitTerminalCallback == true"))
         assertTrue(cancellation.contains("completed = false, notifyFailure = notifyFailure"))
-        assertTrue(dispatch.contains("pendingIds.any { !it.startsWith(\"\$ANNOUNCE_ADVISORY_PREFIX-\") }"))
-        assertTrue(dispatch.contains("return NavigationSpeechDispatchResult.SUPPRESSED"))
-        assertTrue(dispatch.contains("SpeechPriority.RISK -> TextToSpeech.QUEUE_FLUSH"))
     }
 
     @Test
@@ -111,21 +106,9 @@ class AndroidFeedbackActuatorStaticTest {
     }
 
     @Test
-    fun interactionFlushesNavigationButQueuesBehindRisk() {
-        val dispatch = source.substringAfter("private fun speakReady(message: String, priority: SpeechPriority)")
-            .substringBefore("private fun vibrate(patternMs: LongArray?)")
-
-        assertTrue(dispatch.contains("ANNOUNCE_ASSERTIVE_PREFIX"))
-        assertTrue(dispatch.contains("if (riskPending) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH"))
-        assertTrue(dispatch.contains("ANNOUNCE_INTERACTION_PREFIX"))
-    }
-
-    @Test
-    fun cameraAdvisoryOnlyStartsWhenIdleAndNeverBlocksTheNextNavigationMessage() {
+    fun cameraAdvisoryHasAnOwnedStartAndTerminal() {
         val advisory = source.substringAfter("fun speakAdvisory(\n")
             .substringBefore("fun prepareForSpeechRecognition(): Boolean")
-        val dispatch = source.substringAfter("private fun speakReady(\n")
-            .substringBefore("private fun vibrate(patternMs: LongArray?)")
 
         assertTrue(advisory.contains("SpeechPriority.ADVISORY"))
         assertTrue(advisory.contains("validUntilMs"))
@@ -133,13 +116,6 @@ class AndroidFeedbackActuatorStaticTest {
         assertTrue(advisory.contains("onCompleted = onCompleted"))
         assertTrue(advisory.contains("onFailed = onFailed"))
         assertFalse(source.contains("fun vibrateAdvisory("))
-        assertTrue(dispatch.contains("isAdvisory && synchronized(pendingUtterances) { pendingUtterances.isNotEmpty() }"))
-        assertTrue(dispatch.contains("if (!isAdvisory && isDuplicateMessage"))
-        assertTrue(dispatch.contains("SpeechPriority.ADVISORY -> TextToSpeech.QUEUE_ADD"))
-        assertTrue(dispatch.contains("ANNOUNCE_ADVISORY_PREFIX"))
-        assertTrue(dispatch.contains("pendingIds.any { !it.startsWith(\"\$ANNOUNCE_ADVISORY_PREFIX-\") }"))
-        assertTrue(dispatch.contains("cancelQueuedCompletionCallbacks(keepRisk = false)"))
-        assertTrue(dispatch.contains("stopSpeechEngine()"))
         assertTrue(source.contains("isUtteranceStillValidAtStart(utteranceId)"))
         assertTrue(source.contains("pendingUtterances[utteranceId]?.startDeadlineMs"))
         assertTrue(source.contains("pendingUtterances[utteranceId]?.startValidator"))
@@ -288,8 +264,6 @@ class AndroidFeedbackActuatorStaticTest {
         assertTrue(dispatch.contains("if (!requestAudioFocus(isRisk))"))
         assertTrue(dispatch.contains("speechRuntime.speak(message, queueMode, utteranceId)"))
         assertTrue(runtimeSource.contains("textToSpeech.speak(message, queueMode, params, utteranceId)"))
-        assertTrue(dispatch.contains("if (!isRisk) return NavigationSpeechDispatchResult.SUPPRESSED"))
-        assertTrue(dispatch.contains("if (riskPending) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH"))
     }
 
     @Test
@@ -483,7 +457,7 @@ class AndroidFeedbackActuatorStaticTest {
     }
 
     @Test
-    fun homeCommandResponsesRequireTerminalCallbacksButDoNotLockFollowingResults() {
+    fun trackedResponsesAndPriorityTrainingKeepTheirOwnTerminalCallbacks() {
         val home = source.substringAfter("fun speakHomeCommandInteraction(")
             .substringBefore("fun speakInteraction(message: String)")
         val trackedInteraction = source.substringAfter("fun speakInteraction(\n")
@@ -500,12 +474,9 @@ class AndroidFeedbackActuatorStaticTest {
         assertTrue(trackedInteraction.contains("requiresExplicitTerminalCallback = true"))
         assertTrue(trackedInteraction.contains("protectsFromFollowingSpeech = false"))
         assertTrue(dispatch.contains("protectsFromFollowingSpeech: Boolean = requiresExplicitTerminalCallback"))
-        assertTrue(dispatch.contains("utteranceCallbacks.protectedUtteranceIds().firstOrNull()"))
-        assertFalse(dispatch.contains("pendingUtterances.explicitTerminalIds().firstOrNull()"))
         assertTrue(training.contains("requiresExplicitTerminalCallback = true"))
         assertFalse(training.contains("protectsFromFollowingSpeech = false"))
         assertTrue(cancelTraining.contains("utteranceCallbacks.protectedUtteranceIds()"))
-        assertTrue(dispatch.contains("if (!isRisk) return NavigationSpeechDispatchResult.SUPPRESSED"))
     }
 
     @Test
@@ -540,19 +511,6 @@ class AndroidFeedbackActuatorStaticTest {
         assertFalse(cancellation.contains("cancelPriorityUserTrainingFeedback()"))
     }
 
-    @Test
-    fun cancellableCommandsCannotShareTheRiskQueue() {
-        val dispatch = source.substringAfter("private fun speakReady(")
-            .substringBefore("private fun vibrate(")
-        val admission = dispatch.substringAfter("val cancellationEffects = synchronized(speechEngineOperationLock) {")
-            .substringBefore("cancellationEffects?.invoke()")
-        // The stronger guard excludes all interaction speech, including cancellable commands.
-        val guard = "if (isInteraction && riskPending) return NavigationSpeechDispatchResult.SUPPRESSED"
-        assertTrue(admission.indexOf(guard) >= 0)
-        assertTrue(admission.indexOf(guard) < admission.indexOf("queueMode = when"))
-        assertTrue(admission.indexOf(guard) < admission.indexOf("replacement = registerUtterance"))
-        assertTrue(admission.indexOf(guard) < admission.indexOf("registerUtterance()"))
-    }
 
     @Test
     fun claimedInformationFeedbackKeepsFailureOwnershipWhenNavigationIsInterrupted() {

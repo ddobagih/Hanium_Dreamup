@@ -197,6 +197,58 @@ class FramePipelineControllerTest {
         assertNull(f.report?.automaticOutput)
     }
 
+    @Test fun latePrimaryPublishesOnlyTheOriginalDepthWarningThroughTheTwoSecondBoundary() {
+        for ((age, sameCapture, accepted) in listOf(
+            Triple(1_400L, true, true), Triple(2_000L, true, true),
+            Triple(2_001L, true, false), Triple(1_400L, false, false),
+        )) {
+            val f = Fixture(exactCaptureProximity = true).apply { frame.tracking = true; navigationActive = true }
+            val working = f.synthesis.detectionSnapshot
+            assertEquals(accepted, f.publishExactPerson(100_000L - age, age,
+                fullTimestampNs = if (sameCapture) 890_000_000L else 889_000_000L, warningOnly = true))
+            assertSame(working, f.synthesis.detectionSnapshot)
+            f.draw()
+            val warnings = requireNotNull(f.dispatched).guidance.outputs
+            if (accepted) {
+                val warning = warnings.single()
+                assertEquals(DepthSource.ARCORE_FULL_DEPTH, warning.source)
+                assertEquals(PROXIMITY_WARNING_MESSAGE, warning.userFacing.message)
+                assertEquals(100_000L - age, warning.sourceObservedAtElapsedRealtimeMs)
+                assertEquals(102_000L - age, warning.sourceValidUntilElapsedRealtimeMs)
+            } else assertTrue(warnings.isEmpty())
+            assertTrue(requireNotNull(f.result).guidance.outputs.isEmpty())
+            assertNull(f.report?.automaticOutput)
+        }
+    }
+
+    @Test fun auxiliaryBollardWarnsWhenPrimaryMissesWithoutRenewingItsOriginalDepth() {
+        for ((captureAt, detectorGeneration) in listOf(99_900L to 4, 97_999L to 4, 99_900L to 3)) {
+            val f = Fixture(exactCaptureProximity = true).apply {
+                frame.tracking = true
+                navigationActive = true
+                assertTrue(publishExactPerson(captureAt, 100_000L - captureAt, rawYoloClassId = 16,
+                    className = "bollard"))
+                val helper = synthesis.detectionSnapshot.copy(originalCaptureOnly = true)
+                assertTrue(synthesis.publishSourceSnapshot(DetectionSnapshot.empty(), null, null))
+                synthesis.publishAuxiliarySnapshot(helper, detectorGeneration, epoch)
+            }
+            f.draw()
+            val warnings = requireNotNull(f.dispatched).guidance.outputs
+            if (captureAt == 99_900L && detectorGeneration == 4) {
+                val warning = warnings.single()
+                assertEquals("bollard", warning.className)
+                assertEquals(PROXIMITY_WARNING_MESSAGE, warning.userFacing.message)
+                assertEquals(DepthSource.ARCORE_FULL_DEPTH, warning.source)
+                assertEquals(2f, requireNotNull(warning.riskDistanceM), .01f)
+                assertEquals(captureAt, warning.sourceObservedAtElapsedRealtimeMs)
+                assertTrue(warning.trackId.startsWith("aux-yolo-track-"))
+                assertTrue(f.proximityGateRead)
+            } else assertTrue(warnings.isEmpty())
+            assertTrue(requireNotNull(f.result).guidance.outputs.isEmpty())
+            assertNull(f.report?.automaticOutput)
+        }
+    }
+
     @Test fun originalCaptureFallbackDoesNotWarnForTheSameObjectMeasuredOutsideTheCorridor() {
         val f = Fixture(exactCaptureProximity = true).apply {
             frame.tracking = true
@@ -204,13 +256,66 @@ class FramePipelineControllerTest {
         }
         val detection = f.synthesis.detectionSnapshot
         val original = f.synthesis.exactCapturedProximity(detection, checkNotNull(detection.frameEvidence),
-            99_900L, null, 4, f.epoch).single()
+            99_900L, null, 4, f.epoch).outputs.single()
         val outside = original.copy(outsideMeasuredWalkingCorridor = true)
         fun fallback(current: List<TrackedObjectDepth>) =
             originalCaptureWarningFallback(original, 2, current, 100_000L) { true }
         assertEquals(PROXIMITY_WARNING_MESSAGE, fallback(emptyList())?.userFacing?.message)
         assertEquals(PROXIMITY_WARNING_MESSAGE, fallback(listOf(outside.copy(sourceDetectionIndex = 1)))?.userFacing?.message)
         assertNull(fallback(listOf(outside)))
+    }
+
+    @Test fun aRecentReprojectedRawPairCannotHideAgreeingSameCaptureFullFromYolo() {
+        val f = Fixture(exactCaptureProximity = true).apply { frame.tracking = true }
+        val earlierCpuNs = 790_000_000L
+        assertTrue(f.publishExactPerson(99_800L, 200L, depthMm = 1_600, frameId = 800_000_000L,
+            cameraImageId = earlierCpuNs, rawTimestampNs = earlierCpuNs, rawDepthMm = 1_600))
+        val first = f.synthesis.detectionSnapshot
+        assertEquals(DepthSource.ARCORE_RAW_DEPTH, f.synthesis.processFrozenDepth(first, requireNotNull(first.frameEvidence),
+            first.detections, 4, f.epoch).single().source)
+        assertTrue(f.publishExactPerson(99_900L, 100L, depthMm = 1_500, rawTimestampNs = earlierCpuNs, rawDepthMm = 1_600))
+        f.draw()
+
+        val original = f.synthesis.detectionSnapshot
+        val exact = requireNotNull(f.dispatched).guidance.outputs.single()
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, exact.source)
+        assertEquals(original.captureFrameId, exact.frameId)
+        assertEquals(900L, exact.depthObservedAtMs)
+        assertEquals(99_900L, exact.sourceObservedAtElapsedRealtimeMs)
+        assertEquals(101_900L, exact.sourceValidUntilElapsedRealtimeMs)
+        assertEquals(false, exact.depthReprojected)
+        assertNull(exact.timeToCollisionMs)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, exact.userFacing.message)
+        assertTrue(f.warningLogs.any { it.contains("source=ARCORE_FULL_DEPTH reason=PROXIMITY_CANDIDATE") })
+        assertTrue(requireNotNull(f.result).guidance.outputs.isEmpty())
+        assertNull(f.report?.automaticOutput)
+    }
+
+    @Test fun replayedFullMatchingACpuClockCannotRenewItsOriginalYoloCapture() {
+        val f = Fixture(exactCaptureProximity = true).apply { frame.tracking = true }
+        val repeatedCpuNs = 790_000_000L
+        assertTrue(f.publishExactPerson(99_800L, 200L, frameId = 800_000_000L, cameraImageId = repeatedCpuNs))
+        val first = f.synthesis.detectionSnapshot
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, f.synthesis.processFrozenDepth(first, requireNotNull(first.frameEvidence),
+            first.detections, 4, f.epoch).single().source)
+        assertTrue(f.publishExactPerson(99_900L, 100L, cameraImageId = repeatedCpuNs))
+        f.draw()
+
+        assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+        assertTrue(f.warningLogs.any { it.endsWith("reason=DEPTH_CAPTURE_MISMATCH") })
+    }
+
+    @Test fun nearerReprojectedRawDisagreementRemainsFailClosed() {
+        val f = Fixture(exactCaptureProximity = true).apply { frame.tracking = true }
+        val earlierCpuNs = 790_000_000L
+        assertTrue(f.publishExactPerson(99_800L, 200L, depthMm = 1_300, frameId = 800_000_000L,
+            cameraImageId = earlierCpuNs, rawTimestampNs = earlierCpuNs, rawDepthMm = 1_300))
+        val first = f.synthesis.detectionSnapshot
+        f.synthesis.processFrozenDepth(first, requireNotNull(first.frameEvidence), first.detections, 4, f.epoch)
+        assertTrue(f.publishExactPerson(99_900L, 100L, depthMm = 2_100, rawTimestampNs = earlierCpuNs, rawDepthMm = 1_300))
+        f.draw()
+        assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+        assertTrue(f.warningLogs.any { it.endsWith("reason=RAW_FULL_DISAGREEMENT") })
     }
 
     @Test fun activeCameraShowsRecentDetectionNameWithoutFakingABoxOrWarning() {
@@ -279,6 +384,42 @@ class FramePipelineControllerTest {
         assertEquals(1, f.synthesis.detectionSnapshot.detections.size)
         assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
         assertFalse(f.proximityGateRead)
+        assertTrue(f.warningLogs.any { it.endsWith("reason=FULL_INSUFFICIENT_SAMPLES") })
+    }
+
+    @Test fun narrowSameCaptureYoloObstacleCanWarnWithFewerThanFiftyFullDepthPixels() {
+        val f = Fixture(exactCaptureProximity = true).apply { frame.tracking = true }
+        assertTrue(f.publishExactPerson(99_900L, 100L, rawYoloClassId = 17, depthMm = 1_500,
+            box = RectNorm(.46f, .45f, .08f, .07f), className = "utility_or_streetlight_pole"))
+        f.draw()
+        val warnings = requireNotNull(f.dispatched).guidance.outputs
+        assertEquals(f.warningLogs.joinToString("\n"), 1, warnings.size)
+        val measured = warnings.single()
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, measured.source)
+        assertTrue("samples=${measured.validSampleCount}", measured.validSampleCount in 24..49)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, measured.userFacing.message)
+        assertNull(measured.timeToCollisionMs)
+    }
+
+    @Test fun validFrameWideFullDoesNotOverrideCropOrForegroundVeto() {
+        for ((cropOffset, depthMm, reason) in listOf(
+            Triple(.8f, 1_500, "DEPTH_POLYGON_UNMAPPABLE"),
+            Triple(0f, 100, "FULL_FOREGROUND_AMBIGUOUS"),
+        )) {
+            val f = Fixture(exactCaptureProximity = true).apply { frame.tracking = true }
+            assertTrue(f.publishExactPerson(99_900L, 100L, depthMm = depthMm, depthCropOffset = cropOffset))
+            f.draw()
+            assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+            assertTrue(f.warningLogs.any { it.endsWith("reason=$reason") })
+        }
+    }
+
+    @Test fun fullImageWithAnotherCpuTimestampIsNotSameCaptureDepth() {
+        val f = Fixture(exactCaptureProximity = true).apply { frame.tracking = true }
+        assertTrue(f.publishExactPerson(99_900L, 100L, fullTimestampNs = 889_999_999L))
+        f.draw()
+        assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
+        assertTrue(f.warningLogs.any { it.endsWith("reason=FULL_DEPTH_UNALIGNED") })
     }
 
     @Test fun expiredAndForeignExactCapturesCannotWarn() {
@@ -303,6 +444,7 @@ class FramePipelineControllerTest {
             f.draw()
             assertTrue(requireNotNull(f.dispatched).guidance.outputs.isEmpty())
             assertFalse(f.proximityGateRead)
+            assertTrue(f.warningLogs.any { it.endsWith("reason=SCREEN_CENTER_DENIED") })
             assertEquals(boxX, f.synthesis.detectionSnapshot.detections.single().bboxNorm.x, 0f)
         }
     }
@@ -362,8 +504,10 @@ class FramePipelineControllerTest {
 
     private class Fixture(private val exactCaptureProximity: Boolean = false) {
         val trace = mutableListOf<String>(); val ui = ArrayDeque<() -> Unit>()
+        val warningLogs = mutableListOf<String>()
         val epoch = WalkRuntimeEpoch("walk", 7L); val lease = Any(); val receipt = Any(); val lock = Any()
         var current = true; var metric = true; var visual = true; var startup = true; var epochPresent = true
+        var navigationActive = false
         var cameraVisible = false; var reportAllowed = true; var onMetric: () -> Unit = {}; var onSource: () -> Unit = {}; var onReport: () -> Unit = {}
         var gateTextReads = 0; var lastVisualTimestamp: Long? = null
         var unknownNative: Frame? = null; var primaryNative: Frame? = null
@@ -582,32 +726,42 @@ class FramePipelineControllerTest {
         }, synthesis, geometry, object : FrameRouteEvidencePeer {
             override fun projectionContext(frame: Frame, capturedElapsedMs: Long): TactileProjectionContext { error("No tracked source") }
             override fun motionContext(capturedElapsedMs: Long): MotionContext { error("No tracked source") }
-            override fun navigationActive() = false
+            override fun navigationActive() = this@Fixture.navigationActive
             override fun tmapOnRoute() = false
         }, tactile, risk, recording, { presentation }, publication, { "none" }, clock,
-            exactCaptureProximity = exactCaptureProximity)
+            exactCaptureProximity = exactCaptureProximity, warningLog = { warningLogs += it })
 
         fun publishExactPerson(capturedAtMs: Long, wallAgeMs: Long, geometryVersion: Long = 0L,
                                rawYoloClassId: Int = 20, boxX: Float = .25f, mapCapture: Boolean = true,
-                               depthMm: Int = 2_000, lostVisualSource: Boolean = false): Boolean {
-            val id = 900_000_000L
-            val cameraImageId = 890_000_000L
+                               depthMm: Int = 2_000, lostVisualSource: Boolean = false,
+                               frameId: Long = 900_000_000L, cameraImageId: Long = 890_000_000L,
+                               rawTimestampNs: Long? = null, rawDepthMm: Int = 0,
+                               fullTimestampNs: Long = cameraImageId, depthCropOffset: Float = 0f,
+                               box: RectNorm = RectNorm(boxX, .1f, .4f, .5f), className: String = "person",
+                               warningOnly: Boolean = false): Boolean {
+            val id = frameId
             if (mapCapture) geometry.captureScreenMapping(FakeFrame().apply { timeNs = id }, id, capturedAtMs, geometryVersion)
-            val depth = DepthFrameSnapshot(id, null, null, DepthImage16(100, 100, IntArray(10_000) { depthMm }),
-                fullDepthTimestampNs = cameraImageId, cameraImageTimestampNs = cameraImageId)
+            val depth = DepthFrameSnapshot(id, rawTimestampNs?.let { DepthImage16(100, 100, IntArray(10_000) { rawDepthMm }) },
+                rawTimestampNs?.let { ConfidenceImage8(100, 100, ByteArray(10_000) { 255.toByte() }) },
+                DepthImage16(100, 100, IntArray(10_000) { depthMm }),
+                rawDepthTimestampNs = rawTimestampNs, rawConfidenceTimestampNs = rawTimestampNs,
+                fullDepthTimestampNs = fullTimestampNs, cameraImageTimestampNs = cameraImageId)
             val mapper = FrozenImageToTextureCoordinateMapper(id, requireNotNull(FrozenImageToDepthTransform.create(id,
-                listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f))),
+                listOf(Point2(depthCropOffset, 0f), Point2(1f + depthCropOffset, 0f),
+                    Point2(depthCropOffset, 1f), Point2(1f + depthCropOffset, 1f)),
+                Point2(.5f + depthCropOffset, .5f))),
                 ImageSize(100, 100))
             val key = if (lostVisualSource) VisualFrameKey(1L, id, cameraImageId, capturedAtMs, geometryVersion) else null
-            val evidence = DetectionFrameEvidence(id, 900L, depth, mapper,
+            val evidence = DetectionFrameEvidence(id, id / 1_000_000L, depth, mapper,
                 TactileProjectionContext(id, null, null, null, null, null, null, null, capturedAtMs),
-                MotionContext(), false, false, visualFrameKey = key, geometryVersion = geometryVersion)
-            return synthesis.publishSourceSnapshot(DetectionSnapshot.empty().copy(
-                detections = listOf(DetectionCandidate("person", .9f, RectNorm(boxX, .1f, .4f, .5f), rawYoloClassId = rawYoloClassId)),
-                identity = AndroidDetectionSnapshotFrameIdentity(id, 900L),
+                MotionContext(), warningOnly, false, visualFrameKey = key, geometryVersion = geometryVersion)
+            val snapshot = DetectionSnapshot.empty().copy(
+                detections = listOf(DetectionCandidate(className, .9f, box, rawYoloClassId = rawYoloClassId)),
+                identity = AndroidDetectionSnapshotFrameIdentity(id, id / 1_000_000L),
                 capturedAtMs = 7_000L - wallAgeMs, completedAtMs = 6_950L, imageWidth = 100, imageHeight = 100,
-                frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAtMs), key, null,
-                allowOriginalCaptureOnly = lostVisualSource)
+                frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedAtMs)
+            return if (warningOnly) synthesis.publishLatePrimaryWarning(snapshot, 4, epoch) != null
+                else synthesis.publishSourceSnapshot(snapshot, key, null, allowOriginalCaptureOnly = lostVisualSource)
         }
         fun publishUnavailablePerson(captureId: Long, capturedAt: Long) {
             visual = false

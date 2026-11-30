@@ -15,6 +15,30 @@ Android가 사용하는 가입·세션·현장·음성 API와 앱 밖 개인정�
 - 실제 운영 URL은 이 저장소에 고정하지 않습니다.
 - 백엔드는 정확히 `http://127.0.0.1:8000`만 허용하고 외부에 직접 노출하지 않습니다.
 
+## 캡스톤 — 카카오 장소 검색과 OSM 도보 안내
+
+기존 계정·음성 Gateway와 별개인 [카카오 중계](tools/kakao-walking-test-relay.mjs)를
+Tailscale Serve HTTPS `:9443` 뒤에서 실행한다. `WALKSAFE_KAKAO_TAILSCALE_HOST`와
+`WALKSAFE_KAKAO_TAILSCALE_USER`에는 허용할 HTTPS authority 및 Tailnet 사용자를 지정하고,
+카카오 REST API 키는 중계의 `WALKSAFE_KAKAO_REST_API_KEY_FILE`로 주입한다. 키와 원본 경로
+응답은 저장소에 넣지 않는다. 운영 Gateway 경로는 바뀌지 않는다.
+
+[OSRM Compose](tools/compose.osrm.yaml)를 실행하기 전에 사용할 지역의 OSM XML을 받아
+`WALKMATE_OSRM_EXTRACT`에 절대 경로를 지정한다(기본값 `tools/campus.osm`).
+`WALKMATE_OSRM_TAILSCALE_CONTAINER`는 중계와 네트워크를 공유할 Tailscale 컨테이너다.
+
+```bash
+docker compose -f apps/android-gateway/tools/compose.osrm.yaml run --rm prepare
+docker compose -f apps/android-gateway/tools/compose.osrm.yaml up -d osrm
+```
+
+Android DEBUG의 `-Pwalksafe.kakaoMapTest=true -Pwalksafe.kakaoOsmRouting=true`는 `kakao_local`로
+장소를 검색하고 `osm_osrm`으로 도보 경로를 요청한다. 디지털관 시연 범위에서는 OSM에 보낼
+목적지를 선택하기 위한 `kakao_walk` 요청도 사용한다. 자체 OSRM(`127.0.0.1:18873`)에는
+출발·도착 좌표만 보내며, 실패하면 다른 제공자로 자동 전환하지 않는다.
+
+경로 데이터: [© OpenStreetMap contributors (ODbL)](https://www.openstreetmap.org/copyright).
+
 ## 공개 계약
 
 공개 경로와 메서드는 다음 표와 OpenAPI·route registry를 기준으로 확인합니다. 후행 슬래시와 그 밖의 경로는 404입니다. 허용하지 않은 메서드는 경로별 인증·은닉 순서를 거쳐 405 또는 인증 전 404로 처리하며, `/privacy/rights`의 `control` 변형은 별도 검증·폐기 응답을 유지합니다. 운영용 `GET /internal/health`(프로세스 liveness)와 `GET /internal/ready`(저장소·outbox·Backend/Voice readiness)는 loopback peer에만 응답하고, 그 밖의 peer에는 404입니다. S19-57: readiness는 공유 원장(보행 원장 shard 16개, 계정 삭제 원장, 개인정보 권리 원장) 파일이 암호화 상한의 90% 이상이면 파일 metadata(lstat)만으로 not ready를 반환합니다(원장을 읽거나 복호화하지 않음). 한 사용자의 포화가 전체 서비스를 빼지 않도록 설치별 동의·actor별 세션 파일은 제외합니다. 응답 본문은 `{status}`만 유지하고, 포화 원장 이름은 바뀔 때마다 한 번 서비스 로그(stderr)에 남깁니다.

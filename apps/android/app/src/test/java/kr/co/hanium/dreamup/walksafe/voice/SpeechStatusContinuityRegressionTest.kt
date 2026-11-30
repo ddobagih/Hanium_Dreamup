@@ -242,6 +242,32 @@ class SpeechStatusContinuityRegressionTest {
         }
     }
 
+    @Test fun ordinaryResponseWaitsForTheRouteAndCannotBeDroppedByARoutineStatus() {
+        val f = readyFixture()
+        var routeDone = 0
+        var responseDone = 0
+        assertTrue(f.controller.dispatchNavigationSpeech("직진하세요", onCompleted = { routeDone++ }))
+        val route = f.runtime.spoken.single()
+        f.runtime.start(route.id)
+        assertTrue(f.controller.speakCommandResponse("사용자 요청", onCompleted = { responseDone++ }))
+        assertTrue(f.controller.speakCommandResponse("다음 사용자 요청"))
+        assertFalse(f.controller.speakStatusExplanation("반복 상태"))
+        f.clock.advanceBy(200L)
+        assertEquals(listOf("직진하세요"), f.runtime.spoken.map { it.message })
+        assertEquals(0, f.runtime.stops)
+        f.runtime.done(route.id)
+        f.clock.advanceBy(100L)
+        val response = f.runtime.spoken.last()
+        assertEquals("사용자 요청", response.message)
+        f.runtime.start(response.id)
+        f.runtime.done(response.id)
+        f.clock.advanceBy(100L)
+        assertEquals(listOf("직진하세요", "사용자 요청", "다음 사용자 요청"), f.runtime.spoken.map { it.message })
+        assertEquals(1, routeDone)
+        assertEquals(1, responseDone)
+        f.controller.closeActuator()
+    }
+
     @Test fun aBusyRaceBeforeTheSecondStatusPartResumesThatPartWithoutRepeatingTheFirst() {
         val f = readyFixture()
         var injectRace = false

@@ -30,10 +30,12 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
             geometryVersion(), elapsedRealtimeMs())
     }
 
-    fun mappedCapturedRect(frameId: Long, box: RectNorm): RectNorm? {
+    fun normalizedCapturedViewportRect(frameId: Long, box: RectNorm): RectNorm? {
         val viewport = viewportSize()
-        return screenMapping.mappedRect(frameId, box, viewport.width, viewport.height,
-            geometryVersion(), elapsedRealtimeMs())
+        val rect = screenMapping.mappedRect(frameId, box, viewport.width, viewport.height,
+            geometryVersion(), elapsedRealtimeMs()) ?: return null
+        return RectNorm(rect.x / viewport.width, rect.y / viewport.height,
+            rect.width / viewport.width, rect.height / viewport.height)
     }
 
     /** Called once for the qualified CPU image while its native frame is still owned. */
@@ -183,8 +185,15 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
         imageWidth: Int?, imageHeight: Int?, capturedAtMs: Long, depthCapturedAtMs: Long,
         completed: Boolean, note: String, displayOnly: List<DetectionCandidate> = emptyList(),
         detection: DetectionSnapshot? = null, frozen: TactileSnapshotFrameResult? = null,
+        estimatedSource: DetectionSnapshot? = null, estimates: Map<Int, Float> = emptyMap(),
+        original: DetectionSnapshot? = null, originalOutputs: List<TrackedObjectDepth> = emptyList(),
     ): GuidanceRecognitionDisplay.Frame {
         val items = mutableListOf<GuidanceRecognitionDisplay.Item>()
+        val now = elapsedRealtimeMs()
+        val estimatedAt = estimatedSource?.capturedAtElapsedRealtimeMs?.takeIf {
+            now - it in 0L..GuidanceRecognitionDisplay.DISTANCE_MAX_AGE_MS
+        }
+        val usedEstimates = if (estimates.isEmpty()) null else mutableSetOf<Int>()
         fun mapped(rect: RectNorm): RectNorm? {
             val width = imageWidth ?: return null
             val height = imageHeight ?: return null
@@ -197,7 +206,12 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
             val item = GuidanceRecognitionDisplay.item(output.className, output.detectionConfidence,
                 mapped(output.bboxNorm), depthCapturedAtMs, output,
                 validUntilMs = minOf(capturedAtMs, depthCapturedAtMs) + GuidanceRecognitionDisplay.MAX_AGE_MS)
-            items += item
+            val measured = GuidanceRecognitionDisplay.withCapturedDistance(item, output, depthCapturedAtMs)
+            val index = output.sourceDetectionIndex
+            val estimate = if (estimatedSource === detection && index != null) estimates[index] else null
+            if (index != null && estimate != null) usedEstimates?.add(index)
+            items += if (estimate != null && estimatedAt != null && !measured.hasDistance(now))
+                GuidanceRecognitionDisplay.withDisplayDistance(measured, estimate, estimatedAt) else measured
         }
         val evidence = detection?.frameEvidence
         if (detection != null && !detection.partial && evidence != null && evidence.frameId == detection.captureFrameId &&
@@ -206,19 +220,64 @@ internal class ArFrameGeometryFreezer(private val elapsedRealtimeMs: () -> Long,
             frozen?.matchedEvidence === evidence && frozen.depthProcessingAttempted &&
             frozen.depthDetections === detection.detections
         ) {
-            val now = elapsedRealtimeMs()
             for (output in frozen.guidance.outputs) {
-                if (items.size >= GuidanceRecognitionDisplay.MAX_BOXES) break
+                if (items.size >= GuidanceRecognitionDisplay.MAX_BOXES && current.none {
+                        it.sourceDetectionIndex == output.sourceDetectionIndex }) continue
                 val index = output.sourceDetectionIndex ?: continue
-                val candidate = detection.detections.getOrNull(index) ?: continue
-                if (output.frameId != evidence.frameId || output.timestampMs != evidence.frameTimestampMs ||
-                    output.className != candidate.className || output.bboxNorm != candidate.bboxNorm ||
-                    current.any { it.sourceDetectionIndex == index }) continue
-                val until = GuidanceRecognitionDisplay.captureDistanceUntil(output, capturedAtMs, now) ?: continue
+                if (detection.detections.getOrNull(index) == null) continue
+                if (output.frameId != evidence.frameId || output.timestampMs != evidence.frameTimestampMs) continue
+                val currentIndex = current.indexOfFirst { it.sourceDetectionIndex == index }
+                if (currentIndex >= 0 && items[currentIndex].distanceCapturedAtMs != null) continue
                 // Coordinates belong to the original image; do not draw them on a later image.
                 val rect = if (evidence.frameId == frame.timestamp) mapped(output.bboxNorm) else null
-                items += GuidanceRecognitionDisplay.captureItem(output, rect, capturedAtMs, until)
+                val row = GuidanceRecognitionDisplay.item(output.className, output.detectionConfidence,
+                    rect, capturedAtMs, output = output)
+                val measured = GuidanceRecognitionDisplay.withCapturedDistance(row, output, capturedAtMs)
+                if (measured.distanceCapturedAtMs != null && measured.hasDistance(now)) {
+                    if (estimatedSource === detection) usedEstimates?.add(index)
+                    if (currentIndex >= 0) {
+                        val live = items[currentIndex]
+                        items[currentIndex] = GuidanceRecognitionDisplay.withDisplayDistance(live,
+                            requireNotNull(measured.distanceM), requireNotNull(measured.distanceCapturedAtMs),
+                            measured.distanceKind)
+                    } else items += measured
+                } else if (currentIndex < 0) {
+                    val until = GuidanceRecognitionDisplay.captureDistanceUntil(output, capturedAtMs, now) ?: continue
+                    if (estimatedSource === detection) usedEstimates?.add(index)
+                    items += GuidanceRecognitionDisplay.captureItem(output, rect, capturedAtMs, until)
+                }
             }
+        }
+        val originalAt = original?.capturedAtElapsedRealtimeMs
+        val originalEvidence = original?.frameEvidence
+        if (original != null && !original.partial && originalAt != null &&
+            now - originalAt in 0L..GuidanceRecognitionDisplay.DISTANCE_MAX_AGE_MS &&
+            originalEvidence != null && originalEvidence.frameId == original.captureFrameId &&
+            originalEvidence.geometryVersion == geometryVersion()
+        ) for (output in originalOutputs) {
+            val index = output.sourceDetectionIndex ?: continue
+            if (original.detections.getOrNull(index) == null || output.frameId != originalEvidence.frameId ||
+                output.timestampMs != originalEvidence.frameTimestampMs) continue
+            val currentIndex = if (original === detection) current.indexOfFirst { it.sourceDetectionIndex == index } else -1
+            if ((currentIndex >= 0 && items[currentIndex].distanceCapturedAtMs != null) ||
+                (currentIndex < 0 && items.size >= GuidanceRecognitionDisplay.MAX_BOXES) ||
+                (estimatedSource === original && usedEstimates?.contains(index) == true)) continue
+            if (original === detection && frozen?.guidance?.outputs?.any { it.sourceDetectionIndex == index } == true &&
+                currentIndex < 0) continue
+            val item = if (currentIndex >= 0) items[currentIndex] else GuidanceRecognitionDisplay.item(
+                output.className, output.detectionConfidence, null, originalAt, output)
+            val measured = GuidanceRecognitionDisplay.withCapturedDistance(item, output, originalAt)
+            if (measured.distanceCapturedAtMs == null || !measured.hasDistance(now)) continue
+            if (estimatedSource === original) usedEstimates?.add(index)
+            if (currentIndex >= 0) items[currentIndex] = measured else items += measured
+        }
+        if (estimatedAt != null && estimatedSource != null) for ((index, meters) in estimates) {
+            if (items.size >= GuidanceRecognitionDisplay.MAX_BOXES) break
+            if (usedEstimates?.contains(index) == true) continue
+            val candidate = estimatedSource.detections.getOrNull(index) ?: continue
+            val rect = if (estimatedSource.captureFrameId == frame.timestamp) mapped(candidate.bboxNorm) else null
+            val row = GuidanceRecognitionDisplay.item(candidate.className, candidate.detectionConfidence, rect, estimatedAt)
+            items += GuidanceRecognitionDisplay.withDisplayDistance(row, meters, estimatedAt)
         }
         availableDisplayRows(detections, displayOnly, GuidanceRecognitionDisplay.MAX_BOXES - items.size, current)
             .forEach { detection ->

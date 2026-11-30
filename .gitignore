@@ -69,6 +69,7 @@ calibration_image_sample_data_*.npy
 calibration_image_sample_data_*.npy.zip
 *.mlpackage/
 *.log
+/apps/android-gateway/tools/campus.osm
 
 # Local datasets can contain personal or location-sensitive imagery.
 data_sources/raw/
@@ -115,6 +116,7 @@ model/artifacts/candidates/
 !apps/android/app/src/androidTest/assets/runtime-candidates/walksafe_unified_yolo26n_768_float32.tflite
 !apps/android/app/src/main/assets/models/walkmate_yolo11n_21cls_768_float32.tflite
 !apps/android/app/src/main/assets/models/fastsam_s_768_float32.tflite
+!apps/android/app/src/main/assets/models/advisory/near_candidate.onnx
 !apps/android/app/src/fastsamTemporal/assets/models/fastsam_temporal/rgb_plane.onnx
 !apps/android/app/src/fastsamTemporal/assets/models/fastsam_temporal/proto_context.onnx
 !apps/android/app/src/fastsamTemporal/assets/models/fastsam_temporal/prototype_normalization.bin

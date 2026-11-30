@@ -184,7 +184,7 @@ class SpeechOutputControllerBehaviorTest {
     }
 
     @Test
-    fun retiredNativeCancellationCannotReleaseTheReplacementPrompt() {
+    fun aSecondPromptWaitsForPlaybackAndIgnoresLateCancellationFromTheFirst() {
         val f = Fixture()
         f.controller.ensureFeedbackActuator()
         f.runtime.ready()
@@ -193,8 +193,15 @@ class SpeechOutputControllerBehaviorTest {
         assertTrue(f.controller.speakCommandResponse("첫 번째", preparingInput = true,
             onCancelled = { oldCancelled++ }))
         val oldToken = f.promptEffects.last().first
+        val first = f.runtime.spoken.single()
+        f.runtime.start(first.id)
         assertTrue(f.controller.speakCommandResponse("두 번째", preparingInput = true,
             onCompleted = { newDone++ }))
+        f.clock.advanceBy(100L)
+        assertEquals(listOf("첫 번째"), f.runtime.spoken.map { it.message })
+        assertEquals(oldToken.generation, f.controller.currentCommandGeneration())
+        f.runtime.done(first.id)
+        f.clock.advanceBy(100L)
         val newToken = f.promptEffects.last().first
         f.clock.advanceBy(0L)
         assertFalse(f.controller.retireCommandSpeechResponseIfOwned(oldToken.responseId, oldToken.generation, true))

@@ -69,6 +69,7 @@ internal class PrimaryDetectorExecutionOwner(
     private val onNativeStall: (WalkRuntimeEpoch, Int) -> Unit,
     private val dispatchOnMain: (() -> Unit) -> Unit,
     private val sourceAgeMs: Long = 800L,
+    private val nativeStallBudgetMs: Long = sourceAgeMs,
 ) {
     @Volatile private var detector: AndroidFrameDetector = NoopAndroidFrameDetector()
     val recognitionDiagnostics = RecognitionStageExport()
@@ -100,7 +101,7 @@ internal class PrimaryDetectorExecutionOwner(
     @Volatile private var available = false
     private val workInFlight = AtomicBoolean(false)
     private val pacing = AdaptiveInferencePacingPolicy(sourceAgeMs)
-    @Volatile private var watchdog = DetectorStallWatchdog(sourceAgeMs, elapsedRealtimeMs)
+    @Volatile private var watchdog = DetectorStallWatchdog(nativeStallBudgetMs, elapsedRealtimeMs)
     private val flightWatchdogs = java.util.WeakHashMap<DetectorStallWatchdog.Flight, DetectorStallWatchdog>()
 
     /** General facts preserve the original separate volatile/plain reads and acquire no new frame lock. */
@@ -316,7 +317,7 @@ internal class PrimaryDetectorExecutionOwner(
         reloadReleasePending = null
         detectorReleaseProofs.entries.removeAll { positive(it.value) }
         releaseProofs.removeAll(::positive)
-        watchdog = DetectorStallWatchdog(sourceAgeMs, elapsedRealtimeMs)
+        watchdog = DetectorStallWatchdog(nativeStallBudgetMs, elapsedRealtimeMs)
         closing = false
         frameGeneration += 1
         loadGeneration += 1L

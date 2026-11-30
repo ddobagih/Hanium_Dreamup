@@ -49,13 +49,18 @@ class MainActivityObjectDepthPipelineWiringStaticTest {
 
     @Test
     fun productionDepthCallsNeverFallBackToTheIdentityMapper() {
-        val legacyCalls = calls(synthesis, "objectDepthPipeline.process(")
+        val legacy = MainActivityRefactorSource.member(synthesis, "measureFrozenDepth")
+        val legacyCalls = calls(legacy, "pipeline.processFrozenCapture(")
         assertEquals(1, legacyCalls.size)
-        assertTrue(legacyCalls.single().contains("mapper = requireNotNull(evidence.depthMapper)"))
-        val currentCalls = calls(synthesis, "currentObjectDepthPipeline.processTrackedObservation(")
+        assertTrue(legacy.contains("val mapper = requireNotNull(evidence.depthMapper)"))
+        assertTrue(legacyCalls.single().contains("mapper = mapper"))
+        assertTrue(legacyCalls.single().contains("mapperFrameId = mapper.frameId"))
+        val current = MainActivityRefactorSource.member(synthesis, "processCurrentDepth")
+        val currentCalls = calls(current, "currentObjectDepthPipeline.processTrackedObservation(")
         assertEquals(1, currentCalls.size)
-        assertTrue(currentCalls.single().contains("mapper = requireNotNull(evidence.depthMapper)"))
-        assertTrue(currentCalls.single().contains("mapperFrameId = evidence.depthMapper.frameId"))
+        assertTrue(current.contains("val mapper = requireNotNull(evidence.depthMapper)"))
+        assertTrue(currentCalls.single().contains("mapper = mapper"))
+        assertTrue(currentCalls.single().contains("mapperFrameId = mapper.frameId"))
         // The legacy depth callback is entered only when the matched capture owns a mapper.
         val gate = coordinator.substringAfter("val depthProcessingAttempted = ")
             .substringBefore("processDepth(requireNotNull(matchedEvidence), depthDetections)")

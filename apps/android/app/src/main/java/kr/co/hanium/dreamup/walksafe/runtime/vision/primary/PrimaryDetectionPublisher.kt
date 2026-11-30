@@ -46,6 +46,11 @@ internal class PrimaryDetectionPublisher(
                 event.startedAtWallTimeMs, event.completedAtWallTimeMs, event.imageWidth, event.imageHeight,
                 event.reportImage, event.frameEvidence, event.capturedAtElapsedRealtimeMs,
                 event.reportCaptureFacts?.takeIf { it.walkEpoch == event.expectedEpoch })
+            if (event.warningOnly) {
+                val epoch = event.expectedEpoch ?: return@synchronized null
+                if (event.nativeFlight != null || !event.result.inferenceCompleted) return@synchronized null
+                return@synchronized frameOwner.publishLatePrimaryWarning(snapshot, event.generation, epoch)
+            }
             fun install() = frameOwner.publishSourceSnapshot(snapshot, event.frameEvidence.visualFrameKey,
                 event.visualSourceLease, allowOriginalCaptureOnly = event.allowOriginalCaptureOnly &&
                     event.expectedEpoch != null && event.nativeFlight == null && event.result.inferenceCompleted)
@@ -60,7 +65,7 @@ internal class PrimaryDetectionPublisher(
             frameOwner.detectionSnapshot
         }
         stalledFlight?.let(detectorOwner::requestNativeStall)
-        if (!event.result.partial && event.result.inferenceCompleted) {
+        if (!event.warningOnly && !event.result.partial && event.result.inferenceCompleted) {
             val stage = when {
                 published == null -> RecognitionStageReason.DISPLAY_FINAL_PUBLISH_REJECTED
                 published.originalCaptureOnly -> RecognitionStageReason.DISPLAY_FINAL_ORIGINAL_CAPTURE_ONLY

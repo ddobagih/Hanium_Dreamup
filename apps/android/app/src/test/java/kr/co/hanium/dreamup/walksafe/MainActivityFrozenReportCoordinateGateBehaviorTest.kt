@@ -196,7 +196,7 @@ class MainActivityFrozenReportCoordinateGateBehaviorTest {
         val publication = owner("runtime/vision/frame/FramePublicationController")
         val report = owner("report/runtime/ReportCandidateController")
         assertTrue(pipeline.contains("tactile.prepareFrozen(detection,"))
-        assertTrue(pipeline.contains("synthesis.processFrozenDepth(detection, evidence, detections, generation, epoch)"))
+        assertTrue(pipeline.contains("synthesis.processFrozenDepth(detection, evidence, detections, generation, epoch, depthRejections)"))
         assertTrue(main.contains("frozenReportFrameCoordinator, processDepth)"))
         assertTrue(publication.contains("input.frozenPrepared?.let { input.detectionSnapshot to it.frame }"))
         assertTrue(main.contains("reportImage = data.sourceSnapshot.reportImage"))

@@ -18,12 +18,14 @@ internal class VisionPrimaryComposition(
     private val onMain: (() -> Unit) -> Unit,
     private val removeCalibrationSchedule: (Runnable) -> Unit,
     private val sourceAgeMs: Long,
+    private val failureGraceMs: Long = sourceAgeMs,
 ) {
     val detector: Lazy<PrimaryDetectorExecutionOwner> = lazy {
         PrimaryDetectorExecutionOwner(stateLock = frameLock(), elapsedRealtimeMs = elapsedRealtimeMs,
             nativeScheduler = watchdog, rejectBlockedWork = rejectBlocked,
             auxiliaryCopyInFlight = auxiliaryCopyInFlight, onDueButInFlightDrop = dueDrop,
-            onNativeStall = nativeStall, dispatchOnMain = onMain, sourceAgeMs = sourceAgeMs)
+            onNativeStall = nativeStall, dispatchOnMain = onMain, sourceAgeMs = sourceAgeMs,
+            nativeStallBudgetMs = failureGraceMs)
     }
     val calibration: Lazy<PrimaryRuntimeCalibrationOwner<AndroidRuntimeCalibrationSession>> = lazy {
         PrimaryRuntimeCalibrationOwner(detector.value, elapsedRealtimeMs,
@@ -38,6 +40,8 @@ internal class VisionPrimaryComposition(
 
     /** Main calls once at its original eager supervisor declaration; no native holder is forced here. */
     fun createSupervisor(admission: (Int, WalkRuntimeEpoch) -> Boolean) = DetectorRuntimeSupervisor(
+        maximumValidOutputGapMs = failureGraceMs,
+        maximumCaptureAgeMs = sourceAgeMs,
         ownsCurrentWork = { claim ->
             val epoch = claim.walkRun as? WalkRuntimeEpoch
             epoch != null && admission(claim.detectorGeneration, epoch) && detector.value.ownsWork(claim.ticket)

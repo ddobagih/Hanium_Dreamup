@@ -83,9 +83,18 @@ class RouteGuideVicinityPolicyTest {
         assertEquals(2, update(nav, point(75.0), nowMs = 3_000L).guideIndex)
     }
 
+    @Test fun activeTurnStartsAtEightRouteMetersRatherThanAtNine() {
+        val route = cornerRoute()
+        val early = update(navigator(route), point(71.0))
+        assertFalse(early.speechCueToken?.isVerifiedTurnApproach == true)
+        val near = update(navigator(route), point(72.0))
+        assertTrue(near.speechCueToken?.isVerifiedTurnApproach == true)
+        assertTrue(near.instruction.orEmpty(), near.instruction.orEmpty().contains("3시 방향으로 꺾으세요"))
+    }
+
     @Test fun straightProjectionDoesNotConsumeTurnInVicinityButOutsidePassageStillWorks() {
         val nav = navigator(straightRoute(guide(80, 13), guide(85, 12)))
-        for ((index, east) in listOf(70.0, 80.0, 84.0, 84.0, 90.0).withIndex()) {
+        for ((index, east) in listOf(72.0, 80.0, 84.0, 84.0, 88.0).withIndex()) {
             val result = update(nav, point(east), nowMs = 1_000L + index * 2_000L)
             assertEquals("east=$east", 0, result.guideIndex)
             val instruction = result.instruction.orEmpty()
@@ -93,6 +102,9 @@ class RouteGuideVicinityPolicyTest {
             assertTrue(instruction, instruction.contains("3시 방향으로 꺾으세요"))
             assertFalse(instruction.contains("통과 여부"))
         }
+        val outsideSpeechWindow = update(navigator(straightRoute(guide(80, 13))), point(89.0))
+        assertEquals(0, outsideSpeechWindow.guideIndex)
+        assertFalse(outsideSpeechWindow.speechCueToken?.isVerifiedTurnApproach == true)
         assertEquals(1, update(nav, point(91.0), nowMs = 11_000L).guideIndex)
         assertEquals(1, update(nav, point(91.0), nowMs = 13_000L).guideIndex)
     }
@@ -126,22 +138,27 @@ class RouteGuideVicinityPolicyTest {
         assertNull(rotated.instruction)
         assertEquals("guidance_already_completed", rotated.reason)
         fun heading(atMs: Long, degrees: Double) = RouteFacingObservation(degrees, 5.0, atMs)
-        assertNull(nav.retryGuidance(16_200L, heading(16_200L, 90.0))?.instruction)
-        assertNull(nav.retryGuidance(16_400L, heading(16_400L, 180.0))?.instruction)
-        assertNull(nav.retryGuidance(16_600L, heading(16_400L, 180.0))?.instruction)
-        val aligned = requireNotNull(nav.retryGuidance(16_650L, heading(16_650L, 180.0)))
+        assertNull(nav.retryGuidance(16_200L, heading(16_200L, 211.0))?.instruction)
+        assertNull(nav.retryGuidance(16_400L, heading(16_400L, 205.0))?.instruction)
+        assertNull(nav.retryGuidance(16_600L, heading(16_400L, 205.0))?.instruction)
+        val aligned = requireNotNull(nav.retryGuidance(16_650L, heading(16_650L, 205.0)))
         assertEquals(0, aligned.guideIndex)
         assertEquals("방향이 맞았습니다. 12시 방향으로 가세요.", aligned.instruction)
         assertTrue(nav.reserveInstruction(aligned))
-        assertFalse(nav.isInstructionCurrent(aligned, 16_700L, heading(16_700L, 90.0)))
-        assertTrue(nav.isInstructionCurrent(aligned, 16_750L, heading(16_750L, 180.0)))
+        assertFalse(nav.isInstructionCurrent(aligned, 16_700L, heading(16_700L, 211.0)))
+        assertTrue(nav.isInstructionCurrent(aligned, 16_750L, heading(16_750L, 205.0)))
         assertTrue(nav.isInstructionStartContextCurrent(aligned, 16_750L))
-        nav.acknowledgeInstruction(aligned, 16_900L)
-        assertNull(nav.retryGuidance(17_050L, heading(17_050L, 180.0))?.instruction)
+        // A fix on the second piece passes the old guide while the straight cue is still playing.
+        val passed = update(nav, point(80.0, -5.0), nowMs = 19_000L, heading = 180.0)
+        assertFalse(passed.cancelStaleNavigationSpeech)
+        assertNull(passed.instruction)
+        assertTrue(nav.isInstructionStartContextCurrent(aligned, 19_000L))
+        assertFalse(nav.isInstructionCurrent(aligned, 19_000L, heading(19_000L, 0.0)))
+        assertTrue(nav.isInstructionCurrent(aligned, 19_000L, heading(19_000L, 180.0)))
+        assertTrue(nav.isInstructionCompletionCurrent(aligned, 19_000L))
+        nav.acknowledgeInstruction(aligned, 19_000L)
 
-        // Both fixes are on the second piece of the real outbound leg, but just 8m
-        // beyond the provider's offset label (not far enough for the generic passage margin).
-        val next = update(nav, point(80.0, -5.0), nowMs = 19_000L, heading = 180.0)
+        val next = update(nav, point(80.0, -8.0), nowMs = 22_000L, heading = 180.0)
         assertEquals(1, next.guideIndex)
         assertNotNull(next.instruction)
         assertFalse(next.instruction.orEmpty().contains("3시 방향으로 꺾으세요"))

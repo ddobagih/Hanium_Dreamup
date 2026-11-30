@@ -70,6 +70,29 @@ class ObjectDepthRuntimePipeline(
         )
     }
 
+    internal fun processFrozenCapture(
+        snapshot: DepthFrameSnapshot,
+        frameId: Long,
+        timestampMs: Long,
+        detections: List<DetectionCandidate>,
+        mapper: CoordinateMapper,
+        mapperFrameId: Long,
+        motionContext: MotionContext,
+        imageQuarterTurns: Int,
+        capturedAtElapsedRealtimeMs: Long?,
+        sameCaptureOnly: Boolean,
+        captureClockOwner: ObjectDepthRuntimePipeline,
+        rejections: MutableMap<Int, DepthMeasurementRejection>?,
+        homeFullEstimates: MutableMap<Int, Float>? = null,
+    ): List<TrackedObjectDepth> {
+        if (mapperFrameId != frameId || snapshot.frameTimestampNs != frameId) return emptyList()
+        return processMapped(
+            snapshot, frameId, timestampMs, detections, frameId, true, mapper, motionContext,
+            imageQuarterTurns, capturedAtElapsedRealtimeMs, sameCaptureOnly, captureClockOwner.depthCaptureClock, rejections,
+            homeFullEstimates,
+        )
+    }
+
     /**
      * Identity image-to-depth mapping for tests and pre-aligned normalized image/depth planes only.
      * Never used by the camera safety path, which must supply its frame transform through [process].
@@ -104,15 +127,22 @@ class ObjectDepthRuntimePipeline(
         motionContext: MotionContext,
         imageQuarterTurns: Int?,
         capturedAtElapsedRealtimeMs: Long?,
+        sameCaptureOnly: Boolean = false,
+        captureClock: DepthCaptureClock = depthCaptureClock,
+        rejections: MutableMap<Int, DepthMeasurementRejection>? = null,
+        homeFullEstimates: MutableMap<Int, Float>? = null,
     ): List<TrackedObjectDepth> {
         // Partial legacy-model output is useful for the overlay, but must never count as one of
         // the three completed detector observations required by the warning/report safety gate.
         if (!detectionCompleted) return emptyList()
-        depthCaptureClock.observe(snapshot, timestampMs, capturedAtElapsedRealtimeMs)
+        val captureTimes = captureClock.observe(snapshot, timestampMs, capturedAtElapsedRealtimeMs)
         val sourceDetections = detections ?: detectionProvider.detect(frameId, timestampMs)
         val indexedGeometries = sourceDetections.mapIndexedNotNull { index, detection ->
-            extractor.extract(detection, imageQuarterTurns = imageQuarterTurns)
-                .takeIf { it.detectionConfidence >= MIN_DETECTION_CONFIDENCE }?.let { index to it }
+            val geometry = extractor.extract(detection, imageQuarterTurns = imageQuarterTurns)
+            if (geometry.detectionConfidence >= MIN_DETECTION_CONFIDENCE) index to geometry else {
+                rejections?.put(index, DepthMeasurementRejection.DETECTOR_CONFIDENCE)
+                null
+            }
         }
         val geometries = indexedGeometries.map { it.second }
         val isNewCompletedDetection = detectionSequenceId != lastCompletedDetectionSequenceId
@@ -143,7 +173,9 @@ class ObjectDepthRuntimePipeline(
 
         val tracksById = activeTracks.associateBy { it.trackId }
         return estimateTracks(snapshot, frameId, timestampMs, activeTracks, effectiveMapper, motionContext,
-            capturedAtElapsedRealtimeMs = capturedAtElapsedRealtimeMs).map { output ->
+            capturedAtElapsedRealtimeMs = capturedAtElapsedRealtimeMs, captureTimes = captureTimes,
+            sameCaptureOnly = sameCaptureOnly, sourceIndices = sourceIndexByGeometry, rejections = rejections,
+            homeFullEstimates = homeFullEstimates).map { output ->
             // Legacy report consumers also need the first depth receipt, rather than an age
             // translated from whichever camera receipt happens to publish this output.
             val originalElapsed = output.sourceObservedAtElapsedRealtimeMs?.takeIf {
@@ -318,14 +350,19 @@ class ObjectDepthRuntimePipeline(
         capturedAtElapsedRealtimeMs: Long? = null,
         materialPoints: Map<String, kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPoint> = emptyMap(),
         riskGuidanceNowElapsedRealtimeMs: Long? = capturedAtElapsedRealtimeMs,
+        captureTimes: DepthCaptureTimes = depthCaptureClock.observe(snapshot, timestampMs, capturedAtElapsedRealtimeMs),
+        sameCaptureOnly: Boolean = false,
+        sourceIndices: Map<ObjectGeometry, Int> = emptyMap(),
+        rejections: MutableMap<Int, DepthMeasurementRejection>? = null,
+        homeFullEstimates: MutableMap<Int, Float>? = null,
     ): List<TrackedObjectDepth> {
-        val captureTimes = depthCaptureClock.observe(snapshot, timestampMs, capturedAtElapsedRealtimeMs)
         val observed = tracks.filter { it.missedFrames == 0 }
         val people = observed.mapNotNull { it.latestGeometry }.filter { it.className.equals("person", ignoreCase = true) }
         return observed.mapNotNull { track ->
             val geometry = track.latestGeometry ?: return@mapNotNull null
             val hasValidatedRawPair = snapshot.rawConfidenceMatchesRawDepth
-            estimator.estimate(
+            val sourceIndex = if (rejections != null || homeFullEstimates != null) sourceIndices[geometry] else null
+            estimator.estimateFrozen(
                 ObjectDepthInput(
                     frameId = frameId,
                     timestampMs = timestampMs,
@@ -354,6 +391,12 @@ class ObjectDepthRuntimePipeline(
                     ),
                 ),
                 riskGuidanceNowElapsedRealtimeMs,
+                sameCaptureOnly = sameCaptureOnly,
+                onRejection = if (sourceIndex == null || rejections == null) null else
+                    { reason -> rejections[sourceIndex] = reason },
+                fullDepthMissing = snapshot.fullDepth == null,
+                onHomeFullEstimate = if (sourceIndex == null || homeFullEstimates == null) null else
+                    { distance -> homeFullEstimates[sourceIndex] = distance },
             ).let { output ->
                 // S11-21: a compatible-class flicker keeps the track's accumulated class name.
                 val accumulated = track.accumulatedClassName

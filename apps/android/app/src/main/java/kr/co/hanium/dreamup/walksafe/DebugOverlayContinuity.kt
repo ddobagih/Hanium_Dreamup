@@ -11,6 +11,7 @@ import kr.co.hanium.dreamup.walksafe.depth.CurrentTrackedFrameObservation
 internal class DebugOverlayContinuity(
     private val transitionMs: Long = 80L,
     private val maxSourceAgeMs: Long = 1_200L,
+    private val homeCaptions: Boolean = false,
 ) {
     init {
         require(transitionMs > 0L)
@@ -84,7 +85,10 @@ internal class DebugOverlayContinuity(
             }
         }
         val transitions = validBoxes.mapIndexed { index, box ->
-            unchangedByIndex[index]?.let { return@mapIndexed it.copy(target = box) }
+            val distance = if (homeCaptions) homeDistance(
+                box, previous?.transitions.orEmpty(), validBoxes, sourceCapturedAtElapsedRealtimeMs, nowElapsedRealtimeMs,
+            ) else null
+            unchangedByIndex[index]?.let { return@mapIndexed it.copy(target = box, homeDistance = distance) }
             val candidates = candidatesByIndex[index].orEmpty()
             val keyed = candidates.singleOrNull { (_, rendered) ->
                 box.trackKey != null && rendered.box.trackKey == box.trackKey
@@ -97,6 +101,7 @@ internal class DebugOverlayContinuity(
                 from = match?.second?.box?.rect ?: box.rect,
                 target = box,
                 startedAtMs = nowElapsedRealtimeMs,
+                homeDistance = distance,
             )
         }
         frame = Frame(
@@ -108,6 +113,16 @@ internal class DebugOverlayContinuity(
         )
     }
 
+    private fun homeDistance(box: Box, prior: List<Transition>, current: List<Box>,
+        capturedAtMs: Long, nowMs: Long): HomeDistance? {
+        HomeCameraCaptions.distanceText(box.label)?.let { return HomeDistance(it, capturedAtMs) }
+        val key = box.trackKey ?: return null
+        if (current.count { it.trackKey == key } != 1) return null
+        val previous = prior.singleOrNull { it.target.trackKey == key } ?: return null
+        // Track continuity alone is insufficient across a large view or geometry jump.
+        return previous.homeDistance?.takeIf { previous.target.rect.canInterpolateTo(box.rect) && it.current(nowMs) }
+    }
+
     fun render(nowElapsedRealtimeMs: Long): RenderedFrame {
         val current = frame ?: return RenderedFrame.EMPTY
         val ageMs = nowElapsedRealtimeMs - current.sourceCapturedAtMs
@@ -116,6 +131,7 @@ internal class DebugOverlayContinuity(
             nowElapsedRealtimeMs < current.acceptedAtMs
         ) return RenderedFrame.EMPTY
 
+        var nextDistanceExpiryMs = Long.MAX_VALUE
         val rendered = current.transitions.map { transition ->
             val progress = ((nowElapsedRealtimeMs - transition.startedAtMs).toFloat() / transitionMs)
                 .coerceIn(0f, 1f)
@@ -126,6 +142,16 @@ internal class DebugOverlayContinuity(
                         transition.from.interpolate(transition.target.rect, progress)
                     } else {
                         transition.target.rect
+                    },
+                    label = if (!homeCaptions) transition.target.label else {
+                        val distance = transition.homeDistance?.takeIf { it.current(nowElapsedRealtimeMs) }
+                        if (distance == null) HomeCameraCaptions.withoutDistance(transition.target.label)
+                        else {
+                            nextDistanceExpiryMs = minOf(nextDistanceExpiryMs,
+                                HomeCameraCaptions.DISTANCE_MAX_AGE_MS + 1L - (nowElapsedRealtimeMs - distance.capturedAtMs))
+                            HomeCameraCaptions.withDistance(transition.target.label, distance.text,
+                                ageMs > STALE_AFTER_MS || distance.capturedAtMs != current.sourceCapturedAtMs)
+                        }
                     },
                 ),
                 interpolated = interpolated,
@@ -140,8 +166,8 @@ internal class DebugOverlayContinuity(
             nextRedrawDelayMs = when {
                 rendered.isEmpty() -> null
                 rendered.any { it.interpolated } -> 0L
-                ageMs <= STALE_AFTER_MS -> minOf(maxSourceAgeMs - ageMs, STALE_AFTER_MS + 1L - ageMs)
-                else -> maxSourceAgeMs - ageMs
+                ageMs <= STALE_AFTER_MS -> minOf(maxSourceAgeMs - ageMs, STALE_AFTER_MS + 1L - ageMs, nextDistanceExpiryMs)
+                else -> minOf(maxSourceAgeMs - ageMs, nextDistanceExpiryMs)
             },
         )
     }
@@ -212,7 +238,11 @@ internal class DebugOverlayContinuity(
         }
     }
 
-    private data class Transition(val from: Rect, val target: Box, val startedAtMs: Long)
+    private data class Transition(val from: Rect, val target: Box, val startedAtMs: Long,
+        val homeDistance: HomeDistance? = null)
+    private data class HomeDistance(val text: String, val capturedAtMs: Long) {
+        fun current(nowMs: Long) = nowMs - capturedAtMs in 0L..HomeCameraCaptions.DISTANCE_MAX_AGE_MS
+    }
     private companion object {
         const val STALE_AFTER_MS = CurrentTrackedFrameObservation.MAX_SOURCE_AGE_MS
     }

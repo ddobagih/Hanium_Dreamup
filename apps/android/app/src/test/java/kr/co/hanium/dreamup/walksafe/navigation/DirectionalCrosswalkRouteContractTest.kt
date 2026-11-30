@@ -140,28 +140,41 @@ class DirectionalCrosswalkRouteContractTest {
         val route = capturedRoute()
         val nav = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply { setRoute(route) }
         val corner = route.guidePoints[1].point
-        val incoming = route.polyline[3]
-        val incomingLengthM = haversineMeters(incoming.latitude, incoming.longitude, corner.latitude, corner.longitude)
-        val near = interpolate(incoming, corner, 1.0 - 7.4 / incomingLengthM)
+        val near = pointBeforeCrossing(route, 7.4)
         val heading = bearingDegrees(corner.latitude, corner.longitude,
             route.polyline[5].latitude, route.polyline[5].longitude).toDouble()
         val command = nav.update(TrustedLocation(near.latitude, near.longitude, 2f, 1_000L), 1_000L, false)
         assertTrue(command.instruction, command.instruction.orEmpty().contains("꺾으세요"))
         assertTrue(nav.reserveInstruction(command))
         nav.acknowledgeInstruction(command, 1_100L)
-        assertNull(nav.retryGuidance(1_250L, RouteFacingObservation(heading, 5.0, 1_250L))?.instruction)
-        val aligned = requireNotNull(nav.retryGuidance(1_500L, RouteFacingObservation(heading, 5.0, 1_500L)))
+        assertNull(nav.retryGuidance(1_250L, RouteFacingObservation(heading + 25.0, 5.0, 1_250L))?.instruction)
+        val aligned = requireNotNull(nav.retryGuidance(1_500L, RouteFacingObservation(heading + 25.0, 5.0, 1_500L)))
         assertEquals(1, aligned.guideIndex)
         assertEquals("방향이 맞았습니다. 횡단보도는 12시 방향입니다. 횡단보도 위치와 신호, 주변을 직접 확인하고 안전할 때 이용하세요.",
             aligned.instruction)
         assertTrue(nav.reserveInstruction(aligned))
-        assertTrue(nav.isInstructionCurrent(aligned, 1_500L, RouteFacingObservation(heading, 5.0, 1_500L)))
-        assertFalse(nav.isInstructionCurrent(aligned, 1_500L, RouteFacingObservation(heading + 30.0, 5.0, 1_500L)))
+        assertTrue(nav.isInstructionCurrent(aligned, 1_500L, RouteFacingObservation(heading + 25.0, 5.0, 1_500L)))
+        assertFalse(nav.isInstructionCurrent(aligned, 1_500L, RouteFacingObservation(heading + 31.0, 5.0, 1_500L)))
         nav.acknowledgeInstruction(aligned, 1_600L)
         val stationary = nav.update(TrustedLocation(near.latitude, near.longitude, 2f, 2_500L), 2_500L, false,
             facingObservation = RouteFacingObservation(heading, 5.0, 2_500L))
         assertEquals(1, nav.routeTurnDecision(stationary, 2_500L)?.get("guide_index"))
         assertNull(stationary.instruction)
+    }
+
+    @Test fun crossingCanBeAnnouncedAtNineMetersButDoesNotCommandATurnUntilEight() {
+        val route = capturedRoute()
+        for (distanceM in listOf(9.0, 7.9)) {
+            val nav = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply { setRoute(route) }
+            val point = pointBeforeCrossing(route, distanceM)
+            val update = nav.update(TrustedLocation(point.latitude, point.longitude, 2f, 1_000L), 1_000L, false)
+            val text = requireNotNull(update.instruction)
+            if (distanceM > 8.0) {
+                assertTrue(text, text.contains("3시 방향에 횡단보도"))
+                assertNoCrossingCommand(text)
+                assertEquals("outside_ordered_turn", nav.routeTurnDecision(update, 1_000L)?.get("reason"))
+            } else assertTrue(text, text.contains("3시 방향으로 꺾으세요"))
+        }
     }
 
     @Test
@@ -229,6 +242,18 @@ class DirectionalCrosswalkRouteContractTest {
     private fun capturedRoute(): WalkingRoute =
         requireNotNull(javaClass.getResourceAsStream("/navigation/directional-crosswalk-213.json"))
             .bufferedReader().use { decode(JSONObject(it.readText())) }
+
+    private fun pointBeforeCrossing(route: WalkingRoute, distanceM: Double): RoutePoint {
+        var remaining = distanceM
+        for (index in route.polyline.indexOf(route.guidePoints[1].point) downTo 1) {
+            val from = route.polyline[index]
+            val to = route.polyline[index - 1]
+            val length = haversineMeters(from.latitude, from.longitude, to.latitude, to.longitude)
+            if (remaining <= length) return interpolate(from, to, remaining / length)
+            remaining -= length
+        }
+        error("Fixture is too short for $distanceM m approach")
+    }
 
     private fun interpolate(from: RoutePoint, to: RoutePoint, fraction: Double) =
         RoutePoint(from.latitude + (to.latitude - from.latitude) * fraction,

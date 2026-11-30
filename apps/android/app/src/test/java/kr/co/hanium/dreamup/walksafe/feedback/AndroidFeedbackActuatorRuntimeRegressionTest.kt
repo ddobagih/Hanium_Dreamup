@@ -1198,11 +1198,8 @@ class AndroidFeedbackActuatorRuntimeRegressionTest {
 
         assertEquals(
             NavigationSpeechDispatchResult.UNAVAILABLE,
-            actuator.speakInteraction(
-                message = "replacement after close",
-                onCompleted = { replacement.completed += 1 },
-                onFailed = { replacement.failed += 1 },
-            ),
+            actuator.emit(riskAction(runtime.now + 20_000L, level = MessageLevel.STOP),
+                { replacement.completed++ }, { replacement.failed++ }, { true }).speech,
         )
         assertEquals("tts=closed", actuator.statusText())
         assertFalse(actuator.isAppSpeechActive())
@@ -1229,101 +1226,45 @@ class AndroidFeedbackActuatorRuntimeRegressionTest {
     }
 
     @Test
-    fun throwingInteractionCancellationStillFlushesAndProtectsReplacement() {
+    fun ordinarySentencesCannotInterruptNavigationAndAWarningStillCan() {
         val (runtime, actuator) = readyActuator()
-        var oldFailures = 0
-        var oldCompletions = 0
-        assertEquals(
-            NavigationSpeechDispatchResult.ACCEPTED,
-            actuator.speakInteraction(
-                "throwing interaction owner",
-                onCompleted = { oldCompletions += 1 },
-                onFailed = {
-                    oldFailures += 1
-                    throw IllegalStateException("interaction cancellation consumer")
-                },
-            ),
-        )
-        val oldId = runtime.spoken.last().id
-        val callsBefore = runtime.speakCalls
-        val replacement = Events()
-        assertEquals(
-            NavigationSpeechDispatchResult.ACCEPTED,
-            actuator.speakInteraction(
-                "replacement interaction",
-                onCompleted = { replacement.completed += 1 },
-                onFailed = { replacement.failed += 1 },
-            ),
-        )
-        val newId = runtime.spoken.last().id
-        assertEquals(callsBefore + 1, runtime.speakCalls)
+        val navigation = Events()
+        acceptNavigation(actuator, "다음 길 안내", navigation)
+        val oldId = runtime.spoken.single().id
+        runtime.start(oldId)
+        assertFalse(actuator.speakInteraction("다른 일반 안내"))
+        assertEquals(NavigationSpeechDispatchResult.SUPPRESSED, actuator.speakNavigation("새 경로 안내"))
+        assertEquals(listOf(oldId), runtime.spoken.map { it.id })
+        assertEquals(0, runtime.stops)
+        assertEquals(0, navigation.cancelled)
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED,
+            actuator.emit(riskAction(runtime.now + 20_000L, level = MessageLevel.STOP), null, null, { true }).speech)
         assertEquals(TextToSpeech.QUEUE_FLUSH, runtime.spoken.last().queueMode)
-        assertEquals(1, oldFailures)
-        assertEquals(0, oldCompletions)
-        assertTrue(actuator.isAppSpeechActive())
-        assertEquals("tts=ready", actuator.statusText())
-        runtime.done(oldId)
-        runtime.error(oldId, TextToSpeech.ERROR_SERVICE)
-        assertTrue(actuator.isAppSpeechActive())
-        assertEquals(0, runtime.focusReleases)
-        assertEquals(0, replacement.completed)
-        assertEquals(0, replacement.failed)
-        runtime.start(newId)
-        runtime.done(newId)
-        runtime.done(newId)
-        assertFalse(actuator.isAppSpeechActive())
-        assertEquals(1, runtime.focusReleases)
-        assertEquals(1, replacement.completed)
-        assertEquals(0, replacement.failed)
-        assertEquals(1, oldFailures)
-        assertEquals(1, runtime.engines.size)
+        assertEquals(1, navigation.cancelled)
+        assertEquals(0, navigation.completed)
     }
 
     @Test
-    fun throwingAdvisoryCancellationStillStopsAndCompletesNavigation() {
+    fun navigationWaitsForAnAdvisoryToFinish() {
         val (runtime, actuator) = readyActuator()
-        var advisoryFailures = 0
-        var advisoryCompletions = 0
-        assertTrue(
-            actuator.speakAdvisory(
-                message = "throwing advisory owner",
-                validUntilMs = runtime.now + 20_000L,
-                isStillValid = { true },
-                onCompleted = { advisoryCompletions += 1 },
-                onFailed = {
-                    advisoryFailures += 1
-                    throw IllegalStateException("advisory cancellation consumer")
-                },
-            ),
-        )
-        val advisoryId = runtime.spoken.last().id
-        val stopsBefore = runtime.stops
-        val callsBefore = runtime.speakCalls
-        val navigation = Events()
-        acceptNavigation(actuator, "navigation after advisory", navigation)
-        val navigationId = runtime.spoken.last().id
-        assertEquals(stopsBefore + 1, runtime.stops)
-        assertEquals(callsBefore + 1, runtime.speakCalls)
-        assertEquals(TextToSpeech.QUEUE_ADD, runtime.spoken.last().queueMode)
-        assertEquals(1, advisoryFailures)
-        assertEquals(0, advisoryCompletions)
+        val advisory = Events()
+        assertTrue(actuator.speakAdvisory("진행 중인 보조 안내", runtime.now + 20_000L, { true },
+            onCompleted = { advisory.completed++ }, onFailed = { advisory.failed++ }))
+        val advisoryId = runtime.spoken.single().id
+        runtime.start(advisoryId)
+        val stops = runtime.stops
+        assertEquals(NavigationSpeechDispatchResult.SUPPRESSED, actuator.speakNavigation("직진하세요"))
+        assertEquals(listOf(advisoryId), runtime.spoken.map { it.id })
+        assertEquals(stops, runtime.stops)
         runtime.done(advisoryId)
-        runtime.error(advisoryId, TextToSpeech.ERROR_SERVICE)
-        assertTrue(actuator.isAppSpeechActive())
-        assertEquals(0, runtime.focusReleases)
-        assertEquals(0, navigation.completed)
-        assertEquals(0, navigation.failed)
-        assertEquals(0, navigation.cancelled)
-        runtime.start(navigationId)
-        runtime.done(navigationId)
-        runtime.done(navigationId)
-        assertFalse(actuator.isAppSpeechActive())
-        assertEquals(1, runtime.focusReleases)
+        assertEquals(1, advisory.completed)
+        assertEquals(0, advisory.failed)
+        val navigation = Events()
+        acceptNavigation(actuator, "직진하세요", navigation)
+        val id = runtime.spoken.last().id
+        runtime.start(id)
+        runtime.done(id)
         assertEquals(1, navigation.completed)
-        assertEquals(0, navigation.failed)
-        assertEquals(0, navigation.cancelled)
-        assertEquals(1, advisoryFailures)
-        assertEquals(1, runtime.engines.size)
     }
 
     @Test
@@ -1350,11 +1291,8 @@ class AndroidFeedbackActuatorRuntimeRegressionTest {
         val replacement = Events()
         assertEquals(
             NavigationSpeechDispatchResult.UNAVAILABLE,
-            actuator.speakInteraction(
-                "must not be submitted",
-                onCompleted = { replacement.completed += 1 },
-                onFailed = { replacement.failed += 1 },
-            ),
+            actuator.emit(riskAction(runtime.now + 20_000L, level = MessageLevel.STOP),
+                { replacement.completed++ }, { replacement.failed++ }, { true }).speech,
         )
         runtime.done(oldId)
         runtime.error(oldId, TextToSpeech.ERROR_SERVICE)
@@ -1951,7 +1889,7 @@ class AndroidFeedbackActuatorRuntimeRegressionTest {
     }
 
     @Test
-    fun currentInteractionFocusFailureStillStopsItsOwnFlushAndRetiresPending() {
+    fun deniedInteractionFocusRetiresWithoutStoppingTheEngineOrQueuingSpeech() {
         for (throws in listOf(false, true)) {
             val (runtime, actuator) = readyActuator()
             val outer = Events()
@@ -1965,7 +1903,7 @@ class AndroidFeedbackActuatorRuntimeRegressionTest {
             )
 
             assertEquals(NavigationSpeechDispatchResult.UNAVAILABLE, dispatch)
-            assertEquals(1, runtime.stops)
+            assertEquals(0, runtime.stops)
             assertEquals(0, outer.completed)
             assertEquals(0, outer.failed)
             assertFalse(actuator.isAppSpeechActive())

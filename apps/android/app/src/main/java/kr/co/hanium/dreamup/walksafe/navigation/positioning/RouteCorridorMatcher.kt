@@ -121,6 +121,8 @@ data class RouteCorridorMatcherConfig(
      * one fixed per-update prior.
      */
     val timeScaledProgressPrior: Boolean = false,
+    /** Continue qualified progress across the short ordered runs in a provider's dense geometry. */
+    val orderedBranchContinuity: Boolean = false,
 )
 
 /**
@@ -139,6 +141,8 @@ class RouteCorridorMatcher(
     private var activeBearingDeg: Double? = null
     private var pendingCorridorIndex: Int? = null
     private var pendingSegmentCount = 0
+    private var activeOrderedCandidate: Candidate? = null
+    private var pendingOrderedCandidate: Candidate? = null
     private var latestSampleElapsedRealtimeMs: Long? = null
 
     @Synchronized
@@ -150,6 +154,7 @@ class RouteCorridorMatcher(
         activeProgressM = null
         activeProgressAtElapsedRealtimeMs = null
         activeBearingDeg = null
+        activeOrderedCandidate = null
         latestSampleElapsedRealtimeMs = null
         clearPendingSwitch()
     }
@@ -157,8 +162,12 @@ class RouteCorridorMatcher(
     /** Drops only evidence that requires uninterrupted successive samples. */
     @Synchronized
     fun onPositioningEvidenceInterrupted() {
+        activeOrderedCandidate = null
         clearPendingSwitch()
     }
+
+    @Synchronized
+    internal fun pendingBranchConfirmations(): Int = pendingSegmentCount
 
     @Synchronized
     fun match(
@@ -235,6 +244,7 @@ class RouteCorridorMatcher(
         if (eligible.isEmpty()) {
             clearPendingSwitch()
             activeSegmentIndex = null
+            activeOrderedCandidate = null
             val nearest = candidates.minByOrNull(Candidate::crossTrackDistanceM)
             return unmatched(
                 routeId = routeId,
@@ -245,7 +255,7 @@ class RouteCorridorMatcher(
         }
 
         val best = eligible.minByOrNull(ScoredCandidate::cost) ?: error("eligible candidates are non-empty")
-        val resolution = resolveBranch(best, eligible, sampleGapMs, position.elapsedRealtimeMs)
+        val resolution = resolveBranch(best, eligible, sampleGapMs, position)
         val selected = resolution.selected
         val normalConfidence = confidence(selected, eligible)
         val ambiguousReverseBranch = config.allowReverseTravel && eligible.any { other ->
@@ -273,15 +283,26 @@ class RouteCorridorMatcher(
             else -> RouteMatchReason.LOW_CONFIDENCE
         }
 
+        // A LOW but unambiguous fix can already advance guidance. Keep the matcher's anchor
+        // in step only when consecutive close projections actually show ordered progression.
+        val orderedLow = config.orderedBranchContinuity && !position.navigationOnly &&
+            reason == RouteMatchReason.LOW_CONFIDENCE &&
+            (resolution.orderedProgress || activeOrderedCandidate?.let { previous ->
+                val atMs = activeProgressAtElapsedRealtimeMs
+                atMs != null && orderedProgress(previous, selected.candidate, position.elapsedRealtimeMs - atMs)
+            } == true)
         if (
             !resolution.forceLowConfidence && !ambiguousReverseBranch &&
-            (quality == RouteMatchQuality.HIGH || quality == RouteMatchQuality.MEDIUM)
+            (quality == RouteMatchQuality.HIGH || quality == RouteMatchQuality.MEDIUM || orderedLow)
         ) {
             activeCorridorIndex = selected.candidate.corridorIndex
             activeProgressM = selected.candidate.geometricProgressM
             activeProgressAtElapsedRealtimeMs = position.elapsedRealtimeMs
             activeBearingDeg = selected.candidate.bearingDeg.toDouble()
             activeSegmentIndex = selected.candidate.segmentIndex
+            if (config.orderedBranchContinuity) {
+                activeOrderedCandidate = selected.candidate.takeUnless { position.navigationOnly }
+            }
         }
 
         return RouteCorridorMatchResult(
@@ -307,9 +328,10 @@ class RouteCorridorMatcher(
         best: ScoredCandidate,
         eligible: List<ScoredCandidate>,
         sampleGapMs: Long?,
-        nowElapsedRealtimeMs: Long,
+        position: FilteredRoutePosition,
     ): BranchResolution {
         val activeIndex = activeCorridorIndex ?: return BranchResolution(best)
+        val nowElapsedRealtimeMs = position.elapsedRealtimeMs
         if (connectedToActive(best.candidate, activeIndex, nowElapsedRealtimeMs)) {
             clearPendingSwitch()
             return BranchResolution(best)
@@ -336,24 +358,57 @@ class RouteCorridorMatcher(
             }
         }
 
-        if (
-            pendingCorridorIndex == best.candidate.corridorIndex &&
-            sampleGapMs != null && sampleGapMs <= MAXIMUM_BRANCH_CONFIRMATION_GAP_MS
-        ) {
+        val orderedCandidate = best.candidate.takeIf {
+            config.orderedBranchContinuity && !position.navigationOnly && it.isCloseToRoute() &&
+                canReachFromOrderedAnchor(it, nowElapsedRealtimeMs) && !isAmbiguous(best, eligible)
+        }
+        val consecutive = sampleGapMs != null && sampleGapMs <= MAXIMUM_BRANCH_CONFIRMATION_GAP_MS
+        val continuedOrder = consecutive && pendingOrderedCandidate != null && orderedCandidate != null &&
+            orderedProgress(requireNotNull(pendingOrderedCandidate), orderedCandidate, requireNotNull(sampleGapMs))
+        if (consecutive && (pendingCorridorIndex == best.candidate.corridorIndex || continuedOrder)) {
             pendingSegmentCount += 1
         } else {
-            pendingCorridorIndex = best.candidate.corridorIndex
             pendingSegmentCount = 1
         }
+        pendingCorridorIndex = best.candidate.corridorIndex
+        pendingOrderedCandidate = orderedCandidate
         if (pendingSegmentCount >= config.branchSwitchConfirmations.coerceAtLeast(1)) {
             clearPendingSwitch()
-            return BranchResolution(best)
+            return BranchResolution(best, orderedProgress = continuedOrder)
         }
         return BranchResolution(
             selected = activeBranch ?: best,
             reason = RouteMatchReason.BRANCH_SWITCH_PENDING,
             forceLowConfidence = true,
         )
+    }
+
+    private fun canReachFromOrderedAnchor(candidate: Candidate, nowMs: Long): Boolean {
+        val previous = activeOrderedCandidate ?: return false
+        val atMs = activeProgressAtElapsedRealtimeMs ?: return false
+        val advanceM = candidate.geometricProgressM - previous.geometricProgressM
+        return nowMs > atMs && advanceM > 0.0 && advanceM <= walkingReachM(previous, candidate, nowMs - atMs)
+    }
+
+    private fun orderedProgress(previous: Candidate, current: Candidate, gapMs: Long): Boolean {
+        val advanceM = current.geometricProgressM - previous.geometricProgressM
+        if (gapMs !in 1L..MAXIMUM_BRANCH_CONFIRMATION_GAP_MS ||
+            !previous.isCloseToRoute() || !current.isCloseToRoute() ||
+            current.segmentIndex < previous.segmentIndex || advanceM <= ZERO_LENGTH_M ||
+            advanceM > walkingReachM(previous, current, gapMs) ||
+            angleDifferenceDeg(previous.bearingDeg.toDouble(), current.bearingDeg.toDouble()) > 45.0
+        ) return false
+        // Two close projections must make real spatial progress, not skip a folded connector.
+        return advanceM <= haversineMeters(previous.matchedPoint, current.matchedPoint) + ORDERED_CURVE_ALLOWANCE_M
+    }
+
+    private fun Candidate.isCloseToRoute(): Boolean = crossTrackDistanceM <= 2.0 * crossTrackSigmaM
+
+    private fun walkingReachM(previous: Candidate, current: Candidate, gapMs: Long): Double {
+        val speedMps = config.maximumTravelSpeedMps
+        if (!speedMps.isFinite() || speedMps <= 0.0) return 0.0
+        return gapMs / 1_000.0 * speedMps +
+            min(MINIMUM_CONNECTION_DISTANCE_M, 2.0 * hypot(previous.alongTrackSigmaM, current.alongTrackSigmaM))
     }
 
     /** S07-15: the progress change reachable in the measured time between samples, not per call. */
@@ -410,11 +465,7 @@ class RouteCorridorMatcher(
         selected: ScoredCandidate,
         candidates: List<ScoredCandidate>,
     ): Boolean {
-        val competitor = candidates
-            .filter { competingBranch(selected, it) }
-            .minByOrNull(ScoredCandidate::cost)
-            ?: return false
-        return competitor.cost - selected.cost < config.branchSwitchMinimumCostAdvantage
+        return candidates.any { competingBranch(selected, it) && it.cost - selected.cost < config.branchSwitchMinimumCostAdvantage }
     }
 
     private fun competingBranch(selected: ScoredCandidate, other: ScoredCandidate): Boolean {
@@ -609,6 +660,7 @@ class RouteCorridorMatcher(
     private fun clearPendingSwitch() {
         pendingCorridorIndex = null
         pendingSegmentCount = 0
+        pendingOrderedCandidate = null
     }
 
     private data class Candidate(
@@ -632,6 +684,7 @@ class RouteCorridorMatcher(
         val selected: ScoredCandidate,
         val reason: RouteMatchReason? = null,
         val forceLowConfidence: Boolean = false,
+        val orderedProgress: Boolean = false,
     )
 
     private companion object {
@@ -641,6 +694,7 @@ class RouteCorridorMatcher(
         const val STRAIGHT_BEARING_TOLERANCE_DEG = 1.0
         // Existing adjacent-leg overlap distance, now used for any connected corridor pair.
         const val MINIMUM_CONNECTION_DISTANCE_M = 15.0
+        const val ORDERED_CURVE_ALLOWANCE_M = 1.0
         // Match the 5 s high-confidence recovery cadence; slower observations start new evidence.
         const val MAXIMUM_BRANCH_CONFIRMATION_GAP_MS = 5_000L
     }

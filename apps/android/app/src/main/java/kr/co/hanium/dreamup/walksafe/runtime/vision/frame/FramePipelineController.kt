@@ -51,6 +51,7 @@ internal class FramePipelineController<L : Any, Q, S, R>(
     private var loggedFrameId: Long? = null
     private var loggedCaptureAtMs: Long? = null
     private var loggedStage: String? = null
+    private var loggedAuxiliaryFrameId: Long? = null
     private var lastProgressAtMs: Long? = null
 
     fun draw() = render.draw { source ->
@@ -138,9 +139,14 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         val epoch = q.epoch
         val detection = q.detection
         val decision = clock.elapsedRealtimeMs()
+        val diagnoseExact = exactCaptureProximity && warningLog != null && detection.detections.isNotEmpty() &&
+            !(loggedFrameId == detection.captureFrameId && loggedCaptureAtMs == detection.capturedAtElapsedRealtimeMs &&
+                loggedStage == "MEASUREMENT")
+        val depthRejections = if (diagnoseExact) mutableMapOf<Int, DepthMeasurementRejection>() else null
+        val recognitionPanel = presentation().recognitionPanelId
         val frozen = if (!detection.originalCaptureOnly && runtime.metricOutputAllowsWork(arGeneration)) tactile.prepareFrozen(detection,
             source.wallClockMs, source.timestampMs, decision) { evidence, detections ->
-            synthesis.processFrozenDepth(detection, evidence, detections, generation, epoch)
+            synthesis.processFrozenDepth(detection, evidence, detections, generation, epoch, depthRejections, recognitionPanel)
         } else null
         val frozenOutputs = frozen?.frame?.guidance?.outputs.orEmpty()
         if (frozen?.frame?.depthProcessingAttempted == true) tactile.recordFrozen(detection, frozenOutputs)
@@ -178,12 +184,18 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         val uiScope = FramePresentationScope(generation, epoch, lease, arGeneration, source.capturedElapsedMs,
             source.originalFrameTimestampNs, q.tracking)
         val frozenFrame = frozen?.frame
-        var measuredExactCapture = false
-        val originalMeasurements = if (!exactCaptureProximity) emptyList() else {
+        val metricAllowed = exactCaptureProximity && runtime.metricOutputAllowsWork(arGeneration)
+        val latePrimary = if (metricAllowed && route.navigationActive())
+            synthesis.latePrimaryWarningSnapshot(generation, epoch) else null
+        val warningDetection = latePrimary ?: detection
+        val diagnoseLatePrimary = latePrimary != null && warningLog != null &&
+            (loggedFrameId != latePrimary.captureFrameId || loggedCaptureAtMs != latePrimary.capturedAtElapsedRealtimeMs ||
+                loggedStage != "MEASUREMENT")
+        fun measureOriginal(detection: DetectionSnapshot, auxiliary: Boolean): ExactYoloProximity {
             val capture = detection.frameEvidence
             val captureAt = detection.capturedAtElapsedRealtimeMs
             val denial = when {
-                !runtime.metricOutputAllowsWork(arGeneration) -> "METRIC_OUTPUT_BLOCKED"
+                !metricAllowed -> "METRIC_OUTPUT_BLOCKED"
                 detection.partial || detection.completedAtMs == null -> "DETECTION_INCOMPLETE"
                 captureAt == null || captureAt !in 0L..tactileAt -> "CAPTURE_CLOCK_MISSING"
                 tactileAt - captureAt > DEMO_MEASURED_WARNING_MAX_AGE_MS -> "CAPTURE_EXPIRED"
@@ -196,17 +208,23 @@ internal class FramePipelineController<L : Any, Q, S, R>(
                 capture.depthMapper?.frameId != capture.frameId -> "DEPTH_MAPPER_UNAVAILABLE"
                 else -> null
             }
-            if (denial != null) {
-                logWarning(detection, denial)
-                emptyList()
-            } else {
+            return if (denial != null) ExactYoloProximity(captureRejection = denial) else {
                 val exact = requireNotNull(capture)
-                val existing = frozenOutputs.takeIf { frozenFrame?.matchedEvidence === exact &&
+                val existing = frozenOutputs.takeIf { !auxiliary && frozenFrame?.matchedEvidence === exact &&
                     frozenFrame.depthProcessingAttempted && frozenFrame.depthDetections === detection.detections }
-                measuredExactCapture = true
-                synthesis.exactCapturedProximity(detection, exact, requireNotNull(captureAt), existing, generation, epoch)
+                val rejections = when {
+                    auxiliary -> if (warningLog != null && loggedAuxiliaryFrameId != detection.captureFrameId)
+                        mutableMapOf() else null
+                    latePrimary != null -> if (diagnoseLatePrimary) mutableMapOf() else null
+                    else -> depthRejections
+                }
+                synthesis.exactCapturedProximity(detection, exact, requireNotNull(captureAt), existing,
+                    generation, epoch, rejections, auxiliary, recognitionPanel.takeUnless { auxiliary })
             }
         }
+        val originalMeasurements = if (exactCaptureProximity) measureOriginal(warningDetection, auxiliary = false) else null
+        val auxiliary = if (exactCaptureProximity && route.navigationActive()) synthesis.auxiliarySnapshot(generation, epoch) else null
+        val auxiliaryMeasurements = auxiliary?.let { measureOriginal(it, auxiliary = true) }
         val currentFrameTracking = q.tracking
         var issued: FrameTactileSource<S>? = null
         val raw = synchronized(frameStateLock) {
@@ -223,14 +241,38 @@ internal class FramePipelineController<L : Any, Q, S, R>(
             }
         }
         val sourceLease = issued ?: return null
-        if (measuredExactCapture) {
-            logWarning(detection, "MEASUREMENT", originalMeasurements, tactileAt, raw.guidance.outputs)
-        }
-        val exactWarnings = originalMeasurements.takeIf { detection.frameEvidence?.geometryVersion == sourceLease.geometryVersion }
+        val fallbackRejections = if (diagnoseLatePrimary || latePrimary == null && diagnoseExact)
+            mutableMapOf<Int, String>() else null
+        val exactWarnings = originalMeasurements?.outputs
+            ?.takeIf { warningDetection.frameEvidence?.geometryVersion == sourceLease.geometryVersion }
             .orEmpty().mapNotNull { output ->
-                originalCaptureWarningFallback(output, detection.detections.size, raw.guidance.outputs, tactileAt,
-                    geometry::screenCenterAllows)
+                // Detection indices from the old working snapshot do not identify the new source.
+                val current = if (warningDetection === detection) raw.guidance.outputs else emptyList()
+                originalCaptureWarningFallback(output, warningDetection.detections.size, current, tactileAt,
+                    onRejection = { reason -> output.sourceDetectionIndex?.let { fallbackRejections?.put(it, reason) } },
+                    screenCenterAllows = geometry::screenCenterAllows)
             }
+        if (originalMeasurements != null) {
+            val rejection = originalMeasurements.captureRejection ?: "CAPTURE_IDENTITY_MISMATCH".takeIf {
+                warningDetection.frameEvidence?.geometryVersion != sourceLease.geometryVersion
+            }
+            logWarning(warningDetection, rejection ?: "MEASUREMENT", originalMeasurements.outputs, tactileAt,
+                originalMeasurements.rejections, fallbackRejections.orEmpty(), latePrimary = latePrimary != null)
+        }
+        val auxiliaryWarnings = if (auxiliary != null && auxiliaryMeasurements != null &&
+            auxiliary.frameEvidence?.geometryVersion == sourceLease.geometryVersion) {
+            val rejections = if (warningLog != null && loggedAuxiliaryFrameId != auxiliary.captureFrameId)
+                mutableMapOf<Int, String>() else null
+            val accepted = auxiliaryMeasurements.outputs.mapNotNull { output ->
+                // The primary tracker owns different detection indices.
+                originalCaptureWarningFallback(output, auxiliary.detections.size, emptyList(), tactileAt,
+                    onRejection = { reason -> output.sourceDetectionIndex?.let { rejections?.put(it, reason) } },
+                    screenCenterAllows = geometry::screenCenterAllows)
+            }
+            logWarning(auxiliary, auxiliaryMeasurements.captureRejection ?: "MEASUREMENT", auxiliaryMeasurements.outputs,
+                tactileAt, auxiliaryMeasurements.rejections, rejections.orEmpty(), auxiliary = true)
+            accepted
+        } else emptyList()
         var frame: TactileSnapshotFrameResult? = null
         var receipt: R? = null
         if (!tactile.consume(sourceLease.issued, raw, {
@@ -264,6 +306,7 @@ internal class FramePipelineController<L : Any, Q, S, R>(
             (!exactCaptureProximity || it.checkedObstacleFeedbackAllowed(tactileAt)) &&
             it.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE }
             ?: exactWarnings.firstOrNull()
+            ?: auxiliaryWarnings.firstOrNull()
             ?: prioritized.firstOrNull { it.isMeasuredProximityWarning() && it.measuredProximityRejection(tactileAt) == null }
         val qualitativeGate = outputs.firstOrNull {
             (!exactCaptureProximity || !usesMeasuredProximity(it.className)) && it.isCurrentQualitativeCaution(tactileAt)
@@ -275,11 +318,17 @@ internal class FramePipelineController<L : Any, Q, S, R>(
                 q.gray?.key?.capturedAtElapsedRealtimeMs, displayOnly)
         } ?: return null
         presentation().showRecognition(uiScope, hasBoundaryBoxes = displayOnly.isNotEmpty()) { includeBoundaryBoxes ->
+            val primaryEstimates = synthesis.recognitionFullEstimates(detection, recognitionPanel)
+            val estimatedSource = if (primaryEstimates.isEmpty()) warningDetection else detection
+            val estimates = if (estimatedSource === detection) primaryEstimates else
+                synthesis.recognitionFullEstimates(estimatedSource, recognitionPanel)
             geometry.recognitionFrame(native, overlays, outputs, q.gray?.sourceWidth, q.gray?.sourceHeight,
                 detection.capturedAtElapsedRealtimeMs ?: source.capturedElapsedMs, source.capturedElapsedMs,
-                detection.completedAtMs != null, "기존 인식 결과 · 숫자는 위험 판단에 사용된 거리",
+                detection.completedAtMs != null, "객체 거리 · 표시용",
                 if (includeBoundaryBoxes) displayOnly else emptyList(),
-                detection = detection, frozen = frozenFrame).let { displayed ->
+                detection = detection, frozen = frozenFrame, estimatedSource = estimatedSource,
+                estimates = estimates, original = warningDetection,
+                originalOutputs = originalMeasurements?.outputs.orEmpty()).let { displayed ->
                 val capturedAt = detection.capturedAtElapsedRealtimeMs
                 if (capturedAt == null || source.capturedElapsedMs - capturedAt !in 0L..MAX_OVERLAY_AGE_MS ||
                     detection.completedAtMs == null || detection.partial || displayed.items.isNotEmpty() ||
@@ -299,7 +348,9 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         return FramePublicationPacket(frozenUiScope, source.resources.provider, source.timestampMs, source.wallClockMs,
             source.snapshot, detection, q.gray, result, token, sourceLease.owner, sourceCurrent, frozen,
             frozenOutputs, outputs, best, report, automatic, gate, qualitativeGate, diagnostics,
-            overlays.size, depthInputs, sourceGeometry, exactWarnings, checkedObstacleSpeech = exactCaptureProximity)
+            overlays.size, depthInputs, sourceGeometry,
+            if (auxiliaryWarnings.isEmpty()) exactWarnings else exactWarnings + auxiliaryWarnings,
+            checkedObstacleSpeech = exactCaptureProximity)
     }
 
     private fun logProgress(source: ScopedArFrameCapture<L, Q>, detection: DetectionSnapshot, output: FramePublicationPacket<L, R>?) {
@@ -316,27 +367,37 @@ internal class FramePipelineController<L : Any, Q, S, R>(
 
     private fun logWarning(snapshot: DetectionSnapshot, stage: String,
                            outputs: List<TrackedObjectDepth> = emptyList(), nowMs: Long = 0L,
-                           currentOutputs: List<TrackedObjectDepth> = emptyList()) {
+                           depthRejections: Map<Int, String> = emptyMap(), fallbackRejections: Map<Int, String> = emptyMap(),
+                           auxiliary: Boolean = false, latePrimary: Boolean = false) {
         val log = warningLog ?: return
-        if (snapshot.detections.isEmpty() || (loggedFrameId == snapshot.captureFrameId &&
-                loggedCaptureAtMs == snapshot.capturedAtElapsedRealtimeMs && loggedStage == stage)) return
-        loggedFrameId = snapshot.captureFrameId
-        loggedCaptureAtMs = snapshot.capturedAtElapsedRealtimeMs
-        loggedStage = stage
+        if (snapshot.detections.isEmpty()) return
+        if (auxiliary) {
+            if (loggedAuxiliaryFrameId == snapshot.captureFrameId) return
+            loggedAuxiliaryFrameId = snapshot.captureFrameId
+        } else {
+            if (loggedFrameId == snapshot.captureFrameId && loggedCaptureAtMs == snapshot.capturedAtElapsedRealtimeMs &&
+                loggedStage == stage) return
+            loggedFrameId = snapshot.captureFrameId
+            loggedCaptureAtMs = snapshot.capturedAtElapsedRealtimeMs
+            loggedStage = stage
+        }
         snapshot.detections.forEachIndexed { index, candidate ->
             val output = outputs.firstOrNull { it.sourceDetectionIndex == index }
             val reason = when {
                 !usesMeasuredProximity(candidate.className) -> "REFERENCE_CLASS"
                 isExcludedObstacleYoloClass(candidate.rawYoloClassId) -> "EXCLUDED_YOLO_CLASS"
                 stage != "MEASUREMENT" -> stage
-                output == null -> "NO_DEPTH_OBJECT"
-                currentOutputs.any { it.sourceDetectionIndex == index && it.outsideMeasuredWalkingCorridor } ->
-                    "CURRENT_OUTSIDE_MEASURED_WALKING_CORRIDOR"
-                else -> output.measuredProximityRejection(nowMs)?.name ?: "PROXIMITY_CANDIDATE"
+                output == null -> depthRejections[index] ?: DepthMeasurementRejection.TRACK_GEOMETRY_UNASSIGNED.name
+                else -> fallbackRejections[index] ?: "PROXIMITY_CANDIDATE"
             }
             val age = snapshot.capturedAtElapsedRealtimeMs?.let { nowMs - it }?.takeIf { it >= 0L } ?: "-"
             runCatching {
-                log("model=YOLO stage=$stage frame=${snapshot.captureFrameId} index=$index class=${candidate.className} " +
+                val lane = when {
+                    auxiliary -> " lane=aux_yolo"
+                    latePrimary -> " lane=primary_yolo_late"
+                    else -> ""
+                }
+                log("model=YOLO$lane stage=$stage frame=${snapshot.captureFrameId} index=$index class=${candidate.className} " +
                     "class_id=${candidate.rawYoloClassId ?: "-"} track=${output?.trackId ?: "-"} age_ms=$age " +
                     "range_m=${output?.riskDistanceM ?: "-"} depth_confidence=${output.loggedDistanceConfidence() ?: "-"} " +
                     "source=${output?.source ?: "-"} reason=$reason")
@@ -355,22 +416,35 @@ private const val FEEDBACK_MIN_DEPTH_CONFIDENCE = 0.55f
 /** A newer, same-object measured corridor veto also covers the original-capture fallback. */
 internal inline fun originalCaptureWarningFallback(
     output: TrackedObjectDepth, detectionCount: Int, currentOutputs: List<TrackedObjectDepth>, nowMs: Long,
+    onRejection: (String) -> Unit = {},
     screenCenterAllows: (TrackedObjectDepth) -> Boolean,
 ): TrackedObjectDepth? {
     val index = output.sourceDetectionIndex ?: return null
-    if (index !in 0 until detectionCount || !screenCenterAllows(output)) return null
+    if (index !in 0 until detectionCount) return null
+    if (!screenCenterAllows(output)) {
+        onRejection("SCREEN_CENTER_DENIED")
+        return null
+    }
     for (i in currentOutputs.indices) {
         val current = currentOutputs[i]
         if (current.sourceDetectionIndex != index) continue
-        if (current.outsideMeasuredWalkingCorridor ||
-            current.source.metric && current.checkedObstacleFeedbackAllowed(nowMs) &&
+        if (current.outsideMeasuredWalkingCorridor) {
+            onRejection("CURRENT_OUTSIDE_MEASURED_WALKING_CORRIDOR")
+            return null
+        }
+        if (current.source.metric && current.checkedObstacleFeedbackAllowed(nowMs) &&
             (current.userFacing.messageLevel == MessageLevel.STOP || screenCenterAllows(current)) &&
             current.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE &&
             current.userFacing.messageLevel >= MessageLevel.CAUTION &&
             (current.userFacing.messageLevel == MessageLevel.STOP ||
                 current.trackAgeFrames >= 3 && current.trackStableMs >= 700L) &&
             current.sourceValidUntilElapsedRealtimeMs?.let { nowMs <= it } == true
-        ) return null
+        ) {
+            onRejection("CURRENT_STRUCTURED_WARNING_PREFERRED")
+            return null
+        }
     }
-    return output.proximityFeedbackOutput(nowMs, preferStructured = false)
+    return output.proximityFeedbackOutput(nowMs, preferStructured = false).also {
+        if (it == null) onRejection(output.measuredProximityRejection(nowMs)?.name ?: "DISTANCE_UNAVAILABLE")
+    }
 }

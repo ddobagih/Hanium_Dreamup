@@ -5,13 +5,20 @@ import java.nio.ByteBuffer
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import kr.co.hanium.dreamup.walksafe.depth.DepthImage16
+import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
+import kr.co.hanium.dreamup.walksafe.depth.FrozenImageToTextureCoordinateMapper
+import kr.co.hanium.dreamup.walksafe.depth.ImageSize
 import kr.co.hanium.dreamup.walksafe.depth.MotionContext
+import kr.co.hanium.dreamup.walksafe.depth.Point2
+import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.device.ApprovedCameraFrameQualityProfile
 import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
 import kr.co.hanium.dreamup.walksafe.inference.*
 import kr.co.hanium.dreamup.walksafe.inference.tracking.InterFrameDetectionTracker
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualFrameKey
+import kr.co.hanium.dreamup.walksafe.navigation.FrozenImageToDepthTransform
 import kr.co.hanium.dreamup.walksafe.navigation.AndroidDetectionSnapshotFrameIdentity
 import kr.co.hanium.dreamup.walksafe.navigation.TactileProjectionContext
 import kr.co.hanium.dreamup.walksafe.navigation.TrustedLocation
@@ -67,6 +74,37 @@ class PrimaryDetectorWorkerBodiesTest {
         assertEquals(listOf(true), f.validCompletions)
         f.mainTasks.removeFirst().invoke()
         assertTrue(f.events.contains("button"))
+    }
+
+    @Test fun slowYoloResultReachesOnlyTheExactWarningLaneAndOnlyWithAlignedDepth() {
+        for ((enabled, aligned, expected) in listOf(Triple(true, true, true), Triple(true, false, false),
+            Triple(false, true, false))) {
+            val f = Fixture(allowLateMeasuredWarning = enabled)
+            f.detector.partial = false
+            f.detector.completedAtMs = 1_500L
+            f.detector.result = AndroidDetectionResult(listOf(DetectionCandidate("person", .9f, RectNorm(.4f, .1f, .2f, .5f))))
+            val work = f.work()
+            val id = work.frameEvidence.frameId
+            val depth = work.depthSnapshot.copy(fullDepth = DepthImage16(2, 2, IntArray(4) { 2_000 }),
+                fullDepthTimestampNs = if (aligned) work.input.cameraTimestampNs else 91_000_000L)
+            val mapper = FrozenImageToTextureCoordinateMapper(id, requireNotNull(FrozenImageToDepthTransform.create(id,
+                listOf(Point2(0f, 0f), Point2(1f, 0f), Point2(0f, 1f), Point2(1f, 1f)), Point2(.5f, .5f))),
+                ImageSize(2, 2))
+            val exact = work.frameEvidence.copy(depthSnapshot = depth, depthMapper = mapper, navigationActive = true)
+            f.worker.submit(work.copy(frameEvidence = exact, depthSnapshot = depth))
+            f.lane.runNext()
+            if (expected) {
+                val warning = f.publications.single()
+                assertTrue(warning.warningOnly)
+                assertSame(exact, warning.frameEvidence)
+                assertNull(warning.reportCaptureFacts)
+                assertNull(warning.reportImage)
+                assertNull(warning.visualSourceLease)
+            } else assertTrue(f.publications.isEmpty())
+            assertTrue(f.metadata.isEmpty())
+            assertTrue(f.uploads.isEmpty())
+            assertEquals(listOf(false), f.validCompletions)
+        }
     }
 
     @Test fun staleQueuedTaskReturnsBeforeQualityPrivacyClocksAndAlwaysReleasesItsOwnSource() {
@@ -266,7 +304,7 @@ class PrimaryDetectorWorkerBodiesTest {
         assertTrue(f.uploadLockObserved)
     }
 
-    private class Fixture {
+    private class Fixture(allowLateMeasuredWarning: Boolean = false) {
         val lock = Any()
         val lane = Lane()
         val events = mutableListOf<String>()
@@ -304,7 +342,7 @@ class PrimaryDetectorWorkerBodiesTest {
             object : PrimaryNativeFlightScheduler {
                 override fun postDelayed(task: Runnable, delayMs: Long) = true
                 override fun remove(task: Runnable) = Unit
-            }, { false }, { false }, {}, { _, _ -> }, { mainTasks.addLast(it) })
+            }, { false }, { false }, {}, { _, _ -> }, { mainTasks.addLast(it) }, nativeStallBudgetMs = 2_000L)
         val detector = Detector(this)
         val invocation = PrimaryDetectorInvocationWorker(owner, ::elapsed, ::wall)
         val supervisor = DetectorRuntimeSupervisor(ownsCurrentWork = {
@@ -352,7 +390,7 @@ class PrimaryDetectorWorkerBodiesTest {
                 events += "finish"; validCompletions += valid
                 owner.finishWork(ticket, invoked, duration, valid, { PrimaryCompletionObservation(false, null) }, { _, _ -> })
             }, PrimaryCapturePresentation { events += "button" }, { mainTasks.addLast(it) }, ::elapsed, ::wall,
-            { events += "consume"; it.cameraFrame })
+            { events += "consume"; it.cameraFrame }, allowLateMeasuredWarning = allowLateMeasuredWarning)
         init { val load = PrimaryLoadedDetector(detector, true)
             owner.adoptLoadedOnNativeLane(owner.beginLoad(), load) { false }
             owner.admitLoadedOnMain(owner.beginLoad(), load) { false }
@@ -372,6 +410,7 @@ class PrimaryDetectorWorkerBodiesTest {
         var timestamp = -1L
         var rotation = -1
         var partial = true
+        var completedAtMs = 130L
         var result = AndroidDetectionResult(emptyList(), timing = AndroidDetectorTiming(totalMs = 20L))
         var failure: RuntimeException? = null
         var beforeResult: (() -> Unit)? = null
@@ -384,7 +423,7 @@ class PrimaryDetectorWorkerBodiesTest {
             f.now = 110L
             if (partial) onPartialResult(AndroidDetectionResult(emptyList(), partial = true))
             afterPartial?.invoke()
-            f.now = 130L
+            f.now = completedAtMs
             return result
         }
         override fun detectOriented(cameraImage: Image, timestampMs: Long, quarterTurns: Int,

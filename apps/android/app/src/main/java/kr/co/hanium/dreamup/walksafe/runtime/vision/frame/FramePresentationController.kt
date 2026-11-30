@@ -30,6 +30,8 @@ internal class FramePresentationController<L : Any>(
     private var boundaryFrameNs: Long? = null
     @Volatile private var recognitionRevision = 0L
 
+    val recognitionPanelId: Long? get() = context.recognitionDisplayGeneration
+
     /** A bounded, optional display consumer. Closing/reopening invalidates queued old UI work. */
     fun showRecognition(scope: FramePresentationScope<L>, hasBoundaryBoxes: Boolean = false,
         prepare: (includeBoundaryBoxes: Boolean) -> kr.co.hanium.dreamup.walksafe.ui.GuidanceRecognitionDisplay.Frame) {

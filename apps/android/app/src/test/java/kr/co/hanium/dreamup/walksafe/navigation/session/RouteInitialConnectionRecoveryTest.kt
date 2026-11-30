@@ -34,8 +34,14 @@ class RouteInitialConnectionRecoveryTest {
         assertEquals(100_000L + ROUTE_SNAPSHOT_TTL_MS, saved.expiresAtEpochMs)
     }
 
-    @Test fun kakaoInstallsOnTheUiAckWithoutSubmittingOrPublishingRouteDataToStorage() {
-        val f = Fixture(provider = KAKAO_WALKING_PROVIDER)
+    @Test fun kakaoInstallsOnTheUiAckWithoutSubmittingOrPublishingRouteDataToStorage() =
+        assertSessionOnlyInstall("kakao_walk")
+
+    @Test fun osmInstallsOnTheUiAckWithDistinctProvenanceAndWithoutRouteStorage() =
+        assertSessionOnlyInstall("osm_osrm")
+
+    private fun assertSessionOnlyInstall(provider: String) {
+        val f = Fixture(provider = provider)
         f.prepareArchive()
         f.controller.requestRoute(f.destination, "user_destination", true)
         f.runWorker()
@@ -55,8 +61,8 @@ class RouteInitialConnectionRecoveryTest {
         assertNull(f.stored)
         assertFalse(f.stages.any { it.startsWith("ROUTE_ARCHIVE_") })
         assertEquals(0, f.recordedRouteCount)
-        assertTrue(f.statuses.contains("navigation=route_requesting reason=user_destination provider=kakao_walk priority=ACCESSIBLE"))
-        assertEquals("navigation=route_ready provider=kakao_walk storage=session_only", f.statuses.last())
+        assertTrue(f.statuses.contains("navigation=route_requesting reason=user_destination provider=$provider priority=ACCESSIBLE"))
+        assertEquals("navigation=route_ready provider=$provider storage=session_only", f.statuses.last())
         assertEquals(statusBeforeInstall, f.statusDetails)
         assertEquals("목적지까지 안내를 시작합니다.", f.startSpeech.pending?.message)
     }
@@ -623,7 +629,7 @@ class RouteInitialConnectionRecoveryTest {
                             .getDeclaredMethod("validateWalkingRoute",WalkingRoute::class.java,WalkingRouteRequest::class.java)
                             .apply{isAccessible=true}.invoke(null,route,request)
                         beforeResponse()
-                        responseTransform(if (provider == KAKAO_WALKING_PROVIDER) {
+                        responseTransform(if (provider != TMAP_WALKING_PROVIDER) {
                             route.copy(provider = provider, priority = KAKAO_ACCESSIBLE_PRIORITY)
                         } else route)
                     }).also(calls::add)

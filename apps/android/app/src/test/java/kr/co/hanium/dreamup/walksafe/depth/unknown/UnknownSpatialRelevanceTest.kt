@@ -147,6 +147,16 @@ class UnknownSpatialRelevanceTest {
             UnknownSpatialRelevance.evaluate(patch(y = 0f), context(listOf(floorPlane)), farOnly).disposition)
     }
 
+    @Test fun fullDepthFloorProofNeedsConnectedSupportOutsideTheMask() {
+        val nearFloor = patch(y = 0f)
+        val surround = floorScene.filterNot {
+            kotlin.math.abs(it.pointInAnchor.x) <= .08f && it.pointInAnchor.z in 1.4f..1.6f
+        }
+        assertTrue(UnknownSpatialRelevance.corroboratesFullDepthGround(nearFloor, context(), surround.asSequence(), -1.5f))
+        val distantOnly = surround.asSequence().filter { it.pointInAnchor.z > 1f }
+        assertFalse(UnknownSpatialRelevance.corroboratesFullDepthGround(nearFloor, context(), distantOnly, -1.5f))
+    }
+
     @Test fun cellRoundingDoesNotDisconnectContiguousMeasuredFloor() {
         val regularScene = (0..16).flatMap { x -> (0..24).map { z ->
             UnknownSpatialSample(Vec3(-1.6f + x * (3.2f / 16f), 0f, .3f + z * (3.2f / 24f))) } }
@@ -201,9 +211,12 @@ class UnknownSpatialRelevanceTest {
     @Test fun sideOfAnObjectCannotSupplyTheNearRangeForItsFartherPartInThePath() {
         val outside = patch(x = .85f, y = 1.5f, z = .12f)
         val first = output().copy(trackAgeFrames = 1, trackStableMs = 0)
-        val mixed = UnknownSpatialRelevance.evaluate(outside + patch(y = 1.5f, z = 1.25f), context())
+        val near = UnknownSpatialRelevance.evaluate(outside + patch(y = 1.5f, z = 2.5f), context())
+        assertEquals(2.5f, near.nearestCorridorSampleRangeM!!, .001f)
+        assertTrue(UnknownWalkingObstaclePolicy.select(mask(), first, 0, spatialEvidence = near).warningCandidate)
+        val mixed = UnknownSpatialRelevance.evaluate(outside + patch(y = 1.5f, z = 2.51f), context())
         assertTrue(mixed.nearestReliableRangeM!! < 1.2f)
-        assertEquals(1.25f, mixed.nearestCorridorSampleRangeM!!, .001f)
+        assertEquals(2.51f, mixed.nearestCorridorSampleRangeM!!, .001f)
         assertEquals("waiting_for_repeated_observation",
             UnknownWalkingObstaclePolicy.select(mask(), first, 0, spatialEvidence = mixed).reason)
         assertTrue(UnknownWalkingObstaclePolicy.select(mask(), output(), 0, spatialEvidence = mixed).warningCandidate)

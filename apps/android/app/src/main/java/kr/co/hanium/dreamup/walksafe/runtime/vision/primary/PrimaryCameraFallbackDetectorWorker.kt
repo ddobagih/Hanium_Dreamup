@@ -110,13 +110,13 @@ internal class PrimaryCameraFallbackDetectorWorker<R>(
                 return
             }
             if (!observed.result.inferenceCompleted) { denied(RecognitionStageReason.PRIMARY_NATIVE_FAILURE); return }
+            if (!freshOutput) { denied(RecognitionStageReason.DISPLAY_FINAL_EXPIRED); return }
             prepared.preferReportedInferenceDuration()
             if (observed.detectorSucceeded) {
                 val at = elapsedRealtimeMs()
                 if (!timing.observe(expectedEpoch, sourceAt, at,
                         observed.result.timing.totalMs ?: (at - observed.detectorStartedAtElapsedRealtimeMs))) return
             }
-            if (!freshOutput) return
             if (!authority.completionIsCurrent(expectedEpoch, fallbackGeneration, deliveryOwner, detectorGeneration)) {
                 denied(RecognitionStageReason.GENERATION_RETIRED)
                 return

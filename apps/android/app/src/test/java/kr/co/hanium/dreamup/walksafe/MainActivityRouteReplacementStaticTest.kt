@@ -47,7 +47,7 @@ class MainActivityRouteReplacementStaticTest {
             "currentDestination = destination"))
         assertTrue(request.contains("if (!sessionOnly && storedRouteSnapshot == null && !facts.developmentBypass)"))
         assertTrue(ReportStaticSourceInspector.appearsInOrder(request,
-            "val sessionOnly = route.provider == KAKAO_WALKING_PROVIDER",
+            "val sessionOnly = route.provider.isRelayWalkingRouteProvider",
             "val snapshotStorage = if (sessionOnly)", "ROUTE_SESSION_ONLY", "null", "else",
             "archive.submitRouteSnapshotResponseStorage("))
         assertTrue(request.contains("if (snapshotStorage == null) completeSnapshot(null)"))

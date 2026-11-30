@@ -5,7 +5,6 @@ import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteCorridorMatcher
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchQuality
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,7 +12,7 @@ import org.junit.Test
 /** S08-20, 08.txt:215-223: a request origin does not establish a walkway onto its snapped first leg. */
 class RouteNavigatorDepartureLateralSafetyRegressionTest {
     @Test
-    fun anAcceptedDepartureBesideItsRequestOriginOffersTheExistingStopAction() {
+    fun anAcceptedDepartureBesideItsRequestOriginWithholdsMovementAndLateralNarration() {
         assertBesideDeparture(shortFirstLeg = false)
     }
 
@@ -39,7 +38,7 @@ class RouteNavigatorDepartureLateralSafetyRegressionTest {
     }
 
     @Test
-    fun aFreshBesideFixReplacesReservedOrCompletedDepartureCommandsWithoutLosingTheAnchor() {
+    fun aFreshBesideFixRevokesReservedDepartureCommandsWithoutLosingTheAnchor() {
         for (completeFirst in listOf(false, true)) {
             val origin = fix(0.0)
             val navigator = navigator(origin)
@@ -56,13 +55,11 @@ class RouteNavigatorDepartureLateralSafetyRegressionTest {
             assertEquals(RouteAlignmentReason.DEPARTURE_SEGMENT, beside.routeAlignmentDiagnostic?.reason)
             assertSafe(beside)
             assertEquals(!completeFirst, beside.cancelStaleNavigationSpeech)
-            assertNotEquals(first.speechCueToken, beside.speechCueToken)
             assertFalse(navigator.reserveInstruction(first))
             assertFalse(navigator.isInstructionCurrent(first, 1_100L, facing(1_100L)))
-            assertTrue(navigator.reserveInstruction(beside))
+            assertFalse(navigator.reserveInstruction(beside))
             navigator.acknowledgeInstruction(first, 1_101L)
-            assertTrue(navigator.isInstructionCurrent(beside, 1_101L, facing(1_101L)))
-            assertEquals("guidance_in_flight", navigator.retryGuidance(1_101L, facing(1_101L))?.reason)
+            assertEquals("guidance_lateral_hold", navigator.retryGuidance(1_101L, facing(1_101L))?.reason)
         }
     }
 
@@ -76,7 +73,6 @@ class RouteNavigatorDepartureLateralSafetyRegressionTest {
                 assertEquals(RouteAlignmentReason.DEPARTURE_SEGMENT, update.routeAlignmentDiagnostic?.reason)
                 val instruction = requireNotNull(update.instruction)
                 assertTrue(instruction, instruction.contains("3시 방향으로 꺾으세요."))
-                assertFalse(instruction, instruction.contains(STOP_AND_CHECK))
                 assertFalse(instruction, instruction.contains("경로 옆으로 떨어져"))
                 assertTrue(navigator.reserveInstruction(update))
                 assertTrue(navigator.isInstructionCurrent(update, 1_001L, facing(1_001L)))
@@ -117,17 +113,13 @@ class RouteNavigatorDepartureLateralSafetyRegressionTest {
         assertEquals(RouteMatchQuality.MEDIUM, navigator.currentRouteMatch()?.quality)
         assertEquals(RouteAlignmentReason.DEPARTURE_SEGMENT, update.routeAlignmentDiagnostic?.reason)
         assertSafe(update)
-        assertTrue(navigator.reserveInstruction(update))
-        assertTrue(navigator.isInstructionCurrent(update, 1_001L, facing(1_001L)))
+        assertFalse(navigator.reserveInstruction(update))
     }
 
     private fun assertSafe(update: RouteNavigatorUpdate) {
-        val instruction = requireNotNull(update.instruction)
-        assertNoMovementCommand(instruction)
-        assertTrue(instruction, instruction.contains("현재 위치는 경로 옆으로 떨어져 있으며"))
-        assertTrue(instruction, instruction.contains("걸어갈 수 있는 통로는 확인되지 않았습니다."))
-        assertTrue(instruction, instruction.contains("다음 안내 지점에는 경로 기준 3시 방향 회전이 있습니다."))
-        assertTrue(instruction, instruction.endsWith(STOP_AND_CHECK))
+        assertEquals("guidance_lateral_hold", update.reason)
+        assertNull(update.instruction)
+        assertNull(update.speechCueToken)
         assertFalse(update.directionOnly)
         assertFalse(update.offRoute)
         assertFalse(update.shouldReroute)
@@ -165,8 +157,4 @@ class RouteNavigatorDepartureLateralSafetyRegressionTest {
         point(0.0, northM).let { TrustedLocation(it.latitude, it.longitude, accuracyM, atMs) }
 
     private fun facing(atMs: Long) = RouteFacingObservation(90.0, 5.0, atMs)
-
-    companion object {
-        private const val STOP_AND_CHECK = "잠시 멈춰 주변 보행로를 확인한 뒤 다시 안내를 요청해 주세요."
-    }
 }

@@ -2,7 +2,12 @@ package kr.co.hanium.dreamup.walksafe.navigation
 
 internal const val TMAP_WALKING_PROVIDER = "tmap_pedestrian"
 const val KAKAO_WALKING_PROVIDER = "kakao_walk"
+internal const val OSM_WALKING_PROVIDER = "osm_osrm"
 internal const val KAKAO_ACCESSIBLE_PRIORITY = "ACCESSIBLE"
+
+/** The device-check relay uses one guidance policy and session-only storage for both providers. */
+internal val String.isRelayWalkingRouteProvider: Boolean
+    get() = this == KAKAO_WALKING_PROVIDER || this == OSM_WALKING_PROVIDER
 
 data class RoutePoint(
     val latitude: Double,
@@ -25,6 +30,8 @@ data class WalkingRouteGuidePoint(
     val turnType: Int? = null,
     val pointType: String? = null,
     val facilityType: Int? = null,
+    /** Exact clock relative to the incoming path, supplied by the device-check relay. */
+    val turnClockHour: Int? = null,
 )
 
 data class WalkingRouteStep(

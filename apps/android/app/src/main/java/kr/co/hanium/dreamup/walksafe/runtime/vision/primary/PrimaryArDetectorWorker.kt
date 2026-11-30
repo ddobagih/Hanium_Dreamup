@@ -6,6 +6,7 @@ import java.util.concurrent.RejectedExecutionException
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.device.ApprovedCameraFrameQualityProfile
 import kr.co.hanium.dreamup.walksafe.device.CameraFrameQualityObservation
+import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
 import kr.co.hanium.dreamup.walksafe.inference.AndroidDetectionResult
 import kr.co.hanium.dreamup.walksafe.inference.DetectorRuntimeFailureAction
 import kr.co.hanium.dreamup.walksafe.inference.DetectorRuntimeSupervisor
@@ -66,6 +67,7 @@ internal data class PrimarySnapshotPublication(
     val visualSourceLease: InterFrameDetectionTracker.PendingSourceLease? = null,
     val reportCaptureFacts: ReportFrameCaptureFacts? = null,
     val allowOriginalCaptureOnly: Boolean = false,
+    val warningOnly: Boolean = false,
 )
 
 internal fun interface PrimarySnapshotPublisher {
@@ -150,6 +152,8 @@ internal class PrimaryArDetectorWorker<L>(
     private val elapsedRealtimeMs: () -> Long,
     private val wallTimeMs: () -> Long,
     private val consumeOwnedInput: (FrameRecognitionInput) -> OwnedYuvFrame,
+    private val supplement: ((PrimaryArDetectionWork<L>, DetectionSnapshot, () -> Boolean) -> Unit)? = null,
+    private val allowLateMeasuredWarning: Boolean = false,
 ) {
     fun submit(work: PrimaryArDetectionWork<L>) {
         var submitted = false
@@ -178,6 +182,8 @@ internal class PrimaryArDetectorWorker<L>(
 
     private fun run(work: PrimaryArDetectionWork<L>) {
         var invocation: PrimaryDetectorInvocation? = null
+        var freshOutput = false
+        var warningOnlyOutput = false
         try {
             if (!authority.frameIsCurrent(work.generation, work.epoch)) {
                 note(work, RecognitionStageReason.GENERATION_RETIRED)
@@ -215,7 +221,8 @@ internal class PrimaryArDetectorWorker<L>(
             invocation = prepared
             invocationWorker.invoke(prepared, { consumeOwnedInput(work.input) },
                 onPartial = { partial ->
-                    if (timing.observe(work.epoch, work.capturedAtElapsedRealtimeMs,
+                    if (supervisor.isCaptureFresh(work.capturedAtElapsedRealtimeMs, partial.observedAtElapsedRealtimeMs) &&
+                        timing.observe(work.epoch, work.capturedAtElapsedRealtimeMs,
                             partial.observedAtElapsedRealtimeMs, partial.inferenceLatencyMs)) {
                         publisher.publish(publication(work, partial.result, startedAt, wallTimeMs(), currentReportImage(),
                             flight = partial.flight))
@@ -223,9 +230,15 @@ internal class PrimaryArDetectorWorker<L>(
                 },
                 onNativeOutput = { output ->
                     note(work, RecognitionStageReason.PRIMARY_NATIVE_RETURNED)
-                    supervisor.onDetectorOutput(DetectorWorkClaim(work.generation, work.epoch, work.ticket),
-                        output.result, work.capturedAtElapsedRealtimeMs, output.completedAtElapsedRealtimeMs)
-                        .action == DetectorRuntimeFailureAction.SAFE_STOP
+                    val decision = supervisor.onDetectorOutput(DetectorWorkClaim(work.generation, work.epoch, work.ticket),
+                        output.result, work.capturedAtElapsedRealtimeMs, output.completedAtElapsedRealtimeMs,
+                        measuredWarningMaxAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS.takeIf {
+                            allowLateMeasuredWarning && work.frameEvidence.depthSnapshot === work.depthSnapshot &&
+                                FrameRecognitionAdmission.hasExactWarningDepth(work.frameEvidence)
+                        })
+                    freshOutput = decision.freshOutputAccepted
+                    warningOnlyOutput = decision.warningOnlyOutputAccepted
+                    decision.action == DetectorRuntimeFailureAction.SAFE_STOP
                 }, onRuntimeFailure = { timing.failure(it, work.generation, work.epoch) })
             val observed = prepared.observe()
             if (observed.admission?.detectorInvocationAllowed != true) {
@@ -236,6 +249,16 @@ internal class PrimaryArDetectorWorker<L>(
             if (observed.detectorOutputExpired) {
                 note(work, RecognitionStageReason.DISPLAY_FINAL_EXPIRED)
                 timing.failure(DetectorValidOutputExpired(), work.generation, work.epoch)
+                return
+            }
+            if (observed.result.inferenceCompleted && !freshOutput) {
+                note(work, RecognitionStageReason.DISPLAY_FINAL_EXPIRED)
+                if (warningOnlyOutput && observed.result.detections.isNotEmpty() &&
+                    authority.frameIsCurrent(work.generation, work.epoch) && authority.visualLeaseAllowsWork(work.lease)
+                ) {
+                    publisher.publish(publication(work, observed.result, startedAt,
+                        requireNotNull(observed.completedAtWallTimeMs), reportImage = null, warningOnly = true))
+                }
                 return
             }
             prepared.preferReportedInferenceDuration()
@@ -257,6 +280,9 @@ internal class PrimaryArDetectorWorker<L>(
                 if (work.frameEvidence.visualFrameKey != null && work.visualSourceLease == null) null
                 else currentReportImage(), sourceLease = work.visualSourceLease))
             if (published != null) {
+                supplement?.invoke(work, published) {
+                    authority.frameIsCurrent(work.generation, work.epoch) && authority.visualLeaseAllowsWork(work.lease)
+                }
                 if (!published.originalCaptureOnly) recording.namedCapture(work.input, published, observed.result)
                 recording.completed(PrimaryCompletedInference(work.epoch, observed.result, observed.result.timing.totalMs ?: (completedAt - startedAt)))
                 fun debugAuthorized() = !published.originalCaptureOnly && debugAllowed &&
@@ -278,15 +304,17 @@ internal class PrimaryArDetectorWorker<L>(
             releaseSource(work.visualSourceLease)
             val observed = invocation?.observe()
             completion.finish(work.ticket, observed?.detectorInvoked == true, observed?.inferenceDurationMs,
-                observed?.detectorSucceeded == true && authority.frameIsCurrent(work.generation, work.epoch))
+                freshOutput && authority.frameIsCurrent(work.generation, work.epoch))
         }
     }
 
     private fun publication(work: PrimaryArDetectionWork<L>, result: AndroidDetectionResult,
         startedAt: Long, completedAt: Long, reportImage: ByteArray?, flight: NativeDetectorFlight? = null,
-        sourceLease: InterFrameDetectionTracker.PendingSourceLease? = null) = PrimarySnapshotPublication(result,
+        sourceLease: InterFrameDetectionTracker.PendingSourceLease? = null, warningOnly: Boolean = false,
+    ) = PrimarySnapshotPublication(result,
         work.generation, work.identity, work.capturedAtWallTimeMs, startedAt, completedAt,
         work.imageWidth, work.imageHeight, reportImage, work.frameEvidence, work.epoch,
-        work.capturedAtElapsedRealtimeMs, flight, sourceLease, work.reportCaptureFacts,
-        allowOriginalCaptureOnly = flight == null && result.inferenceCompleted)
+        work.capturedAtElapsedRealtimeMs, flight, sourceLease, if (warningOnly) null else work.reportCaptureFacts,
+        allowOriginalCaptureOnly = !warningOnly && flight == null && result.inferenceCompleted,
+        warningOnly = warningOnly)
 }

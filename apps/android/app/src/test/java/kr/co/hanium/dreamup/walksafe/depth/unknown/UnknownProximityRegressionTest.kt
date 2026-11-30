@@ -17,11 +17,12 @@ class UnknownProximityRegressionTest {
     private fun token(i: Int, epoch: Long = 1L) = FastSamFrameToken(FastSamFrameToken.Source.LIVE_CAMERA,
         epoch, 10_000_000_000L + i * 250_000_000L, 10_000_000_000L + i * 250_000_000L,
         8_000_000_000L + i * 250_000_000L, 100_000_000_000L + i * 250_000_000L, "audit", 100, 100)
-    private fun mask(left: Int = 20, right: Int = 80): InstanceMask {
-        val bits = BitSet((right - left) * 60).also { it.set(0, (right - left) * 60) }
+    private fun mask(left: Int = 20, right: Int = 80, top: Int = 20, bottom: Int = 80, score: Float = .99f): InstanceMask {
+        val area = (right - left) * (bottom - top)
+        val bits = BitSet(area).also { it.set(0, area) }
         val constructor = InstanceMask::class.java.declaredConstructors.single().also { it.isAccessible = true }
-        return constructor.newInstance(100, 100, left, 20, right, 80, bits.cardinality(), 17,
-            left.toFloat(), 20f, right.toFloat(), 80f, .99f, bits) as InstanceMask
+        return constructor.newInstance(100, 100, left, top, right, bottom, bits.cardinality(), 17,
+            left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), score, bits) as InstanceMask
     }
     private fun capture(t: FastSamFrameToken, mixed: Boolean = false, noise: Boolean = false,
                         crop: Boolean = false, full: Boolean = false, repeatedRaw: Boolean = false,
@@ -198,6 +199,55 @@ class UnknownProximityRegressionTest {
         assertNull(batch(captured + 2_001L))
         assertNull(batch(now, measured.copy(validSampleCount = 0)))
         assertNull(batch(now, measured.copy(depthObservedAtMs = measured.timestampMs - 1)))
+    }
+
+    @Test fun exactFullDepthWarningAcceptsSparseConnectedReturnsButNotMissingOrMixedEvidence() {
+        val t = token(0)
+        val captured = t.capturedElapsedNs / 1_000_000L
+        val epoch = WalkRuntimeEpoch("sparse-full", 1)
+        now = captured + 1_400L
+        fun process(mm: IntArray?, depthTime: Long = t.cpuImageTimestampNs, crop: Boolean = false,
+            maskInsets: Int = 39): UnknownDepthFrameResult {
+            val snapshot = DepthFrameSnapshot(frameTimestampNs = t.cameraTimestampNs,
+                rawDepth = null, rawConfidence = null, fullDepth = mm?.let { DepthImage16(100, 100, it) },
+                cameraImageTimestampNs = t.cpuImageTimestampNs, fullDepthTimestampNs = depthTime)
+            val capture = requireNotNull(FrozenUnknownDepthCapture.freeze(t, snapshot,
+                doubleArrayOf(.01, 0.0, if (crop) .5 else 0.0, 0.0, .01, 0.0, 0.0, 0.0, 1.0), t.frameId))
+            val p = UnknownObjectDepthPipeline({ now }, maximumSourceAgeMs = 2_000L, exactCaptureProximity = true)
+            val farEdge = 100 - maskInsets
+            return p.process(capture, t, listOf(mask(maskInsets, farEdge, maskInsets, farEdge, score = .225f)), now)
+        }
+        fun batch(result: UnknownDepthFrameResult) = UnknownObjectFeedbackBatch.exactProximity(
+            t.frameId, t.cameraTimestampNs / 1_000_000L, t.capturedElapsedNs, now, epoch,
+            result.independentWarningObjectsByMaskIndex.values.toList())
+        fun patch(mm: Int) = IntArray(10_000).also { depth ->
+            for (y in 47..50) for (x in 48..51) depth[y * 100 + x] = mm
+        }
+
+        val coherent = patch(1_250)
+        val result = process(coherent)
+        assertEquals(MaskDepthEstimator.Status.UNKNOWN, result.observations.single().depth.status)
+        assertTrue(result.proximityObjects.isEmpty())
+        val warning = requireNotNull(batch(result)).outputs.single()
+        assertEquals(DepthSource.ARCORE_FULL_DEPTH, warning.source)
+        assertEquals(16, warning.validSampleCount)
+        assertEquals(1.25f, warning.riskDistanceM!!, 0f)
+        assertEquals(PROXIMITY_WARNING_MESSAGE, warning.userFacing.message)
+
+        val conflict = coherent.clone().also { depth ->
+            for (y in 54..55) for (x in 54..55) depth[y * 100 + x] = 2_000
+        }
+        val scattered = IntArray(10_000).also { depth ->
+            for (y in 41..47 step 2) for (x in 41..51 step 2) depth[y * 100 + x] = 1_250
+        }
+        for (invalid in listOf(null, IntArray(10_000), conflict, scattered)) {
+            assertTrue(process(invalid).independentWarningObjectsByMaskIndex.isEmpty())
+        }
+        assertNull(batch(process(coherent.clone().also { it[47 * 100 + 48] = 0 })))
+        assertNull(batch(process(coherent, maskInsets = 35)))
+        assertNull(batch(process(patch(2_600))))
+        assertNull(batch(process(coherent, depthTime = t.cpuImageTimestampNs - 1)))
+        assertNull(batch(process(coherent, crop = true)))
     }
 
     @Test fun partialCoverageRetainsDiagnosticsWithoutClaimingThreeMeterDisplayOrWholeMeasurements() {

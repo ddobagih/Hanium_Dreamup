@@ -55,6 +55,7 @@ internal class RouteCompassSession(
 
     private var orientationLocationOwnerActive = false
     private var lastRouteCompassStatusKey: String? = null
+    private var lastFieldCompassDiagnosticAtMs: Long? = null
     /** S08-8: the compass cause of the latest route facing lookup, passed with that observation. */
     private var latestRouteFacingUnavailableReason: RouteCompassHeadingReason? = null
     private var pendingRouteCompassRefresh: Runnable? = null
@@ -275,10 +276,11 @@ internal class RouteCompassSession(
     fun currentRouteCompassHeadingResult(nowMs: Long): RouteCompassHeadingResult? {
         latestRouteFacingUnavailableReason = null
         if (!source.headingAllowed({ tracker.available }, orientationLocationOwnerActive)
-        ) return null
+        ) return null.also { recordFieldCompassDiagnostic(nowMs, null) }
         val facing = tracker.heading(nowMs)
         val observation = facing.observation
         latestRouteFacingUnavailableReason = facing.reason
+        recordFieldCompassDiagnostic(nowMs, facing)
         val statusKey = "${facing.reason}:${observation?.source}"
         if (lastRouteCompassStatusKey != statusKey) {
             lastRouteCompassStatusKey = statusKey
@@ -297,5 +299,21 @@ internal class RouteCompassSession(
             }
         }
         return facing
+    }
+
+    private fun recordFieldCompassDiagnostic(nowMs: Long, facing: RouteCompassHeadingResult?) {
+        if (!diagnostics.guidanceFieldLogEnabled) return
+        synchronized(this) {
+            if (lastFieldCompassDiagnosticAtMs?.let { nowMs - it < 1_000L } == true) return
+            lastFieldCompassDiagnosticAtMs = nowMs
+        }
+        val observation = facing?.observation
+        val evidence = facing?.checkEvidence
+        runCatching {
+            diagnostics.log("WalkSafeNavigation", "route_compass_gate=${facing?.reason?.name ?: "SOURCE_NOT_ADMITTED"}" +
+                " tracker_available=${tracker.available} orientation_active=$orientationLocationOwnerActive" +
+                " source=${observation?.source ?: evidence?.source} sensor_quality=${observation?.sensorQuality}" +
+                " observation_present=${observation != null} rejected_check=${evidence?.rejectedCheck}")
+        }
     }
 }

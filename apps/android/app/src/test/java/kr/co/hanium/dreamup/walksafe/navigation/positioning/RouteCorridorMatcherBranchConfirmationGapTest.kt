@@ -1,11 +1,39 @@
 package kr.co.hanium.dreamup.walksafe.navigation.positioning
 
+import kr.co.hanium.dreamup.walksafe.navigation.KAKAO_BRANCH_SWITCH_MINIMUM_COST_ADVANTAGE
 import kr.co.hanium.dreamup.walksafe.navigation.RoutePoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RouteCorridorMatcherBranchConfirmationGapTest {
+    @Test
+    fun modestlyBetterKakaoBranchStillNeedsTwoConsecutiveFixes() {
+        fun point(east: Double, north: Double) = RoutePoint(north / 111_194.92664455874, east / 111_194.92664455874)
+        val route = listOf(point(0.0, 0.0), point(35.0, 0.0), point(35.0, 25.0),
+            point(0.0, 25.0), point(0.0, 6.0), point(35.0, 6.0))
+        val base = RouteCorridorMatcherConfig(progressSigmaM = 80.0, allowReverseTravel = true,
+            timeScaledProgressPrior = true)
+        fun replay(config: RouteCorridorMatcherConfig): Pair<RouteCorridorMatchResult, RouteCorridorMatchResult> {
+            val matcher = RouteCorridorMatcher(config)
+            val initial = matcher.match("parallel-return", route, FilteredRoutePosition(point(18.0, 0.0), 2.0, 1_000L))
+            assertEquals(RouteMatchReason.MATCHED, initial.reason)
+            assertEquals(0, initial.segmentIndex)
+            fun observe(at: Long) = matcher.match("parallel-return", route,
+                FilteredRoutePosition(point(18.0, 6.0), 5.0, at), previousProgressM = 75.0)
+            return observe(2_000L) to observe(3_000L)
+        }
+
+        val (before, after) = replay(base.copy(
+            branchSwitchMinimumCostAdvantage = KAKAO_BRANCH_SWITCH_MINIMUM_COST_ADVANTAGE,
+        ))
+        assertEquals(RouteMatchReason.BRANCH_SWITCH_PENDING, before.reason)
+        assertEquals(RouteMatchQuality.LOW, before.quality)
+        assertEquals(4, after.segmentIndex)
+        assertEquals(RouteMatchReason.MATCHED, after.reason)
+        assertEquals(RouteMatchReason.ACTIVE_BRANCH_RETAINED, replay(base).second.reason)
+    }
+
     @Test
     fun oldOrDifferentBranchEvidenceCannotConfirmAcrossGapButFreshSameBranchCan() {
         val route = listOf(

@@ -58,13 +58,14 @@ internal class SpeechOutputController(
         val isCurrent: () -> Boolean,
     )
     private var pendingStatusExplanation: PendingStatusExplanation? = null
-    private data class DeferredStatusExplanation(
+    private data class DeferredCommandResponse(
         val message: String,
+        val replaceableStatus: Boolean,
         val poll: Runnable,
         val retire: () -> Unit,
         val isCurrent: () -> Boolean,
     )
-    private var deferredStatusExplanation: DeferredStatusExplanation? = null
+    private var deferredCommandResponse: DeferredCommandResponse? = null
 
     private data class SpeechReadyOwner(
         val actuator: AndroidFeedbackActuator,
@@ -292,7 +293,7 @@ internal class SpeechOutputController(
         feedbackActuator = null
         pendingStatusExplanation = null
         if (pendingCommandResponseCurrent === responseCurrent) pendingCommandResponseCurrent = null
-        clearDeferredStatusExplanation()
+        clearDeferredCommandResponse()
     }
 
     fun processOfflineSpeechReady(actuator: AndroidFeedbackActuator, lifecycleGeneration: Int,
@@ -515,41 +516,46 @@ internal class SpeechOutputController(
                 pending.actuator === feedbackActuator &&
                 commandSpeechResponseCallbacks.contains(pending.token.responseId) && pending.isCurrent()
             ) return true
-            if (deferredStatusExplanation?.let { it.message == message && it.isCurrent() } == true) return true
+            if (deferredCommandResponse?.let { it.replaceableStatus && it.message == message && it.isCurrent() } == true) return true
         }
-        if (statusExplanation && hasPendingCommandResponse() &&
+        if ((statusExplanation || feedbackActuator?.isAppSpeechActive() == true) && hasPendingCommandResponse() &&
             pendingCommandResponseCurrent?.let { runCatching(it).getOrDefault(false) } != false) {
-            // Automatic state changes must not retire an unfinished command, installed-route
-            // introduction or multipart response. Keep only the newest still-owned status.
+            // Keep the speaking command and one current successor. Routine status cannot
+            // replace a waiting user response or an arrival confirmation.
+            if (coalescibleStatus && deferredCommandResponse?.replaceableStatus == false) return false
             val owner = captureCommandSpeechResponseOwner(stateSource,
                 commandSpeechResponseGeneration, lifecycleGeneration)
             val actor = feedbackActuator
-            lateinit var deferred: DeferredStatusExplanation
-            val retire = { (onRetired ?: onCancelled)?.invoke(); Unit }
+            lateinit var deferred: DeferredCommandResponse
+            val retire = { (onRetired ?: onCancelled ?: onFailed)?.invoke(); Unit }
             val current = { owner.isContextCurrent(this) && feedbackActuator === actor && additionalCurrent() }
             val poll = Runnable {
-                if (deferredStatusExplanation !== deferred) return@Runnable
+                if (deferredCommandResponse !== deferred) return@Runnable
                 val stillCurrent = current()
                 // A caller predicate may publish a newer status while checking this one.
-                if (deferredStatusExplanation !== deferred) return@Runnable
+                if (deferredCommandResponse !== deferred) return@Runnable
                 if (!stillCurrent) {
-                    deferredStatusExplanation = null
+                    deferredCommandResponse = null
                     deferred.retire()
                 } else if (hasPendingCommandResponse()) {
                     scheduler.postReadiness(deferred.poll, 100L)
                 } else {
-                    deferredStatusExplanation = null
+                    deferredCommandResponse = null
                     speakCommandResponse(message, preparingInput, onCompleted, onFailed,
                         statusExplanation, onCancelled, stateSource, additionalCurrent, onRetired,
                         nativeParts, registerInstalledStartRetirement)
                 }
             }
-            deferred = DeferredStatusExplanation(message, poll, retire, current)
-            clearDeferredStatusExplanation()
-            deferredStatusExplanation = deferred
+            deferred = DeferredCommandResponse(message, coalescibleStatus, poll, retire, current)
+            val previous = deferredCommandResponse
+            deferredCommandResponse = deferred
             scheduler.postReadiness(poll, 100L)
             registerInstalledStartRetirement?.invoke {
-                if (deferredStatusExplanation === deferred) clearDeferredStatusExplanation()
+                if (deferredCommandResponse === deferred) clearDeferredCommandResponse()
+            }
+            previous?.let {
+                scheduler.removeReadiness(it.poll)
+                it.retire()
             }
             return true
         }
@@ -610,7 +616,7 @@ internal class SpeechOutputController(
         )
         // A new response replaces waiting state information explicitly. An automatic terminal
         // of the previous response only resolves that old response; it cannot retire this status.
-        clearDeferredStatusExplanation()
+        clearDeferredCommandResponse()
         // Retired owners clean up only their own request after the replacement is installed.
         retiredCallbacks.forEach { callback -> scheduler.postRetired { callback() } }
         presentation.refreshVoiceControls()
@@ -673,7 +679,7 @@ internal class SpeechOutputController(
                 speechInitializing = actuator.isSpeechInitializing(),
                 nowMs = scheduler.elapsedRealtimeMs(),
                 // Waiting behind a real sentence is not an engine initialization timeout.
-                deadlineMs = if (statusExplanation && !actuator.isSpeechInitializing()) Long.MAX_VALUE
+                deadlineMs = if (!actuator.isSpeechInitializing()) Long.MAX_VALUE
                     else readinessDeadlineMs,
             )) {
                 CommandSpeechReadiness.WAITING -> {
@@ -724,9 +730,8 @@ internal class SpeechOutputController(
                 failed()
                 return false
             }
-            // Status describes a persistent condition; let the current sentence finish. Keep
-            // the original response/actor/currentness lease instead of queuing stale native TTS.
-            if (statusExplanation && actuator.isAppSpeechActive()) {
+            // Leave the current native sentence intact. Revalidate this owner before retrying.
+            if (actuator.isAppSpeechActive()) {
                 waitForCurrentReadiness()
                 return true
             }
@@ -756,9 +761,8 @@ internal class SpeechOutputController(
                     failed = { if (partTerminal.compareAndSet(false, true)) failed() },
                     cancelled = { if (partTerminal.compareAndSet(false, true)) cancelled() },
                     deferToCurrentSpeech = statusExplanation)
-                // A risk/navigation owner may arrive between the idle check and admission.
-                // No native registration was accepted, so preserve this response and retry.
-                if (dispatch == NavigationSpeechDispatchResult.SUPPRESSED && statusExplanation &&
+                // A warning/navigation owner may arrive between the idle check and admission.
+                if (dispatch == NavigationSpeechDispatchResult.SUPPRESSED &&
                     responseCurrent() && feedbackActuator === actuator && actuator.isAppSpeechActive()) {
                     partTerminal.set(true)
                     dispatchAttempted = false
@@ -1083,7 +1087,7 @@ internal class SpeechOutputController(
     }
 
     fun cancelCommandSpeechResponse(cancelDialogs: Boolean = true) {
-        clearDeferredStatusExplanation()
+        clearDeferredCommandResponse()
         commandSpeechTracker.retirePending()
         clearCommandSpeechReadyContinuation()
         input.cancelDeferredInput()
@@ -1099,9 +1103,9 @@ internal class SpeechOutputController(
         retiredCallbacks.forEach { callback -> scheduler.postRetired { callback() } }
     }
 
-    private fun clearDeferredStatusExplanation() {
-        val pending = deferredStatusExplanation ?: return
-        deferredStatusExplanation = null
+    private fun clearDeferredCommandResponse() {
+        val pending = deferredCommandResponse ?: return
+        deferredCommandResponse = null
         scheduler.removeReadiness(pending.poll)
         pending.retire()
     }

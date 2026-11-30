@@ -17,6 +17,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.KAKAO_ACCESSIBLE_PRIORITY
 import kr.co.hanium.dreamup.walksafe.navigation.KAKAO_WALKING_PROVIDER
 import kr.co.hanium.dreamup.walksafe.navigation.LocationTrustPolicy
 import kr.co.hanium.dreamup.walksafe.navigation.NavigationBackendErrorKind
+import kr.co.hanium.dreamup.walksafe.navigation.OSM_WALKING_PROVIDER
 import kr.co.hanium.dreamup.walksafe.navigation.PendingExplicitRouteStart
 import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorDecisionToken
 import kr.co.hanium.dreamup.walksafe.navigation.RouteNavigatorUpdate
@@ -31,6 +32,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.WalkingRoute
 import kr.co.hanium.dreamup.walksafe.navigation.WalkingRouteRequest
 import kr.co.hanium.dreamup.walksafe.navigation.classifyNavigationBackendFailure
 import kr.co.hanium.dreamup.walksafe.navigation.formatDestinationDistance
+import kr.co.hanium.dreamup.walksafe.navigation.isRelayWalkingRouteProvider
 import kr.co.hanium.dreamup.walksafe.navigation.routeScopeDisclosureKo
 import kr.co.hanium.dreamup.walksafe.navigation.routeStartAnnouncementKo
 import kr.co.hanium.dreamup.walksafe.network.AndroidNavigationCancellation
@@ -292,7 +294,11 @@ internal class RouteAcquisitionController(
     fun resetProviderFailureCount() = tmapFailureGuard.reset()
 
     private val routeNavigator get() = run.navigator
-    private val routeProviderLabel get() = if (backend.routeProvider == KAKAO_WALKING_PROVIDER) "카카오 도보" else "TMAP"
+    private val routeProviderLabel get() = when (backend.routeProvider) {
+        KAKAO_WALKING_PROVIDER -> "카카오 도보"
+        OSM_WALKING_PROVIDER -> "OpenStreetMap 도보"
+        else -> "TMAP"
+    }
     private var currentDestination: RoutePoint?
         get() = run.destination
         set(value) { run.selectDestination(value) }
@@ -1732,8 +1738,8 @@ internal class RouteAcquisitionController(
             }
             return true
         }
-        presentation.navigationStatus(if (backend.routeProvider == KAKAO_WALKING_PROVIDER) {
-            "navigation=route_requesting reason=$reason provider=$KAKAO_WALKING_PROVIDER priority=$KAKAO_ACCESSIBLE_PRIORITY"
+        presentation.navigationStatus(if (backend.routeProvider.isRelayWalkingRouteProvider) {
+            "navigation=route_requesting reason=$reason provider=${backend.routeProvider} priority=$KAKAO_ACCESSIBLE_PRIORITY"
         } else {
             "navigation=route_requesting reason=$reason priority=STAIR_AVOID"
         })
@@ -1984,9 +1990,9 @@ internal class RouteAcquisitionController(
                                     }
                                 }
                         }
-                        val sessionOnly = route.provider == KAKAO_WALKING_PROVIDER
+                        val sessionOnly = route.provider.isRelayWalkingRouteProvider
                         val snapshotStorage = if (sessionOnly) {
-                            // Retain the walk's ownership and purge fences without submitting Kakao data to I/O.
+                            // Retain the walk's ownership and purge fences without submitting relay data to I/O.
                             effects.recordStage("ROUTE_SESSION_ONLY")
                             null
                         } else {
@@ -2083,7 +2089,7 @@ internal class RouteAcquisitionController(
                                 effects.recordStage("ROUTE_INSTALLED")
                                 presentation.updateRouteButton()
                                 presentation.navigationStatus(if (sessionOnly) {
-                                    "navigation=route_ready provider=$KAKAO_WALKING_PROVIDER storage=session_only"
+                                    "navigation=route_ready provider=${route.provider} storage=session_only"
                                 } else {
                                     "navigation=route_ready distance=${route.summary.distanceM}m priority=${route.priority}"
                                 })

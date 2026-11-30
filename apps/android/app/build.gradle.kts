@@ -177,6 +177,14 @@ val debugPostLoginDeviceCheckRequired =
 val debugGuidanceStartBypass =
     providers.gradleProperty("walksafe.guidanceStartBypass").orNull == "true"
 val debugKakaoMapTest = providers.gradleProperty("walksafe.kakaoMapTest").orNull == "true"
+val debugKakaoOsmRouting = when (providers.gradleProperty("walksafe.kakaoOsmRouting").orNull) {
+    null, "false" -> false
+    "true" -> true
+    else -> error("walksafe.kakaoOsmRouting must be true or false")
+}
+require(!debugKakaoOsmRouting || debugKakaoMapTest) {
+    "walksafe.kakaoOsmRouting requires walksafe.kakaoMapTest=true"
+}
 require(!debugKakaoMapTest || (verifiedReleaseGatewayOrigin != null && debugPostLoginDeviceCheckRequired &&
     !debugGuidanceStartBypass && !developmentQuickStart && !developmentTrainingAudioAdvance)) {
     "The Kakao map test requires a pinned HTTPS Gateway, device check and normal training."
@@ -502,6 +510,7 @@ android {
         buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
         buildConfigField("String", "WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE", "\"cpu\"")
         buildConfigField("String", "KAKAO_NAVIGATION_ORIGIN", "\"\"")
+        buildConfigField("boolean", "WALKSAFE_KAKAO_OSM_ROUTING", "false")
         buildConfigField("String", "WALKSAFE_PRODUCT_ROLE", "\"USER\"")
         buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "$reportQueueEnabled")
         buildConfigField(
@@ -558,6 +567,7 @@ android {
                 manifestPlaceholders["walkmateLabel"] = "Walkmate 카카오 기기점검"
                 signingConfig = kakaoMapTestSigning
                 buildConfigField("String", "KAKAO_NAVIGATION_ORIGIN", "\"https://walksafe-remote.taild99a98.ts.net:9443\"")
+                buildConfigField("boolean", "WALKSAFE_KAKAO_OSM_ROUTING", "$debugKakaoOsmRouting")
             }
             if (developmentReportQueue && !reportQueueEnabled) {
                 // Local development only; reserve 16 MiB beyond automatic storage for explicit reports.
@@ -949,6 +959,7 @@ dependencies {
     implementation("com.google.ai.edge.litert:litert-gpu-api:1.4.0")
     implementation("com.alphacephei:vosk-android:0.3.75")
     implementation("org.opencv:opencv:4.13.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.0")
 
     testImplementation("junit:junit:4.13.2")
     // JVM email contract tests use real ICU; this dependency is never packaged in the APK.
@@ -974,7 +985,7 @@ tasks.register("verifyReleaseBuildConfigIsolation") {
             val fields = generated.fields.associateBy { it.name }
             listOf("DEBUG", "DEVELOPMENT_QUICK_START", "WALKSAFE_REPORT_QUEUE_ENABLED",
                 "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE",
-                "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS").forEach { name ->
+                "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "WALKSAFE_KAKAO_OSM_ROUTING").forEach { name ->
                 check(!fields.getValue(name).getBoolean(null)) { "Release unexpectedly enables $name" }
             }
             check(fields.getValue("WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE").get(null) == "cpu")

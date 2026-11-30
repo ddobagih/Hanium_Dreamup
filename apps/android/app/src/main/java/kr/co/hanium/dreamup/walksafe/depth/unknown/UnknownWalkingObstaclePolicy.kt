@@ -5,6 +5,7 @@ import kr.co.hanium.dreamup.walksafe.depth.BinaryImageMask
 import kr.co.hanium.dreamup.walksafe.depth.DepthAvailability
 import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
+import kr.co.hanium.dreamup.walksafe.feedback.outsideDemoWarningRange
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -48,7 +49,7 @@ object UnknownWalkingObstaclePolicy {
         val distance = maxOf(surfaceRange, corridorSample)
         if (distance > 3f) return hide("outside_near_obstacle_range")
         val repeated = output != null && output.trackAgeFrames >= 2 && output.trackStableMs >= 250L
-        if (!repeated && distance > 1.2f) return hide("waiting_for_repeated_observation")
+        if (!repeated && distance.outsideDemoWarningRange()) return hide("waiting_for_repeated_observation")
         // Visible extent cannot prove harmlessness: retain small, low, thin and head-height surfaces.
         return UnknownObstacleSelection(true, true, if (spatialEvidence?.disposition == UnknownSpatialDisposition.CORRIDOR_OBSTACLE)
             spatialEvidence.reason else "forward_near_obstacle_candidate")

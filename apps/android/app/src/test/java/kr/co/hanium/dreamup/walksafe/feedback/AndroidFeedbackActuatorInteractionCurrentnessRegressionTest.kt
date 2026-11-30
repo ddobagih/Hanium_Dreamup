@@ -27,7 +27,7 @@ class AndroidFeedbackActuatorInteractionCurrentnessRegressionTest {
             InteractionStartFixture().use { f ->
                 assertEquals(NavigationSpeechDispatchResult.ACCEPTED, f.dispatch(home))
                 val id = f.runtime.spoken.single().id
-                assertEquals(TextToSpeech.QUEUE_FLUSH, f.runtime.spoken.single().queueMode)
+                assertEquals(TextToSpeech.QUEUE_ADD, f.runtime.spoken.single().queueMode)
                 f.changeSource(change)
                 f.runtime.start(id)
                 assertEquals("home=$home source=$change", 1, f.events.cancelled)

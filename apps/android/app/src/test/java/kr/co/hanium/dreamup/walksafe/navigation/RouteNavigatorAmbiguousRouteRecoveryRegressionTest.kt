@@ -164,6 +164,40 @@ class RouteNavigatorAmbiguousRouteRecoveryRegressionTest {
         assertNull(nav.pendingDecisionToken())
     }
 
+    @Test fun relayRoutesKeepQualifiedLowProgressOnAnOrderedCurveWithoutRepeatingTheBranchHold() {
+        fun arc(degrees: Int, radius: Double = 60.0): RoutePoint {
+            val radians = Math.toRadians(degrees.toDouble())
+            return RoutePoint((60.0 - radius * kotlin.math.cos(radians)) / 111_194.92664455874,
+                radius * kotlin.math.sin(radians) / 111_194.92664455874)
+        }
+        val route = WalkingRoute("ACCESSIBLE", WalkingRouteSummary(94, 60),
+            (0..90 step 2).map { arc(it) }, emptyList(), provider = KAKAO_WALKING_PROVIDER)
+        fun replay(provider: String): List<String> {
+            val nav = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true)).apply {
+                setRoute(route.copy(provider = provider))
+            }
+            return (1..65 step 2).mapIndexed { index, degrees ->
+                val point = arc(degrees, if (index == 0) 60.0 else 63.2)
+                val at = 1_000L + index * 1_000L
+                val fix = TrustedLocation(point.latitude, point.longitude, 2f, at)
+                val update = nav.update(fix, at, false)
+                assertFalse(update.arrived)
+                assertFalse(update.offRoute)
+                if (provider != TMAP_WALKING_PROVIDER) {
+                    val match = nav.currentAcceptedRouteMatchFor(at)
+                    assertNotNull("degrees=$degrees mode=${update.reason}", match)
+                    assertEquals(if (index == 0) RouteMatchQuality.HIGH else RouteMatchQuality.LOW, match?.quality)
+                    assertEquals(Math.toRadians(degrees.toDouble()) * 60.0, requireNotNull(match?.geometricProgressM), 1.0)
+                }
+                update.reason
+            }
+        }
+
+        assertFalse("guidance_branch_stabilizing" in replay(KAKAO_WALKING_PROVIDER))
+        assertFalse("guidance_branch_stabilizing" in replay(OSM_WALKING_PROVIDER))
+        assertTrue("The prior TMAP policy is unchanged", "guidance_branch_stabilizing" in replay(TMAP_WALKING_PROVIDER))
+    }
+
     @Test fun recoveryCannotJumpToANearbyParallelReturnLeg() {
         val nav = navigator(); nav.update(midpoint, 1_000L, false)
         val first = normalLocation(2_000L)

@@ -263,10 +263,12 @@ class AndroidFeedbackActuatorMessageFamilyBudgetTest {
     }
 
     @Test
-    fun priorityReplacementExternalTakeoverAndCloseReleaseTheBudgetRegistration() {
+    fun completedSpeechExternalTakeoverAndCloseReleaseTheBudgetRegistration() {
         Fixture().use { f ->
             assertTrue(f.actor.speakAdvisory("정보", 5_000L, { true }))
             val advisory = f.runtime.spoken.last().id
+            f.runtime.start(advisory)
+            f.runtime.done(advisory)
             assertEquals(NavigationSpeechDispatchResult.ACCEPTED, f.actor.speakNavigation("길안내".repeat(200)))
             assertEquals(1, f.budgets().size)
             assertEquals(30_000L, f.budgets().values.single())

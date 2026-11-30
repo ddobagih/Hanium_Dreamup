@@ -4,6 +4,7 @@ import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
 import kr.co.hanium.dreamup.walksafe.feedback.SelectedMeasuredWarning
 
+/** The original projection in viewport fractions; a resize only changes its pixel rendering. */
 internal data class RecognitionWarningBox(
     val rect: RectNorm,
     val model: SelectedMeasuredWarning.Model,

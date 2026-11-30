@@ -2,6 +2,8 @@ package kr.co.hanium.dreamup.walksafe.navigation
 
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.HorizontalUncertaintyKind
+import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchQuality
+import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchReason
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -40,9 +42,85 @@ class RouteNavigatorUnconfirmedDestinationAccessRegressionTest {
     }
 
     @Test fun shortenedKakaoRouteConfirmsAtGuidanceEndWithoutReachingThePoi() {
+        assertArrivalAtRouteEnd(KAKAO_WALKING_PROVIDER)
+    }
+
+    @Test fun osmRouteConfirmsAtTheReturnedGuidanceEndWithoutReachingThePoi() {
+        assertArrivalAtRouteEnd(OSM_WALKING_PROVIDER)
+    }
+
+    @Test fun lowTerminalMatchWithForwardApproachOffersAccessNoticeThenConfirms() {
+        val nav = relayTerminalNavigator()
+        assertFalse(terminalSample(nav, 191.0, 1_000L).arrivalCandidate)
+        assertFalse(terminalSample(nav, 194.0, 2_000L).arrivalCandidate)
+        val terminal = terminalSample(nav, 200.0, 3_000L)
+        assertEquals(RouteMatchQuality.LOW, nav.currentRouteMatch()?.quality)
+        assertEquals(RouteMatchReason.LOW_CONFIDENCE, nav.currentRouteMatch()?.reason)
+        assertEquals(RouteAlignmentReason.NEAR_ROUTE_END, terminal.routeAlignmentDiagnostic?.reason)
+        assertTrue(terminal.instruction.orEmpty().contains("안내 종점 부근입니다"))
+        assertFalse(requireNotNull(terminal.speechCueToken).requiresFacingEvidence)
+        assertFalse(terminal.arrivalCandidate)
+        assertFalse(terminalSample(nav, 200.0, 4_000L).arrivalCandidate)
+        val confirmed = terminalSample(nav, 200.0, 5_000L)
+        assertTrue(confirmed.arrivalCandidate)
+        assertTrue(confirmed.instruction.orEmpty().contains("안내 경로의 끝에 도착했습니다"))
+    }
+
+    @Test fun stationaryLowFixesAtTheEndpointCannotStartAutomaticArrival() {
+        val nav = relayTerminalNavigator()
+        for (at in 1_000L..6_000L step 1_000L) {
+            val terminal = terminalSample(nav, 200.0, at)
+            assertEquals(RouteMatchQuality.LOW, nav.currentRouteMatch()?.quality)
+            assertFalse(terminal.arrivalCandidate)
+            assertTrue(nav.arrivalDiagnosticLine(terminal.reason, at).contains("reason=route_match_unverified"))
+        }
+        assertTrue(nav.nearbyArrivalConfirmationAvailable(6_000L))
+    }
+
+    @Test fun rawAndFilteredFixesMustKeepAgreeingThroughTheArrivalDwell() {
+        val nav = relayTerminalNavigator()
+        terminalSample(nav, 191.0, 1_000L)
+        terminalSample(nav, 194.0, 2_000L)
+        val drifted = terminalSample(nav, 194.0, 3_000L, filteredEastM = 190.0)
+        assertTrue(nav.arrivalDiagnosticLine(drifted.reason, 3_000L).contains("reason=filtered_destination_outside_radius"))
+        assertFalse(terminalSample(nav, 200.0, 4_000L, rawEastM = 190.0).arrivalCandidate)
+        // Four seconds have passed since the first qualified sample; the broken sequence cannot count.
+        assertFalse(terminalSample(nav, 200.0, 6_000L).arrivalCandidate)
+    }
+
+    @Test fun lowTerminalApproachDoesNotBypassAnUnpassedCrosswalk() {
+        val nav = relayTerminalNavigator(
+            WalkingRouteGuidePoint(0, point(193.0), null, 193, 7, turnType = 211),
+        )
+        terminalSample(nav, 191.0, 1_000L)
+        terminalSample(nav, 194.0, 2_000L)
+        for (at in 3_000L..7_000L step 1_000L) {
+            val terminal = terminalSample(nav, 200.0, at)
+            assertFalse(terminal.arrivalCandidate)
+            assertTrue(nav.arrivalDiagnosticLine(terminal.reason, at).contains("reason=protected_guide_pending"))
+            assertFalse(terminal.instruction.orEmpty().contains("안내 종점 부근입니다"))
+        }
+    }
+
+    private fun relayTerminalNavigator(vararg guides: WalkingRouteGuidePoint) =
+        RouteNavigator(RouteNavigatorConfig(guidanceIntervalMs = 0L, routeGuideVicinityEnabled = true)).apply {
+            val endMarker = WalkingRouteGuidePoint(guides.size, point(200.0), null, 200, 0, turnType = 201)
+            setRoute(route().copy(provider = OSM_WALKING_PROVIDER, guidePoints = guides.toList() + endMarker),
+                destination = point(240.0), announceStartSummary = false)
+        }
+
+    private fun terminalSample(
+        nav: RouteNavigator, eastM: Double, at: Long, rawEastM: Double = eastM, filteredEastM: Double = eastM,
+    ): RouteNavigatorUpdate {
+        val north = 7.0 / 111_194.92664455874
+        return nav.update(fix(rawEastM, at).copy(latitude = north), at, false,
+            filteredPosition = FilteredRoutePosition(point(filteredEastM).copy(latitude = north), 3.0, at,
+                uncertaintyKind = HorizontalUncertaintyKind.FILTER_MAX_AXIS_SIGMA))
+    }
+
+    private fun assertArrivalAtRouteEnd(provider: String) {
         val nav = RouteNavigator(RouteNavigatorConfig(maximumProgressAdvanceM = 40.0, guidanceIntervalMs = 0L))
-        val kakao = route().copy(provider = KAKAO_WALKING_PROVIDER)
-        nav.setRoute(kakao, destination = point(240.0), origin = fix(0.0, 0L))
+        nav.setRoute(route().copy(provider = provider), destination = point(240.0), origin = fix(0.0, 0L))
         walk(nav)
         assertFalse(sample(nav, 190.0, 61_000L).arrivalCandidate)
         assertTrue(nav.nearbyArrivalConfirmationAvailable(61_000L))

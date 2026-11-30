@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.runtime.vision.frame
 
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
+import kr.co.hanium.dreamup.walksafe.runtime.DetectionFrameEvidence
 
 internal object FrameRecognitionAdmission {
     fun matchesDepth(
@@ -25,6 +26,13 @@ internal object FrameRecognitionAdmission {
         snapshot: DepthFrameSnapshot,
     ): Boolean = matchesDepth(cameraTimestampNs, frameId, snapshot) &&
         (snapshot.hasMetricRawDepth || snapshot.hasFreshFullDepth)
+
+    fun hasExactWarningDepth(evidence: DetectionFrameEvidence): Boolean {
+        val depth = evidence.depthSnapshot
+        return evidence.navigationActive && evidence.frameId > 0L &&
+            evidence.frameId == depth.frameTimestampNs && evidence.depthMapper?.frameId == evidence.frameId &&
+            (depth.hasFreshFullDepth || depth.hasFreshMetricRawDepth)
+    }
 
     fun metricSampleCount(
         cameraTimestampNs: Long?,

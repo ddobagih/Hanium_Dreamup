@@ -58,6 +58,35 @@ class RouteCorridorMatcherConnectedBranchTest {
     }
 
     @Test
+    fun advancingAcrossShortRunsCanConfirmButNotAcrossGapBacktrackOrUnreachableJump() {
+        val radius = 60.0
+        val route = (0..45).map { arcPoint(radius, it * 2.0) }
+        fun replay(
+            firstAt: Long, nextAt: Long, nextAngle: Double,
+            ordered: Boolean = true, navigationOnly: Boolean = false,
+        ): RouteCorridorMatchResult {
+            val matcher = RouteCorridorMatcher(RouteCorridorMatcherConfig(progressSigmaM = 80.0,
+                allowReverseTravel = true, timeScaledProgressPrior = true, orderedBranchContinuity = ordered))
+            fun step(angle: Double, at: Long, coarse: Boolean = false) =
+                matcher.match("arc", route, FilteredRoutePosition(arcPoint(radius, angle), 1.0, at, navigationOnly = coarse))
+            assertEquals(RouteMatchReason.MATCHED, step(1.0, 1_000L).reason)
+            assertEquals(RouteMatchReason.BRANCH_SWITCH_PENDING, step(43.0, firstAt).reason)
+            assertEquals(RouteMatchReason.STALE_SAMPLE, step(43.0, firstAt).reason)
+            return step(nextAngle, nextAt, navigationOnly)
+        }
+        val next = replay(21_000L, 22_000L, 47.0)
+        assertEquals(RouteMatchReason.MATCHED, next.reason)
+        assertEquals(23, next.segmentIndex)
+        listOf(
+            replay(21_000L, 22_000L, 47.0, ordered = false),
+            replay(21_000L, 22_000L, 47.0, navigationOnly = true),
+            replay(21_000L, 26_001L, 47.0),
+            replay(21_000L, 22_000L, 39.0),
+            replay(2_000L, 3_000L, 47.0),
+        ).forEach { assertEquals(RouteMatchReason.BRANCH_SWITCH_PENDING, it.reason) }
+    }
+
+    @Test
     fun farApartPiecesOfADenseLoopStillCompete() {
         val loop = (0..720).map { step ->
             val angle = Math.toRadians(step * 0.5)

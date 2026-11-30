@@ -39,10 +39,10 @@ class ObstacleRecognitionLogTest {
         assertEquals(4, lines.drop(7).map { it.field("streak_id") }.toSet().size)
     }
 
-    @Test fun fastSamKeepsLowScoresForDecodingAndDiagnosticsButNotWalkingObstacles() {
+    @Test fun fastSamSendsA225ScoreMaskThroughTheDecoderToWalkingAndDiagnostics() {
         val channels = FastSamDecoder.ANCHORS
         val detections = FloatArray(channels * FastSamDecoder.CHANNELS)
-        listOf(.25f, .26f, .40f, .41f).forEachIndexed { anchor, score ->
+        listOf(.199f, .20f, .225f, .31f).forEachIndexed { anchor, score ->
             detections[anchor] = .2f + .2f * anchor
             detections[channels + anchor] = .5f
             detections[2 * channels + anchor] = .12f
@@ -53,18 +53,34 @@ class ObstacleRecognitionLogTest {
         val proto = FastSamDecoder.PROTO_SIZE
         val masks = FastSamDecoder().decode(detections,
             FloatArray(proto * proto * FastSamDecoder.MASK_CHANNELS) { 1f }, 64, 64).instances()
-        assertEquals(setOf(.26f, .40f, .41f), masks.map { it.score() }.toSet())
         val walking = walkingObstacleMasks(masks)
-        assertEquals(.41f, walking.single().score(), .00001f)
+        assertEquals(setOf(.225f, .31f), walking.map { it.score() }.toSet())
         assertSame(walking, walkingObstacleMasks(walking))
         val lines = mutableListOf<String>()
         val log = ObstacleRecognitionLog({ lines += it }, "AR")
         val token = FastSamFrameToken(FastSamFrameToken.Source.LIVE_CAMERA, 1, 10, 10, 10, 100_000_000,
             "camera", 64, 64)
         log.fastSam(1, token, masks)
-        assertEquals(3, lines.size)
-        assertEquals(setOf("0", "1", "2"), lines.map { it.field("mask_index") }.toSet())
+        assertEquals(2, lines.size)
+        assertEquals(setOf("0", "1"), lines.map { it.field("mask_index") }.toSet())
         assertTrue(lines.all { it.field("class") == null && it.field("model") == "FASTSAM" })
+    }
+
+    @Test fun fastSamWalkingScoreDoesNotDependOnMaskShapeOrCandidateCount() {
+        val stride = FastSamDecoder.ANCHORS
+        val detections = FloatArray(stride * FastSamDecoder.CHANNELS)
+        for (i in 0..5) {
+            detections[i] = .1f + .16f * i
+            detections[stride + i] = .5f
+            detections[2 * stride + i] = if (i == 4) .23f else .055f
+            detections[3 * stride + i] = if (i == 4) .055f else .45f
+            detections[4 * stride + i] = if (i == 5) .75f else .25f - .01f * i
+            detections[5 * stride + i] = 1f
+        }
+        val proto = FastSamDecoder.PROTO_SIZE
+        val masks = FastSamDecoder().decode(detections,
+            FloatArray(proto * proto * FastSamDecoder.MASK_CHANNELS) { 1f }, 128, 128).instances()
+        assertEquals(listOf(5, 0, 1, 2, 3, 4), walkingObstacleMasks(masks).map { it.anchorIndex() })
     }
 
     @Test fun measuredConfidenceDistinguishesZeroFromMissingOrPredictedRanges() {

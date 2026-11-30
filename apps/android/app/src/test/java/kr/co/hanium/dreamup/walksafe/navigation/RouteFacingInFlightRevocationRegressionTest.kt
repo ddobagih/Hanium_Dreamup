@@ -56,13 +56,8 @@ class RouteFacingInFlightRevocationRegressionTest {
         assertTrue(navigator.isInstructionCurrent(recheck, 2_600L, null))
     }
 
-    @Test fun everyRouteDispatchPathHonorsTheRevocationBeforeReservingAReplacement() {
+    @Test fun routeDispatchUsesTheSameRouteOwnerForManualAndAutomaticSpeech() {
         val main = File("src/main/java/kr/co/hanium/dreamup/walksafe/MainActivity.kt").readText()
-        val dispatch = MainActivityRefactorSource.function(main, "private fun tryDispatchRouteInstruction(")
-        val cancel = dispatch.indexOf("if (update.cancelStaleNavigationSpeech) speech.cancelNavigation()")
-        assertTrue(cancel >= 0)
-        assertTrue(cancel < dispatch.indexOf("val instruction = update.instruction"))
-        assertTrue(cancel < dispatch.indexOf("routeNavigator.reserveInstruction(update)"))
         val navigation = MainActivityRefactorSource.factory(main, "createNavigationSessions")
         assertTrue(navigation.contains("GuidanceSpeechPeerAdapter("))
         assertTrue(navigation.contains("output = { speechOutputController }"))

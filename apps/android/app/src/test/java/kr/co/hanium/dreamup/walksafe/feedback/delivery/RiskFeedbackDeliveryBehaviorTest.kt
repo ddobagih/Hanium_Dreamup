@@ -410,6 +410,35 @@ class RiskFeedbackDeliveryBehaviorTest {
         }
     }
 
+    @Test fun temporarilyBlockedFastSamVibrationRetriesOnceAfterValidatedSpeechStart() {
+        val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true), traceEnabled = true)
+        f.runtime.ready()
+        f.runtime.acceptsVibration = true
+        val batch = f.exactFastSamBatch()
+        f.unknownBatches = listOf(batch)
+        val scope = FeedbackRejectionProducerScope(batch.sourceEpoch, 4, 7, 9)
+        val receipt = Any()
+        f.currentReceipt = receipt
+        f.controller.rememberSpeechReadyRiskInput(deliveryFrame(emptyList()), false, false,
+            { f.currentReceipt === receipt }, { true }, sourceReceipt = receipt)
+        f.runtime.onSpeak = { f.measuredScopeCurrent = false }
+        f.controller.reevaluateIndependentMeasuredRisk(batch, f.generation, f.runtime.now, scope) { true }
+        assertEquals(1, f.runtime.spoken.size)
+        val speech = f.runtime.spoken.single()
+        assertEquals(PROXIMITY_WARNING_MESSAGE, speech.message)
+        assertEquals(0, f.runtime.vibrationCalls)
+        assertTrue(f.warningTrace.toString(),
+            f.warningTrace.any { "stage=haptic reason=SOURCE_INVALID_AT_VIBRATION" in it })
+
+        f.measuredScopeCurrent = true
+        f.runtime.start(speech.id)
+        f.runtime.start(speech.id)
+        f.runtime.done(speech.id)
+        assertEquals(1, f.runtime.vibrationCalls)
+        assertTrue(f.warningTrace.any { "stage=haptic_at_validated_start reason=obstacle_vibration_requested" in it })
+        assertTrue(f.events.contains("risk_feedback_emitted"))
+    }
+
     @Test fun renderReplacementRetryCannotReviveExpiredWithdrawnOrUnsafeFastSamCapture() {
         for (invalidate in listOf("deadline", "withdrawn", "device")) {
             val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true))

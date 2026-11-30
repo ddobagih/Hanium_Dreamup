@@ -853,6 +853,30 @@ class AuthorityPostLoginDeviceCheckSavedResultsTest {
         }
     }
 
+    @Test fun explicitRetryStartsANewCheckAfterTheOldWorkerIsProvenAbsentWithoutRestart() {
+        val old = DeviceCheckAuthorityCoreTest.Fixture().also { it.pair() }
+        val observer = ProcessReadObserver().apply { result = DeviceCheckProcessObservation.UNKNOWN }
+        SettlementFixture(initialRead = false, observer = observer).use { f ->
+            f.io.text = requireNotNull(old.io.text)
+            val blocked = DeviceCheckAuthorityRead.Blocked("native_recovery_required")
+            assertEquals(blocked, f.saved.refresh(f.resultBinding()).toCompletableFuture().get(2, TimeUnit.SECONDS))
+            observer.result = DeviceCheckProcessObservation.SAME_PROCESS
+            assertEquals(blocked, f.saved.prepareExplicitRetry(f.resultBinding()).toCompletableFuture().get(2, TimeUnit.SECONDS))
+            assertFalse(f.saved.mayBeginAttempt())
+            assertEquals(0, f.io.writes.get())
+
+            observer.result = DeviceCheckProcessObservation.ABSENT
+            assertEquals(DeviceCheckAuthorityRead.NeedsCheck("RECOVERED_PROCESS_ABSENT"),
+                f.saved.prepareExplicitRetry(f.resultBinding()).toCompletableFuture().get(2, TimeUnit.SECONDS))
+            assertTrue(f.saved.mayBeginAttempt())
+            val started = f.saved.beginAttemptAsync(f.checkBinding(), f.resultBinding(), 1200, 301200)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS)
+            assertTrue(started is DeviceCheckAuthorityOutcome.Committed)
+            assertEquals("RECOVERED_PROCESS_ABSENT",
+                requireNotNull(DeviceCheckAuthorityCodec.decode(f.io.text)).cohorts.single().release)
+        }
+    }
+
     @Test fun explicitRetryCannotClearAnUncertainWriter() {
         ReadRecoveryFixture().use { f ->
             f.saved.refresh(f.resultBinding()).toCompletableFuture().get(2, TimeUnit.SECONDS)

@@ -17,6 +17,7 @@ import kr.co.hanium.dreamup.walksafe.navigation.RouteSpeechCueToken
 import kr.co.hanium.dreamup.walksafe.navigation.TrustedLocation
 import kr.co.hanium.dreamup.walksafe.navigation.NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE
 import kr.co.hanium.dreamup.walksafe.navigation.UNVERIFIED_ROUTE_JOIN_MESSAGE
+import kr.co.hanium.dreamup.walksafe.navigation.WALKING_DIRECTION_GUIDANCE
 import kr.co.hanium.dreamup.walksafe.navigation.dispatchRouteInstructionSpeech
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.EnuPositionCovariance
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition
@@ -113,6 +114,7 @@ internal class RouteGuidanceController(
     interface Diagnostics {
         val debug: Boolean
         val arrivalLogEnabled: Boolean get() = false
+        val guidanceFieldLogEnabled: Boolean get() = false
         val recording: Boolean
         fun log(tag: String, message: String)
         fun record(event: String, values: Map<String, Any?>)
@@ -186,6 +188,8 @@ internal class RouteGuidanceController(
     private var lastRouteAlignmentDiagnosticAtMs = 0L
     private var lastTurnDecision: Map<String, Any?>? = null
     private var lastTurnDecisionAtMs = 0L
+    private var lastFieldFixDiagnosticAtMs: Long? = null
+    private var lastFieldRetryDiagnosticAtMs: Long? = null
     private var pendingRouteRecoverySpeech: RouteRecoverySpeech? = null
     private var routeGuidanceResumePending = false
     private val decisionSpeech = RouteDecisionSpeechCoordinator(speech, callbacks) {
@@ -519,6 +523,7 @@ internal class RouteGuidanceController(
         if (diagnostics.arrivalLogEnabled && update.reason != "location_sample_duplicate") {
             diagnostics.log("WalkSafeArrival", routeNavigator.arrivalDiagnosticLine(update.reason, nowMs))
         }
+        if (update.reason != "location_sample_duplicate") recordFieldGuidance(update, nowMs, compass, fixEvaluation = true)
         recordRouteAlignmentDiagnostic(update, facing, location.accuracyM, nowMs)
         recordTurnDecision(update, nowMs)
         if (update.reason == "arrival_confirmation_required" &&
@@ -633,6 +638,18 @@ internal class RouteGuidanceController(
         if (diagnostics.recording) diagnostics.record("route_turn_decision", values)
     }
 
+    private fun recordFieldGuidance(update: RouteNavigatorUpdate, nowMs: Long,
+        compass: RouteCompassHeadingResult?, fixEvaluation: Boolean) {
+        if (!diagnostics.guidanceFieldLogEnabled) return
+        val previous = if (fixEvaluation) lastFieldFixDiagnosticAtMs else lastFieldRetryDiagnosticAtMs
+        if (previous != null && nowMs - previous < 1_000L) return
+        if (fixEvaluation) lastFieldFixDiagnosticAtMs = nowMs else lastFieldRetryDiagnosticAtMs = nowMs
+        runCatching {
+            diagnostics.log("WalkSafeNavigation", "route_gate ${routeNavigator.guidanceFieldLine(update, nowMs, fixEvaluation)}" +
+                " compass_result=${compass?.reason}")
+        }
+    }
+
     private fun recordRouteSpeech(cue: RouteSpeechCueToken?, stage: String, reason: String? = null) {
         if (cue == null || (!diagnostics.debug && !diagnostics.recording)) return
         val values = RouteGuidanceDiagnostics.speechLifecycle(cue, stage, elapsedRealtimeMs(), reason)
@@ -687,7 +704,6 @@ internal class RouteGuidanceController(
         retryAdmittedNavigationSpeech(nowMs, epoch, compass ?: compassInput.heading(nowMs),
             firstBadAtMs) { update, currentEpoch, observation ->
             if (publishInstruction) tryDispatchRouteInstruction(update, currentEpoch, observation)
-            else if (update.cancelStaleNavigationSpeech) speech.cancelNavigation()
         }
     }
 
@@ -724,6 +740,7 @@ internal class RouteGuidanceController(
             facingUnavailableReason = compass?.reason,
         ) else routeNavigator.retryGuidance(snapshotNowMs, compass?.observation, compass?.reason, firstBadAtMs))
         if (update == null) return
+        recordFieldGuidance(update, snapshotNowMs, compass, fixEvaluation = false)
         if (holdRouteInstructionsForStartAnnouncement(
                 initialJoinPending = routeNavigator.isWaitingForInitialRouteJoin(),
                 routeUpdate = update,
@@ -766,9 +783,8 @@ internal class RouteGuidanceController(
         compass: RouteCompassHeadingResult? = null,
     ) {
         if (update.userDecisionRequired) return
-        // Manual and retry updates skip applyRouteDeviationSafetyUpdate; a revoked in-flight
-        // relative-direction sentence must still stop before any replacement is dispatched.
-        if (update.cancelStaleNavigationSpeech) speech.cancelNavigation()
+        // Geometry can revoke the next cue, not preempt a sentence already owned by the
+        // engine. START still validates the cue.
         val instruction = update.instruction
         recheckNotices.drain(allowRecovery = instruction == null)
         if (instruction == null) {
@@ -801,6 +817,7 @@ internal class RouteGuidanceController(
         val compassRevision = compassInput.revision
         val token = update.speechCueToken
         val routeRelative = token?.let { it.isMappedTurn && !it.requiresFacingEvidence } == true
+        val requiresCompass = token?.requiresFacingEvidence != false
         val protectedTurn = routeRelative && token?.isCrosswalkApproach == false
         val requestGeneration = scope.requestGeneration
         val lifecycleGeneration = scope.feedbackGeneration
@@ -816,8 +833,11 @@ internal class RouteGuidanceController(
             return
         }
         // Manual next-direction dispatch does not pass through the location/intro hold above.
-        installedRouteStartSpeechCoordinator.preemptForVerifiedApproach {
+        if (installedRouteStartSpeechCoordinator.holdVerifiedApproach {
             isVerifiedTurnApproach(update, expectedWalkEpoch)
+        }) {
+            scheduleNavigationSpeechRetry()
+            return
         }
         if (recheckNotices.active || speech.busy() ||
             !speech.canSpeakNavigation(elapsedRealtimeMs())
@@ -847,11 +867,14 @@ internal class RouteGuidanceController(
                 val queryAtMs = elapsedRealtimeMs()
                 val ownerCurrent = positioningOwnerCurrent() &&
                     isRouteSpeechCurrent(expectedWalkEpoch, requestGeneration, lifecycleGeneration)
-                val compassOwned = !routeRelative && ownerCurrent &&
+                val compassOwned = requiresCompass && ownerCurrent &&
                     !compassInput.invalidationPending && compassInput.revision == compassRevision
-                val facing = if (compassOwned) compassInput.facing(queryAtMs) else null
+                // Walking-direction speech has no compass lease. A live recovered heading may
+                // still veto a queued fallback before native playback starts.
+                val facing = if (compassOwned || (ownerCurrent && update.reason == WALKING_DIRECTION_GUIDANCE))
+                    compassInput.facing(queryAtMs) else null
                 val nowMs = maxOf(queryAtMs, elapsedRealtimeMs())
-                var current = (compassOwned || (routeRelative && ownerCurrent)) &&
+                var current = ownerCurrent && (!requiresCompass || compassOwned) &&
                     routeNavigator.isInstructionCurrent(update, nowMs, facing)
                 if (!current && compassOwned &&
                     routeNavigator.prepareRetainedDirectionStart(update, nowMs, facing)
@@ -1063,7 +1086,8 @@ internal class RouteGuidanceController(
             }
             return true
         }
-        if (update.cancelStaleNavigationSpeech) {
+        // Confirmed deviation is a safety stop; transient rematching is not preemption.
+        if (update.cancelStaleNavigationSpeech && update.pendingUserDecision == RouteNavigatorUserDecision.REROUTE) {
             recordRouteSpeech(update.revokedSpeechCueToken, "CANCEL_REQUESTED", update.reason)
             speech.cancelNavigation()
         }

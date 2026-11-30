@@ -84,6 +84,15 @@ internal class CapturedUnknownSpatialSupport(
             }
         }
     }
+    private val fullScene by lazy {
+        val projector = projector("ARCORE_FULL_DEPTH") ?: return@lazy emptyList()
+        val step = ceil(sqrt(projector.size / 4_096.0)).toInt().coerceAtLeast(1)
+        buildList {
+            for (y in 0 until projector.height step step) for (x in 0 until projector.width step step) {
+                projector.point(y * projector.width + x)?.let(::add)
+            }
+        }
+    }
 
     fun points(result: MaskDepthEstimator.Result, mask: BinaryImageMask? = null): List<CalibratedUnknownPoint> =
         pointCache.getOrPut(result to mask) { readPoints(result, mask) }
@@ -203,6 +212,47 @@ internal class CapturedUnknownSpatialSupport(
             camera, camera.gravityUpInAnchor, capture.frameTimestampMs, true, true, travelVelocity), scene)
     }
 
+    fun confirmsFullDepthFloor(result: MaskDepthEstimator.Result, mask: BinaryImageMask): Boolean {
+        val camera = pose ?: return false
+        val up = camera.gravityUpInAnchor?.takeIf { abs(it.norm() - 1f) <= .01f }?.normalized() ?: return false
+        if (result.source != "ARCORE_FULL_DEPTH" || !result.newDepthInformation ||
+            result.depthTimestampNs != capture.token.cpuImageTimestampNs
+        ) return false
+        val projector = projector("ARCORE_FULL_DEPTH") ?: return false
+        val candidates = points(result, mask)
+        if (candidates.size < 8) return false
+        val origin = Vec3(camera.positionX, camera.positionY, camera.positionZ)
+        fun height(point: CalibratedUnknownPoint) = (point.pointInAnchor - origin).dot(up)
+        val initialHeight = candidates.first().let(::height)
+        if (-initialHeight !in 1.1f..2.2f ||
+            candidates.any { !UnknownSpatialRelevance.agreesWithFloor(height(it), initialHeight) }
+        ) return false
+        // Require adjacent real scene samples outside the silhouette. Do not promote the Full
+        // projector's nominal quality to Raw confidence or infer a plane from the mask alone.
+        val context = UnknownSpatialContext(camera, up, capture.frameTimestampMs, true, true, travelVelocity)
+        if (!UnknownSpatialRelevance.corroboratesFullDepthGround(candidates.map { it.spatial() }, context,
+                fullScene.asSequence().filterNot { mask.contains(it.imageX, it.imageY) }.map { it.spatial() },
+                initialHeight)
+        ) return false
+        // The estimator erodes the mask and trims range outliers. Inspect every mapped mask
+        // pixel before vetoing so a low curb or thin tip cannot vanish with those outliers.
+        var covered = 0
+        var measured = 0
+        var low = initialHeight
+        var high = initialHeight
+        for (index in 0 until projector.size) {
+            val image = projector.imagePoint(index) ?: continue
+            if (!mask.contains(image.first, image.second)) continue
+            covered++
+            val height = projector.point(index)?.let(::height) ?: continue
+            low = minOf(low, height)
+            high = maxOf(high, height)
+            if (!UnknownSpatialRelevance.agreesWithFloor(high, low)) return false
+            measured++
+        }
+        return measured >= 8 && measured * 10 >= covered * 9
+    }
+
     private fun projector(source: String): Projector? = projectors.getOrPut(source) {
         val camera = pose ?: return@getOrPut null
         val full = source == "ARCORE_FULL_DEPTH"
@@ -245,7 +295,7 @@ internal class CapturedUnknownSpatialSupport(
             val image = imageCoordinates(index) ?: return null
             val z = (depth.millimeters[index].toInt() and 0xffff) / 1_000f
             if (z !in .10f..15f) return null
-            // Full has no per-pixel confidence. It can establish range, not the strong floor/side veto.
+            // Full has no per-pixel confidence. Only the separate connected-ground proof can veto it.
             val quality = if (full) .60f else ((confidence?.values?.get(index)?.toInt() ?: return null) and 0xff) / 255f
             if (quality < minimumConfidence) return null
             val point = pose.objectCenterInAnchor(Point2((image.first / calibration.imageWidth).toFloat(),

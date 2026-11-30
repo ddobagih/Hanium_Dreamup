@@ -31,6 +31,7 @@ import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import kr.co.hanium.dreamup.walksafe.depth.ArCoreFrameProvider
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
+import kr.co.hanium.dreamup.walksafe.depth.DepthMeasurementRejection
 import kr.co.hanium.dreamup.walksafe.depth.FullDepthTiming
 import kr.co.hanium.dreamup.walksafe.depth.fullDepthDiagnostic
 import kr.co.hanium.dreamup.walksafe.depth.ImageSize
@@ -1303,33 +1304,34 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 "admitted=${stats?.admitted ?: 0} decoded=${stats?.completed ?: 0} delivered=${stats?.cpuPostCompleted ?: 0}"
                         }
                         yoloRecognitionLog?.yolo(geometryId, frameId, capturedMs, result.detections)
+                        val sampleDepth = SystemClock.elapsedRealtime() - lastNoticeMs > 2_000L
+                        val depthRejections = if (sampleDepth) mutableMapOf<Int, DepthMeasurementRejection>() else null
+                        val homeFullEstimates = if (fullPrimaryResult && result.detections.isNotEmpty())
+                            mutableMapOf<Int, Float>() else null
                         val outputs = if (mapper != null && tracking == "TRACKING") {
                             val primaryPipeline = primary.forGeometry(geometryId)
-                            primary.sourceGate.qualify(capturedSnapshot)?.let { qualified -> primaryPipeline.process(
-                                snapshot = qualified, frameId = frameId, timestampMs = frameId / 1_000_000L,
-                                detections = result.detections, detectionSequenceId = frameId,
-                                detectionCompleted = !result.partial, mapper = mapper, mapperFrameId = mapper.frameId,
-                                imageQuarterTurns = turns,
-                            ) } ?: emptyList()
+                            if (fullPrimaryResult) primary.sourceGate.measure(primaryPipeline, capturedSnapshot, result.detections,
+                                mapper, mapper.frameId, turns, capturedMs, depthRejections, homeFullEstimates) else emptyList()
                         } else { primary.reset(); emptyList() }
+                        val depthByDetection = cameraTestDepthByDetection(outputs, frameId, result.detections.size)
                         val presentationRegions = ArrayList<CameraObjectPresentation.Region>(result.detections.size)
-                        val mapped = result.detections.map { item ->
+                        val mapped = result.detections.mapIndexed { index, item ->
                             val rect = item.bboxNorm
                             val corners = listOf(point(view, rect.x, rect.y),
                                 point(view, rect.x + rect.width, rect.y),
                                 point(view, rect.x, rect.y + rect.height),
                                 point(view, rect.x + rect.width, rect.y + rect.height))
-                            val output = outputs.firstOrNull { it.className == item.className && it.bboxNorm == rect }
+                            val output = depthByDetection?.get(index)
                             presentationRegions.add(CameraObjectPresentation.Region(rect, output?.trackId,
                                 output.trustedPresentationDistanceM(), item.detectionConfidence))
-                            val label = HomeCameraCaptions.yolo(item.className, output)
+                            val label = HomeCameraCaptions.yolo(item.className, output, homeFullEstimates?.get(index))
                             DebugBboxOverlayView.DebugOverlayBox(RectF(corners.minOf { it.first },
                                 corners.minOf { it.second }, corners.maxOf { it.first }, corners.maxOf { it.second }),
-                                label, false, item.className)
+                                label, false, item.className, trackKey = output?.trackId)
                         }
                         val presentationCapture = CameraObjectPresentation.Capture(epoch, frameId, capturedMs, geometryId)
                         val now = SystemClock.elapsedRealtime()
-                        if (now - lastNoticeMs > 2000) {
+                        if (sampleDepth) {
                             lastNoticeMs = now
                             Log.i("WalkSafeCameraTest", "inferenceMs=${result.timing.modelInferenceMs} objects=${mapped.size} meanLuma=$meanLuma tracking=$tracking/$trackingFailure depthError=${capture.depthError?.javaClass?.simpleName} " +
                                 "delegate=${runtime.activeDelegate} orientation=${turns * 90} raw=${snapshot.hasMetricRawDepth} full=${snapshot.hasFullDepth} " +
@@ -1337,7 +1339,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                 "${snapshot.fullDepthDiagnostic(capture.fullDepthTiming)} " +
                                 (capture.fullDepthTiming?.let { cameraFullDepthTimingDiagnostic(it) } ?: "Full 요청 없음") +
                                 " classes=${result.detections.asSequence().take(4).joinToString { "${it.className}:${it.detectionConfidence}" }}" +
-                                " depth=${outputs.depthDiagnostics()}")
+                                " depth=${outputs.depthDiagnostics()} depth_rejected=$depthRejections home_full_estimates=${homeFullEstimates.orEmpty()}")
                         }
                         runOnUiThread {
                             if (foreground && epoch == generation && trackingGeometryGeneration == unknownGeometryGeneration.get() &&
@@ -1623,7 +1625,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         val completedMs = SystemClock.elapsedRealtime()
         val cameraEpoch = WalkRuntimeEpoch("local-camera-test", capture.epoch.toLong())
         val allOutputs = processed.objects + processed.proximityObjects
-        logFastSamCamera(lastFastSamDepthLogMs) { "fastsam_depth frame=${result.token.frameId} ${allOutputs.depthDiagnostics()}" }
         val admitted = capture.feedbackPolicy.admit(
             outputs = allOutputs,
             sourceFrameId = result.token.frameId,
@@ -1634,12 +1635,19 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             currentEpoch = cameraEpoch.takeIf { unknownCaptureLive(capture) && capture.trackingFlight.accepts },
             nowElapsedRealtimeMs = completedMs,
         )
-        val candidates = processed.observations.filter { it.walkingSelection?.show == true }
         // Rank display patches and separate measured warnings together, then apply the display cap.
         val presentationCapture = CameraObjectPresentation.Capture(capture.epoch, result.token.frameId,
             result.token.capturedElapsedNs / 1_000_000L, result.token.geometryId)
-        val scene = CameraScenePresentation.prepareUnknown(presentationCapture, candidates, allOutputs,
+        val scene = CameraScenePresentation.prepareUnknown(presentationCapture, processed.observations, allOutputs,
             admitted?.outputs ?: emptyList(), capture.view, compactHomeCaptions = true)
+        logFastSamCamera(lastFastSamDepthLogMs) {
+            val withoutRange = processed.observations.asSequence()
+                .filter { CameraUnknownObservation.distanceM(it) == null }
+                .groupingBy { it.suppressionReason ?: it.depth.reason }.eachCount()
+            val partial = scene.selected.count { it.partialFullDistanceM != null }
+            "fastsam_depth frame=${result.token.frameId} ${allOutputs.depthDiagnostics()} " +
+                "mask_distance_rejected=$withoutRange home_partial_estimates=$partial"
+        }
         runOnUiThread {
             if (unknownCaptureLive(capture) && capture.trackingFlight.accepts) {
                 val publishedOverlay = UnknownOverlay(scene, capture.trackingScope)

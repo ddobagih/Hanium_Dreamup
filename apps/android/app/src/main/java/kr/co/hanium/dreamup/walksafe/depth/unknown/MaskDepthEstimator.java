@@ -152,6 +152,12 @@ public final class MaskDepthEstimator {
         int depthPixelIndexAt(int offset) { return depthPixelIndices[offset]; }
         /** Actual robust support only; diagnostic geometry, never a new sampling rule. */
         public int[] inlierDepthPixelIndices() { return inlierDepthPixelIndices.clone(); }
+        boolean hasAxialInlierSupport(int minimumSamples,int depthHeight) {
+            if(inlierPixels<minimumSamples)return false;
+            BitSet unseen=new BitSet(depthWidth*depthHeight);
+            for(int pixel:inlierDepthPixelIndices)unseen.set(pixel);
+            return hasAxialSupport(unseen,depthWidth,depthHeight,minimumSamples);
+        }
         public double[] inlierImageCentroid() { return inlierImageCentroid == null ? null : inlierImageCentroid.clone(); }
         public Double axialIqrM() { return axialIqrM; }
         public List<SupportedLayer> nearerLayers() { return nearerLayers; }
@@ -532,7 +538,21 @@ public final class MaskDepthEstimator {
     private boolean coherentNearTopology(int[] pixels,int width,int height,int minimumSamples) {
         BitSet membership=new BitSet(width*height);
         for(int pixel:pixels)membership.set(pixel);
-        BitSet unseen=(BitSet)membership.clone();
+        if(hasAxialSupport((BitSet)membership.clone(),width,height,minimumSamples))return true;
+        // An isolated thin junction is still coherent foreground. Adjacent branches with
+        // only corner contacts form the unsupported grid; a tiny axial core cannot launder it.
+        for(int pixel:pixels){
+            if(!cornerOnlyBranch(pixel,membership,width,height))continue;
+            int x=pixel%width,y=pixel/width;
+            for(int dy=-1;dy<=1;dy+=2)for(int dx=-1;dx<=1;dx+=2){
+                int nx=x+dx,ny=y+dy;
+                if(nx>=0&&nx<width&&ny>=0&&ny<height&&membership.get(ny*width+nx)&&
+                    cornerOnlyBranch(ny*width+nx,membership,width,height))return false;
+            }
+        }
+        return true;
+    }
+    private static boolean hasAxialSupport(BitSet unseen,int width,int height,int minimumSamples) {
         int[] queue=new int[minimumSamples];
         for(int seed=unseen.nextSetBit(0);seed>=0;seed=unseen.nextSetBit(seed+1)){
             int head=0,tail=1;queue[0]=seed;unseen.clear(seed);
@@ -553,18 +573,7 @@ public final class MaskDepthEstimator {
                 }
             }
         }
-        // An isolated thin junction is still coherent foreground. Adjacent branches with
-        // only corner contacts form the unsupported grid; a tiny axial core cannot launder it.
-        for(int pixel:pixels){
-            if(!cornerOnlyBranch(pixel,membership,width,height))continue;
-            int x=pixel%width,y=pixel/width;
-            for(int dy=-1;dy<=1;dy+=2)for(int dx=-1;dx<=1;dx+=2){
-                int nx=x+dx,ny=y+dy;
-                if(nx>=0&&nx<width&&ny>=0&&ny<height&&membership.get(ny*width+nx)&&
-                    cornerOnlyBranch(ny*width+nx,membership,width,height))return false;
-            }
-        }
-        return true;
+        return false;
     }
     private static boolean cornerOnlyBranch(int pixel,BitSet membership,int width,int height) {
         int x=pixel%width,y=pixel/width;

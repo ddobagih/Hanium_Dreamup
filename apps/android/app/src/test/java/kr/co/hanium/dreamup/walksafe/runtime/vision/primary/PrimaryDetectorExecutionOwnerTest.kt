@@ -240,6 +240,23 @@ class PrimaryDetectorExecutionOwnerTest {
         assertTrue(f.owner.nativeWorkBlocked())
     }
 
+    @Test fun longerWatchdogAllowsOneSlowReturnButStillFencesHangingNativeWork() {
+        val f = Fixture(nativeStallBudgetMs = 2_000L)
+        val first = requireNotNull(f.owner.beginNativeFlight(f.epoch, 4))
+        f.now = 1_200L
+        f.owner.completeNativeFlight(first)
+        first.timeout.run()
+        assertTrue(f.stalls.isEmpty())
+        assertFalse(f.owner.nativeWorkBlocked())
+        val second = requireNotNull(f.owner.beginNativeFlight(f.epoch, 4))
+        f.now = 3_200L
+        second.timeout.run()
+        assertFalse(f.owner.publishNativeIfCurrent(second) { error("expired native flight published") })
+        f.owner.completeNativeFlight(second)
+        assertEquals(listOf(f.epoch to 4), f.stalls)
+        assertTrue(f.owner.nativeWorkBlocked())
+    }
+
     @Test fun failedNativeTimerAdmissionCompletesTheTicketWithoutStartingASdkFlight() {
         val f = Fixture()
         f.scheduler.accept = false
@@ -880,7 +897,7 @@ class PrimaryDetectorExecutionOwnerTest {
         assertEquals(listOf("retain", "metadata", "verify"), f.events)
     }
 
-    private class Fixture {
+    private class Fixture(nativeStallBudgetMs: Long = 800L) {
         val lock = Any()
         val lane = Lane()
         val tuning = Lane()
@@ -898,7 +915,8 @@ class PrimaryDetectorExecutionOwnerTest {
         val owner = PrimaryDetectorExecutionOwner(lock, lane, tuning,
             { clockReads += 1; now }, scheduler,
             { events += "reject"; reject }, { events += "auxiliary"; auxiliary },
-            { drops += 1 }, { e, g -> stalls += e to g }, { if (queueMainDispatch) dispatched += it else it() })
+            { drops += 1 }, { e, g -> stalls += e to g }, { if (queueMainDispatch) dispatched += it else it() },
+            nativeStallBudgetMs = nativeStallBudgetMs)
     }
     private fun retirement(actual: CompletableFuture<VisionReleaseReceipt>) = VisionRetirementSnapshot(
         VisionCohortLease("c".repeat(64), "foreground", 1L), actual)
