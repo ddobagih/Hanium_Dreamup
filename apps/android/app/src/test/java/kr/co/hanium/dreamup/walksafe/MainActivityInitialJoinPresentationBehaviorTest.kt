@@ -94,7 +94,19 @@ class MainActivityInitialJoinPresentationBehaviorTest {
         assertTrue(f.display().outputRunning)
     }
 
-    private class Fixture(observeOffRoute: Boolean = true) {
+    @Test
+    fun aWalkingReferenceDoesNotPresentAnUnjoinedRouteAsReady() {
+        val f = Fixture(observeOffRoute = false, provider = KAKAO_WALKING_PROVIDER)
+        repeat(8) { f.walkBeside(50.0 + 1.3 * it) }
+        val actual = f.display()
+        assertFalse(actual.outputRunning)
+        assertTrue(actual.preparationRunning)
+        assertEquals("현재 보행 방향을 안내하고 있습니다. 경로 연결은 확인 중입니다.", actual.unavailableReasonKo)
+        assertTrue(f.navigator.isWaitingForInitialRouteJoin())
+        assertTrue(f.display(trusted = false).unavailableReasonKo.orEmpty().contains("정확한 현재 위치"))
+    }
+
+    private class Fixture(observeOffRoute: Boolean = true, provider: String = TMAP_WALKING_PROVIDER) {
         val main = MainActivity()
         var now = 1_000L
         val navigator = field("routeNavigator") as RouteNavigator
@@ -103,7 +115,7 @@ class MainActivityInitialJoinPresentationBehaviorTest {
         init {
             val route = WalkingRoute("TEST", WalkingRouteSummary(200, 200),
                 listOf(point(0.0), point(100.0), destination),
-                listOf(WalkingRouteGuidePoint(0, point(100.0), null, 100, 100, turnType = 13)))
+                listOf(WalkingRouteGuidePoint(0, point(100.0), null, 100, 100, turnType = 13)), provider = provider)
             navigator.setRoute(route, destination = destination, origin = origin, waitForInitialRouteJoin = true,
                 announceStartSummary = false)
             if (observeOffRoute) navigator.update(origin, now, false,
@@ -125,6 +137,13 @@ class MainActivityInitialJoinPresentationBehaviorTest {
             assertFalse(navigator.isWaitingForInitialRouteJoin())
             set("latestTmapOnRoute", true)
         }
+        fun walkBeside(eastM: Double) {
+            now += 1_000L
+            val here = point(eastM, 22.0)
+            navigator.update(TrustedLocation(here.latitude, here.longitude, 3f, now), now, false,
+                filteredPosition = FilteredRoutePosition(here, 3.0, now))
+        }
+
         fun display(collection: Boolean = true, trusted: Boolean = true) = main.currentRouteGuidanceDisplayInput(
             runtimeActive = true,
             collectionAllowsWork = { collection },

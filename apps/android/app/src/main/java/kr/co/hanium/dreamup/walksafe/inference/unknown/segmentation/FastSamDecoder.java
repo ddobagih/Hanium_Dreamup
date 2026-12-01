@@ -1,6 +1,7 @@
 package kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.List;
@@ -12,7 +13,7 @@ public final class FastSamDecoder {
     public static final int PROTO_SIZE = 192, MASK_CHANNELS = 32, MAX_DETECTIONS = 100;
     /** Empty masks may refill the result, with bounded extra CPU work on mobile hardware. */
     private static final int MAX_MASK_ATTEMPTS = MAX_DETECTIONS * 2;
-    public static final float CONFIDENCE = .20f, NMS_IOU = .7f;
+    public static final float CONFIDENCE = .45f, NMS_IOU = .7f;
     private static final float FROZEN_RESEARCH_CONFIDENCE = .25f;
 
     private static final class Candidate {
@@ -34,6 +35,150 @@ public final class FastSamDecoder {
 
     record ResearchPool(List<InstanceMask> masks, int rawCount, int rgbCount) {}
 
+    record BudgetPool(List<InstanceMask> masks, int[] inspectedIndices, int attempted) {
+        BudgetPool {
+            masks = List.copyOf(masks);
+            inspectedIndices = inspectedIndices.clone();
+        }
+
+        @Override public int[] inspectedIndices() { return inspectedIndices.clone(); }
+    }
+
+    /** Per-frame context. The caller must keep the borrowed tensors unchanged until inspection completes. */
+    BudgetContext budgetContext(float[] detections, float[] prototypes, int width, int height) {
+        validate(detections, prototypes, width, height);
+        return new BudgetContext(detections, prototypes, width, height);
+    }
+
+    static final class BudgetContext {
+        private static final int HIGH_LIMIT = 200, LOW_LIMIT = 300, DECODE_BUDGET = 12, REFINE_BUDGET = 8;
+        private final float[] detections, prototypes;
+        private final int width, height, margin;
+        private final List<Candidate> candidates;
+        private final MaskWorkspace workspace;
+        // Zero = not in the high selection; -1 = selected but empty; positive = high index + 1.
+        private final short[] highIndices = new short[ANCHORS];
+        private final ResearchPool base;
+
+        private BudgetContext(float[] detections, float[] prototypes, int width, int height) {
+            this.detections = detections;
+            this.prototypes = prototypes;
+            this.width = width;
+            this.height = height;
+            margin = Math.max(1, roundEven(Math.max(width, height) / (double) PROTO_SIZE));
+            workspace = new MaskWorkspace(width, height);
+            candidates = candidates(detections, .05f);
+            List<Candidate> selected = select(FROZEN_RESEARCH_CONFIDENCE, HIGH_LIMIT);
+            List<InstanceMask> masks = new ArrayList<>(selected.size());
+            int rawCount = 0;
+            for (int visited = 0; visited < selected.size(); visited++) {
+                Candidate candidate = selected.get(visited);
+                InstanceMask mask = decodeMask(candidate);
+                if (mask == null) {
+                    highIndices[candidate.anchor] = -1;
+                    continue;
+                }
+                masks.add(mask);
+                highIndices[candidate.anchor] = (short) masks.size();
+                if (visited < MAX_DETECTIONS) rawCount++;
+            }
+            base = new ResearchPool(List.copyOf(masks), rawCount, masks.size());
+        }
+
+        ResearchPool base() { return base; }
+
+        /** Ownership is given in the unchanged high-mask index space. */
+        BudgetPool inspect(BitSet owned, ResearchSamAssets.Forest priority) {
+            Candidate[] ranked = new Candidate[DECODE_BUDGET];
+            double[] ranks = new double[DECODE_BUDGET];
+            float[] row = new float[44];
+            int rankCount = 0;
+            for (Candidate candidate : select(.05f, LOW_LIMIT)) {
+                int index = highIndices[candidate.anchor];
+                if (index > 0 && owned.get(index - 1)) continue;
+                rawFeatures(candidate, row);
+                double score = priority.predict(row);
+                // Keep only the top budget, with ties left in their original NMS order.
+                int slot = rankCount;
+                while (slot > 0 && score > ranks[slot - 1]) slot--;
+                if (slot == DECODE_BUDGET) continue;
+                rankCount = Math.min(rankCount + 1, DECODE_BUDGET);
+                int shift = rankCount - slot - 1;
+                if (shift > 0) {
+                    System.arraycopy(ranked, slot, ranked, slot + 1, shift);
+                    System.arraycopy(ranks, slot, ranks, slot + 1, shift);
+                }
+                ranked[slot] = candidate;
+                ranks[slot] = score;
+            }
+            List<InstanceMask> masks = new ArrayList<>(base.rgbCount + REFINE_BUDGET);
+            masks.addAll(base.masks);
+            int[] inspected = new int[REFINE_BUDGET];
+            int successful = 0, attempted = 0;
+            while (attempted < rankCount && successful < REFINE_BUDGET) {
+                Candidate candidate = ranked[attempted++];
+                int index = highIndices[candidate.anchor];
+                if (index < 0) continue;
+                if (index == 0) {
+                    InstanceMask mask = decodeMask(candidate);
+                    if (mask == null) continue;
+                    index = masks.size() + 1;
+                    masks.add(mask);
+                }
+                inspected[successful++] = index - 1;
+            }
+            return new BudgetPool(masks, Arrays.copyOf(inspected, successful), attempted);
+        }
+
+        private List<Candidate> select(float confidence, int limit) {
+            List<Candidate> selected = new ArrayList<>(limit);
+            candidates:
+            for (Candidate candidate : candidates) {
+                if (selected.size() == limit || !(candidate.score > confidence)) break;
+                for (Candidate accepted : selected)
+                    if (!(iou(candidate, accepted) <= NMS_IOU)) continue candidates;
+                selected.add(candidate);
+            }
+            return selected;
+        }
+
+        private InstanceMask decodeMask(Candidate candidate) {
+            workspace.box(candidate);
+            workspace.crop();
+            if (workspace.emptyRoi() || !workspace.loadCoefficients(detections, candidate.anchor)) return null;
+            workspace.project(prototypes);
+            BitSet bits = workspace.interpolate();
+            return workspace.area == 0 ? null : tightMask(bits, workspace.area, candidate, width, height,
+                workspace.roiLeft, workspace.roiTop, workspace.roiRight, workspace.roiBottom);
+        }
+
+        private void rawFeatures(Candidate candidate, float[] row) {
+            workspace.box(candidate);
+            float l = workspace.left, t = workspace.top, r = workspace.right, b = workspace.bottom;
+            row[0] = candidate.score;
+            row[1] = (float) (l / (double) width);
+            row[2] = (float) (t / (double) height);
+            row[3] = (float) (r / (double) width);
+            row[4] = (float) (b / (double) height);
+            row[5] = (float) ((l + r) / (2.0 * width));
+            row[6] = (float) ((t + b) / (2.0 * height));
+            double aspect = Math.log(Math.max(1.0, r - l) / Math.max(1.0, b - t));
+            row[7] = (float) Math.max(-4.0, Math.min(aspect, 4.0));
+            row[8] = l <= margin ? 1f : 0f;
+            row[9] = t <= margin ? 1f : 0f;
+            row[10] = r >= width - margin ? 1f : 0f;
+            row[11] = b >= height - margin ? 1f : 0f;
+            float normSquared = 0f;
+            for (int ch = 0; ch < MASK_CHANNELS; ch++) {
+                float c = detections[(ch + 5) * ANCHORS + candidate.anchor];
+                row[12 + ch] = c;
+                normSquared += c * c;
+            }
+            float norm = Math.max(1e-8f, (float) Math.sqrt(normSquared));
+            for (int ch = 12; ch < row.length; ch++) row[ch] /= norm;
+        }
+    }
+
     ResearchPool decodeResearch(float[] detections, float[] prototypes, int width, int height) {
         int[] prefixes = new int[2];
         var decoded = decode(detections, prototypes, width, height, prefixes);
@@ -46,40 +191,10 @@ public final class FastSamDecoder {
         int limit = research ? 300 : MAX_DETECTIONS;
         float confidence = research ? .05f : CONFIDENCE;
         long begin = System.nanoTime();
-        FastSamModelContract.validateRawOutputShape(detections,prototypes);
-        if (originalWidth <= 0 || originalHeight <= 0)
-            throw new IllegalArgumentException("Original dimensions must be positive");
-        Math.multiplyExact(originalWidth, originalHeight);
-        FastSamModelContract.validateFinite(detections);
-        FastSamModelContract.validateFinite(prototypes);
-        List<Candidate> candidates = new ArrayList<>();
-        for (int anchor = 0; anchor < ANCHORS; anchor++) {
-            float score = detections[4 * ANCHORS + anchor];
-            if (!(score > confidence)) continue;
-            float cx = detections[anchor] * INPUT_SIZE;
-            float cy = detections[ANCHORS + anchor] * INPUT_SIZE;
-            float width = detections[2 * ANCHORS + anchor] * INPUT_SIZE;
-            float height = detections[3 * ANCHORS + anchor] * INPUT_SIZE;
-            if (!(width > 0 && height > 0)) continue;
-            candidates.add(new Candidate(anchor, score, cx - width * .5f, cy - height * .5f,
-                                         cx + width * .5f, cy + height * .5f));
-        }
-        candidates.sort(Comparator.<Candidate>comparingDouble(c -> -c.score).thenComparingInt(c -> c.anchor));
+        validate(detections, prototypes, originalWidth, originalHeight);
+        List<Candidate> candidates = candidates(detections, confidence);
         List<Candidate> selected = new ArrayList<>(limit);
-        double gain = Math.min((double) INPUT_SIZE / originalWidth, (double) INPUT_SIZE / originalHeight);
-        int padX = roundEven((INPUT_SIZE - roundEven(originalWidth * gain)) / 2.0 - .1);
-        int padY = roundEven((INPUT_SIZE - roundEven(originalHeight * gain)) / 2.0 - .1);
-        double protoGain = Math.min((double) PROTO_SIZE / originalWidth, (double) PROTO_SIZE / originalHeight);
-        double protoPadX = (PROTO_SIZE - roundEven(originalWidth * protoGain)) / 2.0;
-        double protoPadY = (PROTO_SIZE - roundEven(originalHeight * protoGain)) / 2.0;
-        int protoLeft = roundEven(protoPadX - .1), protoTop = roundEven(protoPadY - .1);
-        int cropWidth = PROTO_SIZE - roundEven(protoPadX + .1) - protoLeft;
-        int cropHeight = PROTO_SIZE - roundEven(protoPadY + .1) - protoTop;
-        if (cropWidth <= 0 || cropHeight <= 0) throw new IllegalArgumentException("Empty prototype letterbox crop");
-        float[] logits = new float[PROTO_SIZE * PROTO_SIZE];
-        float[] coefficients = new float[MASK_CHANNELS];
-        AxisMap xMap = new AxisMap(originalWidth, cropWidth, protoLeft);
-        AxisMap yMap = new AxisMap(originalHeight, cropHeight, protoTop);
+        MaskWorkspace workspace = new MaskWorkspace(originalWidth, originalHeight);
         List<InstanceMask> masks = new ArrayList<>(limit);
         long projectionNanos = 0, interpolationNanos = 0, protoPixels = 0, outputPixels = 0;
         int maskAttempts = 0, consideredMasks = 0;
@@ -92,59 +207,24 @@ public final class FastSamDecoder {
             if (suppressed) continue;
             // The frozen pools cap box NMS before removing empty masks, unlike the production decoder.
             if (research) selected.add(candidate);
-            float left = clip((candidate.left - padX) / (float) gain, originalWidth);
-            float top = clip((candidate.top - padY) / (float) gain, originalHeight);
-            float right = clip((candidate.right - padX) / (float) gain, originalWidth);
-            float bottom = clip((candidate.bottom - padY) / (float) gain, originalHeight);
-            // Fixed GPU-style crop: integer pixel x>=left && x<right, y>=top && y<bottom.
-            int roiLeft = (int) Math.ceil(left), roiTop = (int) Math.ceil(top);
-            int roiRight = (int) Math.ceil(right), roiBottom = (int) Math.ceil(bottom);
-            if (roiRight <= roiLeft || roiBottom <= roiTop) { consideredMasks++; continue; }
-            boolean anyCoefficient = false;
-            for (int ch = 0; ch < MASK_CHANNELS; ch++) {
-                coefficients[ch] = detections[(ch + 5) * ANCHORS + candidate.anchor];
-                anyCoefficient |= coefficients[ch] != 0f;
+            workspace.box(candidate);
+            workspace.crop();
+            if (workspace.emptyRoi() || !workspace.loadCoefficients(detections, candidate.anchor)) {
+                consideredMasks++;
+                continue;
             }
-            // Exactly zero coefficients always produce an empty mask; no projection is needed.
-            if (!anyCoefficient) { consideredMasks++; continue; }
             if (!research && maskAttempts >= MAX_MASK_ATTEMPTS) break;
             consideredMasks++;
             maskAttempts++;
             long projectionStart = System.nanoTime();
-            int gridLeft = xMap.low[roiLeft], gridRight = xMap.high[roiRight - 1];
-            int gridTop = yMap.low[roiTop], gridBottom = yMap.high[roiBottom - 1];
-            for (int y = gridTop; y <= gridBottom; y++) {
-                for (int x = gridLeft; x <= gridRight; x++) {
-                    int pixel = y * PROTO_SIZE + x, base = pixel * MASK_CHANNELS;
-                    float value = 0f;
-                    // Deliberately ordered IEEE float32 accumulation, no FMA or parallel reduction.
-                    for (int ch = 0; ch < MASK_CHANNELS; ch++) value += coefficients[ch] * prototypes[base + ch];
-                    if (!(value <= Float.MAX_VALUE && value >= -Float.MAX_VALUE))
-                        throw new FastSamModelContract.NativeOutputException(
-                            FastSamModelContract.NativeOutputFailureReason.INVALID_NATIVE_OUTPUT,"Non-finite native mask projection");
-                    logits[pixel] = value;
-                }
-            }
-            protoPixels += (long) (gridRight - gridLeft + 1) * (gridBottom - gridTop + 1);
+            protoPixels += workspace.project(prototypes);
             projectionNanos += System.nanoTime() - projectionStart;
             long interpolateStart = System.nanoTime();
-            int stride = roiRight - roiLeft;
-            BitSet bits = new BitSet(stride * (roiBottom - roiTop));
-            int area = 0;
-            for (int y = roiTop; y < roiBottom; y++) {
-                int row0 = yMap.low[y] * PROTO_SIZE, row1 = yMap.high[y] * PROTO_SIZE;
-                float wy = yMap.weight[y], oneMinusY = 1f - wy;
-                int bit = (y - roiTop) * stride;
-                for (int x = roiLeft; x < roiRight; x++, bit++) {
-                    int x0 = xMap.low[x], x1 = xMap.high[x];
-                    float wx = xMap.weight[x], oneMinusX = 1f - wx;
-                    float upper = oneMinusX * logits[row0 + x0] + wx * logits[row0 + x1];
-                    float lower = oneMinusX * logits[row1 + x0] + wx * logits[row1 + x1];
-                    float value = oneMinusY * upper + wy * lower;
-                    if (value > 0f) { bits.set(bit); area++; }
-                }
-            }
-            outputPixels += (long) stride * (roiBottom - roiTop);
+            BitSet bits = workspace.interpolate();
+            int area = workspace.area;
+            int roiLeft = workspace.roiLeft, roiTop = workspace.roiTop;
+            int roiRight = workspace.roiRight, roiBottom = workspace.roiBottom;
+            outputPixels += (long) (roiRight - roiLeft) * (roiBottom - roiTop);
             if (area > 0) {
                 if (research) {
                     masks.add(tightMask(bits, area, candidate, originalWidth, originalHeight,
@@ -159,6 +239,7 @@ public final class FastSamDecoder {
                 // Only a nonempty supported mask may suppress another box or occupy a result.
                 selected.add(candidate);
                 // FastSAMPredictor adjusts returned boxes after mask assembly; masks stay unchanged.
+                float left = workspace.left, top = workspace.top, right = workspace.right, bottom = workspace.bottom;
                 float boxLeft = left < 20f ? 0f : left, boxTop = top < 20f ? 0f : top;
                 float boxRight = right > originalWidth - 20f ? originalWidth : right;
                 float boxBottom = bottom > originalHeight - 20f ? originalHeight : bottom;
@@ -175,6 +256,123 @@ public final class FastSamDecoder {
         return new DecodeResult(masks, candidates.size(), consideredMasks,
             totalNanos - projectionNanos - interpolationNanos,
             projectionNanos, interpolationNanos, totalNanos, protoPixels, outputPixels);
+    }
+
+    private static void validate(float[] detections, float[] prototypes, int width, int height) {
+        FastSamModelContract.validateRawOutputShape(detections, prototypes);
+        if (width <= 0 || height <= 0) throw new IllegalArgumentException("Original dimensions must be positive");
+        Math.multiplyExact(width, height);
+        FastSamModelContract.validateFinite(detections);
+        FastSamModelContract.validateFinite(prototypes);
+    }
+
+    private static List<Candidate> candidates(float[] detections, float confidence) {
+        List<Candidate> candidates = new ArrayList<>();
+        for (int anchor = 0; anchor < ANCHORS; anchor++) {
+            float score = detections[4 * ANCHORS + anchor];
+            if (!(score > confidence)) continue;
+            float cx = detections[anchor] * INPUT_SIZE;
+            float cy = detections[ANCHORS + anchor] * INPUT_SIZE;
+            float width = detections[2 * ANCHORS + anchor] * INPUT_SIZE;
+            float height = detections[3 * ANCHORS + anchor] * INPUT_SIZE;
+            if (!(width > 0 && height > 0)) continue;
+            candidates.add(new Candidate(anchor, score, cx - width * .5f, cy - height * .5f,
+                                         cx + width * .5f, cy + height * .5f));
+        }
+        candidates.sort(Comparator.<Candidate>comparingDouble(c -> -c.score).thenComparingInt(c -> c.anchor));
+        return candidates;
+    }
+
+    private static final class MaskWorkspace {
+        final int width, height, padX, padY;
+        final float gain;
+        final AxisMap xMap, yMap;
+        final float[] logits, coefficients;
+        float left, top, right, bottom;
+        int roiLeft, roiTop, roiRight, roiBottom, area;
+
+        MaskWorkspace(int width, int height) {
+            this.width = width;
+            this.height = height;
+            double fitGain = Math.min((double) INPUT_SIZE / width, (double) INPUT_SIZE / height);
+            gain = (float) fitGain;
+            padX = roundEven((INPUT_SIZE - roundEven(width * fitGain)) / 2.0 - .1);
+            padY = roundEven((INPUT_SIZE - roundEven(height * fitGain)) / 2.0 - .1);
+            double protoGain = Math.min((double) PROTO_SIZE / width, (double) PROTO_SIZE / height);
+            int cropWidth = roundEven(width * protoGain), cropHeight = roundEven(height * protoGain);
+            int protoLeft = roundEven((PROTO_SIZE - cropWidth) / 2.0 - .1);
+            int protoTop = roundEven((PROTO_SIZE - cropHeight) / 2.0 - .1);
+            if (cropWidth <= 0 || cropHeight <= 0) throw new IllegalArgumentException("Empty prototype letterbox crop");
+            xMap = new AxisMap(width, cropWidth, protoLeft);
+            yMap = new AxisMap(height, cropHeight, protoTop);
+            logits = new float[PROTO_SIZE * PROTO_SIZE];
+            coefficients = new float[MASK_CHANNELS];
+        }
+
+        void box(Candidate candidate) {
+            left = clip((candidate.left - padX) / gain, width);
+            top = clip((candidate.top - padY) / gain, height);
+            right = clip((candidate.right - padX) / gain, width);
+            bottom = clip((candidate.bottom - padY) / gain, height);
+        }
+
+        void crop() {
+            // Fixed GPU-style crop: integer pixel x>=left && x<right, y>=top && y<bottom.
+            roiLeft = (int) Math.ceil(left);
+            roiTop = (int) Math.ceil(top);
+            roiRight = (int) Math.ceil(right);
+            roiBottom = (int) Math.ceil(bottom);
+        }
+
+        boolean emptyRoi() { return roiRight <= roiLeft || roiBottom <= roiTop; }
+
+        boolean loadCoefficients(float[] detections, int anchor) {
+            boolean any = false;
+            for (int ch = 0; ch < MASK_CHANNELS; ch++) {
+                coefficients[ch] = detections[(ch + 5) * ANCHORS + anchor];
+                any |= coefficients[ch] != 0f;
+            }
+            // Exactly zero coefficients always produce an empty mask; no projection is needed.
+            return any;
+        }
+
+        long project(float[] prototypes) {
+            int gridLeft = xMap.low[roiLeft], gridRight = xMap.high[roiRight - 1];
+            int gridTop = yMap.low[roiTop], gridBottom = yMap.high[roiBottom - 1];
+            for (int y = gridTop; y <= gridBottom; y++) {
+                for (int x = gridLeft; x <= gridRight; x++) {
+                    int pixel = y * PROTO_SIZE + x, base = pixel * MASK_CHANNELS;
+                    float value = 0f;
+                    // Deliberately ordered IEEE float32 accumulation, no FMA or parallel reduction.
+                    for (int ch = 0; ch < MASK_CHANNELS; ch++) value += coefficients[ch] * prototypes[base + ch];
+                    if (!(value <= Float.MAX_VALUE && value >= -Float.MAX_VALUE))
+                        throw new FastSamModelContract.NativeOutputException(
+                            FastSamModelContract.NativeOutputFailureReason.INVALID_NATIVE_OUTPUT,"Non-finite native mask projection");
+                    logits[pixel] = value;
+                }
+            }
+            return (long) (gridRight - gridLeft + 1) * (gridBottom - gridTop + 1);
+        }
+
+        BitSet interpolate() {
+            int stride = roiRight - roiLeft;
+            BitSet bits = new BitSet(stride * (roiBottom - roiTop));
+            area = 0;
+            for (int y = roiTop; y < roiBottom; y++) {
+                int row0 = yMap.low[y] * PROTO_SIZE, row1 = yMap.high[y] * PROTO_SIZE;
+                float wy = yMap.weight[y], oneMinusY = 1f - wy;
+                int bit = (y - roiTop) * stride;
+                for (int x = roiLeft; x < roiRight; x++, bit++) {
+                    int x0 = xMap.low[x], x1 = xMap.high[x];
+                    float wx = xMap.weight[x], oneMinusX = 1f - wx;
+                    float upper = oneMinusX * logits[row0 + x0] + wx * logits[row0 + x1];
+                    float lower = oneMinusX * logits[row1 + x0] + wx * logits[row1 + x1];
+                    float value = oneMinusY * upper + wy * lower;
+                    if (value > 0f) { bits.set(bit); area++; }
+                }
+            }
+            return bits;
+        }
     }
 
     private static InstanceMask tightMask(BitSet bits, int area, Candidate candidate, int imageWidth,

@@ -44,6 +44,9 @@ object UnknownSpatialRelevance {
         forward.isFinite() && forward > 0f && lateral.isFinite() &&
             abs(lateral) > CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M + forward * .18f
 
+    internal fun insideMeasuredTravel(lateral: Float, forward: Float): Boolean =
+        forward > 0f && abs(lateral) <= CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M
+
     /** A floor veto requires scene corroboration and agreement from every observed cell. */
     internal fun confirmsFloorOnly(
         samples: List<UnknownSpatialSample>, context: UnknownSpatialContext, scene: List<UnknownSpatialSample>,
@@ -146,7 +149,7 @@ object UnknownSpatialRelevance {
                 "tracked_below_camera_plane_and_connected_depth_floor")
         }
         val nearestCorridorSample = coordinates.asSequence()
-            .filter { it.forward > 0f && abs(it.lateral) <= CORRIDOR_HALF_WIDTH_M + LATERAL_MARGIN_M }
+            .filter { insideMeasuredTravel(it.lateral, it.forward) }
             .minOfOrNull { (it.sample.pointInAnchor - origin).norm() }
         if (nearestCorridorSample != null) {
             return UnknownSpatialEvidence(UnknownSpatialDisposition.CORRIDOR_OBSTACLE, range, confidence,

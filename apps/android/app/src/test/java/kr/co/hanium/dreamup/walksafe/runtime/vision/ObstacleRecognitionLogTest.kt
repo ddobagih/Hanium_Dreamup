@@ -39,10 +39,10 @@ class ObstacleRecognitionLogTest {
         assertEquals(4, lines.drop(7).map { it.field("streak_id") }.toSet().size)
     }
 
-    @Test fun fastSamSendsA225ScoreMaskThroughTheDecoderToWalkingAndDiagnostics() {
+    @Test fun fastSamOnlySendsAboveThresholdMasksToWalkingAndDiagnostics() {
         val channels = FastSamDecoder.ANCHORS
         val detections = FloatArray(channels * FastSamDecoder.CHANNELS)
-        listOf(.199f, .20f, .225f, .31f).forEachIndexed { anchor, score ->
+        listOf(.44f, .45f, .46f, .75f).forEachIndexed { anchor, score ->
             detections[anchor] = .2f + .2f * anchor
             detections[channels + anchor] = .5f
             detections[2 * channels + anchor] = .12f
@@ -54,7 +54,7 @@ class ObstacleRecognitionLogTest {
         val masks = FastSamDecoder().decode(detections,
             FloatArray(proto * proto * FastSamDecoder.MASK_CHANNELS) { 1f }, 64, 64).instances()
         val walking = walkingObstacleMasks(masks)
-        assertEquals(setOf(.225f, .31f), walking.map { it.score() }.toSet())
+        assertEquals(setOf(.46f, .75f), walking.map { it.score() }.toSet())
         assertSame(walking, walkingObstacleMasks(walking))
         val lines = mutableListOf<String>()
         val log = ObstacleRecognitionLog({ lines += it }, "AR")
@@ -74,7 +74,7 @@ class ObstacleRecognitionLogTest {
             detections[stride + i] = .5f
             detections[2 * stride + i] = if (i == 4) .23f else .055f
             detections[3 * stride + i] = if (i == 4) .055f else .45f
-            detections[4 * stride + i] = if (i == 5) .75f else .25f - .01f * i
+            detections[4 * stride + i] = if (i == 5) .75f else .50f - .01f * i
             detections[5 * stride + i] = 1f
         }
         val proto = FastSamDecoder.PROTO_SIZE

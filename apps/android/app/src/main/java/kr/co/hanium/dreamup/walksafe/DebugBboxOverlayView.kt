@@ -10,6 +10,7 @@ import android.view.View
 import kr.co.hanium.dreamup.walksafe.feedback.SelectedMeasuredWarning
 import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningBox
 import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningHold
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.OBJECT_RECOGNITION_MAX_AGE_MS
 
 /**
  * Detection and recognition-warning overlay. [DebugOverlayBox.rectPx] is mapped into this View's pixel space;
@@ -21,8 +22,10 @@ class DebugBboxOverlayView private constructor(
     private val continuity: DebugOverlayContinuity,
     private val homeFastSam: Boolean,
     private val compactHomeCaptions: Boolean = false,
+    private val recognitionWarning: RecognitionWarningHold? = null,
 ) : View(context) {
-    constructor(context: Context) : this(context, DebugOverlayContinuity(), false)
+    constructor(context: Context) :
+        this(context, DebugOverlayContinuity(maxSourceAgeMs = OBJECT_RECOGNITION_MAX_AGE_MS + 1L), false)
 
     private val detectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xff00e676.toInt()
@@ -62,7 +65,6 @@ class DebugBboxOverlayView private constructor(
         color = 0xaa000000.toInt()
         style = Paint.Style.FILL
     }
-    private var recognitionWarning: RecognitionWarningHold? = null
     private val drawingRect = RectF()
     private val expireOverlay = Runnable { invalidate() }
     private var legacySequence = 0L
@@ -105,9 +107,9 @@ class DebugBboxOverlayView private constructor(
         postInvalidateOnAnimation()
     }
 
-    internal fun showRecognitionWarning(box: RecognitionWarningBox, ownerIsCurrent: () -> Boolean): Boolean {
-        val hold = recognitionWarning ?: RecognitionWarningHold().also { recognitionWarning = it }
-        if (!hold.admit(box, ownerIsCurrent)) return false
+    internal fun showRecognitionWarning(box: RecognitionWarningBox, sceneIsCurrent: () -> Boolean): Boolean {
+        val hold = checkNotNull(recognitionWarning)
+        if (!hold.admit(box, SystemClock.elapsedRealtime(), sceneIsCurrent)) return false
         removeCallbacks(expireOverlay)
         postInvalidateOnAnimation()
         return true
@@ -231,6 +233,11 @@ class DebugBboxOverlayView private constructor(
     }
 
     companion object {
+        internal fun recognitionWarnings(context: Context): DebugBboxOverlayView =
+            DebugBboxOverlayView(context, DebugOverlayContinuity(), false, recognitionWarning = RecognitionWarningHold()).apply {
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+
         internal fun homeCamera(context: Context, samDisplayMaxAgeMs: Long? = null): DebugBboxOverlayView {
             val continuity = DebugOverlayContinuity(
                 maxSourceAgeMs = (samDisplayMaxAgeMs ?: HomeCameraCaptions.DISTANCE_MAX_AGE_MS) + 1L,

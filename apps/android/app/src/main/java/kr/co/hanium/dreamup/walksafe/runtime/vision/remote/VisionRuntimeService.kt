@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.inference.PrimaryTensorEngines
 import kr.co.hanium.dreamup.walksafe.inference.TwoModelRuntimeConfig
@@ -19,10 +20,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Only this process constructs native engines. Its Binder/watchdog lanes never run native code. */
@@ -32,7 +34,7 @@ class VisionRuntimeService : Service() {
     private val auxiliary = Executors.newSingleThreadExecutor { Thread(it, "VisionFastSamNative") }
     private val watch = ScheduledThreadPoolExecutor(1) { Thread(it, "VisionNativeWatchdog") }.apply { removeOnCancelPolicy = true }
     private val models = LinkedHashMap<String, Model>()
-    private val requests = ConcurrentHashMap<Long, Long>()
+    private val requests = LinkedHashMap<Long, PendingOperation>()
     private var nonce: String? = null
     private var owner = ""
     private var epoch = 1L
@@ -45,16 +47,22 @@ class VisionRuntimeService : Service() {
     private var parkDeadlineMs = 0L
     private var parkWatch: java.util.concurrent.ScheduledFuture<*>? = null
     private var parkWatchRevision = 0L
-    private var retired = false
+    private val retired = AtomicBoolean()
     @Volatile private var fault: String? = null
     @Volatile private var fakeEngine = false
-    private val parentDeath = IBinder.DeathRecipient { exitSelf() }
+    private val parentDeath = IBinder.DeathRecipient { exitSelf("parent_died") }
     private var admissionWatch: java.util.concurrent.ScheduledFuture<*>? = null
     private class Model(val id: String, val spec: VisionModelSpec) { @Volatile var engine: VisionNativeEngine? = null; var busy = false }
+    private enum class Phase { QUEUED, NATIVE, RESULT_ACK }
+    private class PendingOperation(val epoch: Long, val kind: String, val role: VisionRole?) {
+        var phase = Phase.QUEUED
+        lateinit var timeout: ScheduledFuture<*>
+    }
 
     override fun onCreate() {
         super.onCreate()
-        admissionWatch = watch.schedule(::exitSelf, VisionRuntimeProtocol.HANDSHAKE_MS, TimeUnit.MILLISECONDS)
+        admissionWatch = watch.schedule({ exitSelf("handshake_timeout") },
+            VisionRuntimeProtocol.HANDSHAKE_MS, TimeUnit.MILLISECONDS)
     }
     override fun onBind(intent: Intent?): IBinder {
         require(Build.VERSION.SDK_INT >= 31 && isChild())
@@ -92,10 +100,17 @@ class VisionRuntimeService : Service() {
                 }
                 require(identity.pid == Process.myPid() && identity.uid == Process.myUid() &&
                     identity.processName == packageName + VisionRuntimeProtocol.PROCESS_SUFFIX)
+                // Claim admission first, but do not hold the metadata monitor over Binder work.
                 synchronized(lock) {
-                    require(!retired && nonce == null && callback == null && parentPid == -1)
-                    parent.linkToDeath(parentDeath, 0); callback = parent
-                    nonce = token; owner = requestedOwner; parentPid = caller
+                    require(!retired.get() && parentPid == -1)
+                    parentPid = caller
+                }
+                parent.linkToDeath(parentDeath, 0)
+                synchronized(lock) {
+                    require(!retired.get())
+                    callback = parent
+                    nonce = token
+                    owner = requestedOwner
                 }
                 admissionWatch?.cancel(false)
                 reply!!.writeNoException(); reply.writeInt(VisionRuntimeProtocol.VERSION); reply.writeString(token)
@@ -103,11 +118,11 @@ class VisionRuntimeService : Service() {
                 reply.writeLong(identity.startTicks); reply.writeString(identity.bootIdentity)
                 return true
             }
-            synchronized(lock) { require(!retired && VisionRuntimeProtocol.acceptsCaller(code, flags, callerPid,
+            synchronized(lock) { require(!retired.get() && VisionRuntimeProtocol.acceptsCaller(code, flags, callerPid,
                 Binder.getCallingUid(), parentPid, Process.myUid(), token == nonce, requestEpoch == epoch, callback != null)) }
             if (code == VisionRuntimeProtocol.EXIT) {
                 require(data.dataAvail() == 0)
-                reply?.writeNoException(); exitSelf(); return true
+                reply?.writeNoException(); exitSelf("parent_exit"); return true
             }
             require(now() < deadline) { "vision_operation_expired" }
             when (code) {
@@ -148,7 +163,7 @@ class VisionRuntimeService : Service() {
                     if (value == "ASSERT_NO_MODELS") synchronized(lock) { require(models.isEmpty()) { "native_open_preceded_journal_ack" } }
                     if (value == "FAKE_ENGINE") fakeEngine = true
                     fault = value.takeUnless { it == "CLEAR" }
-                    if (value == "DIE") exitSelf() else result(id, requestEpoch, true, "{}")
+                    if (value == "DIE") exitSelf("debug_fault") else result(id, requestEpoch, true, "{}")
                 }
             }
             require(data.dataAvail() == 0)
@@ -164,7 +179,7 @@ class VisionRuntimeService : Service() {
             require(models.values.count { it.spec.role == spec.role } < if (spec.role == VisionRole.PRIMARY) 2 else 1)
             Model(UUID.randomUUID().toString(), spec).also { models[it.id] = it }
         }
-        execute(id, atEpoch, deadline, model.spec.role) {
+        execute(id, atEpoch, deadline, "open", model.spec.role) {
             validatePinnedSpec(spec)
             hang("OPEN_HANG")
             verifyAsset(spec)
@@ -177,7 +192,7 @@ class VisionRuntimeService : Service() {
         }
     }
     private fun invoke(id: Long, atEpoch: Long, deadline: Long, model: Model, memory: VisionSharedMemory, width: Int, height: Int) {
-        execute(id, atEpoch, deadline, model.spec.role) {
+        execute(id, atEpoch, deadline, "invoke", model.spec.role) {
             try {
                 hang("INVOKE_HANG")
                 val value = requireNotNull(model.engine).invoke(requireNotNull(memory.input), memory.outputs, width, height)
@@ -191,7 +206,7 @@ class VisionRuntimeService : Service() {
     private fun close(id: Long, atEpoch: Long, deadline: Long, modelId: String) {
         require(deadline - now() <= VisionRuntimeProtocol.CLOSE_MS)
         val model = synchronized(lock) { requireNotNull(models[modelId]) }
-        execute(id, atEpoch, deadline, model.spec.role) {
+        execute(id, atEpoch, deadline, "close", model.spec.role) {
             hang("CLOSE_HANG")
             requireNotNull(model.engine).close()
             synchronized(lock) { model.engine = null; models.remove(model.id) }
@@ -205,11 +220,11 @@ class VisionRuntimeService : Service() {
             Any().also { parkToken = it }
         }
         armParkDeadline(ticket, deadline)
-        arm(id, atEpoch, deadline)
+        arm(id, atEpoch, deadline, "park", null)
         val remaining = AtomicInteger(2)
         val barrier = Runnable {
             if (remaining.decrementAndGet() == 0) {
-                synchronized(lock) { if (epoch != atEpoch || retired) return@Runnable; parked = true; parking = false }
+                synchronized(lock) { if (epoch != atEpoch || retired.get()) return@Runnable; parked = true; parking = false }
                 result(id, atEpoch, true, "{}")
             }
         }
@@ -219,7 +234,8 @@ class VisionRuntimeService : Service() {
         require(deadline - now() <= VisionRuntimeProtocol.CLOSE_MS)
         require(VisionRuntimeProtocol.KEY.matches(newOwner))
         val payload = synchronized(lock) {
-            require(parked && !parking && requests.isEmpty() && deadline <= parkDeadlineMs)
+            require(!retired.get() && epoch == atEpoch && parked && !parking &&
+                requests.values.none { it.phase != Phase.RESULT_ACK } && deadline <= parkDeadlineMs)
             parkDeadlineMs = deadline
             epoch = Math.incrementExact(epoch); owner = newOwner; awaitingAdoption = true
             JSONObject().put("ownerEpoch", epoch).put("ownerId", owner).put("handles", JSONArray().also { array ->
@@ -233,52 +249,74 @@ class VisionRuntimeService : Service() {
         // This response authenticates the old epoch that requested the transfer, not an old watchdog.
         if (!(BuildConfig.DEBUG && fault == "DROP_TRANSFER_REPLY")) send(id, atEpoch, true, payload)
     }
-    private fun execute(id: Long, atEpoch: Long, deadline: Long, role: VisionRole, operation: () -> String) {
-        arm(id, atEpoch, deadline)
+    private fun execute(id: Long, atEpoch: Long, deadline: Long, kind: String, role: VisionRole, operation: () -> String) {
+        val pending = arm(id, atEpoch, deadline, kind, role)
         (if (role == VisionRole.PRIMARY) primary else auxiliary).execute {
+            synchronized(lock) { pending.phase = Phase.NATIVE }
             try { result(id, atEpoch, true, operation()) }
             catch (error: Throwable) {
                 result(id, atEpoch, false, JSONObject().put("reason", error.javaClass.simpleName + ":" + error.message.orEmpty().take(120)).toString())
-                exitSelf() // A failed native operation cannot leave a half-built reusable owner.
+                exitSelf("operation_failed kind=$kind role=$role error=${error.javaClass.simpleName}")
             }
         }
     }
-    private fun arm(id: Long, atEpoch: Long, deadline: Long) {
-        require(deadline > now() && requests.putIfAbsent(id, atEpoch) == null)
-        watch.schedule({ synchronized(lock) {
-            if (!retired && epoch == atEpoch && requests[id] == atEpoch) exitSelf()
-        } }, (deadline - now()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
-    }
+    private fun arm(id: Long, atEpoch: Long, deadline: Long, kind: String, role: VisionRole?): PendingOperation =
+        synchronized(lock) {
+            require(!retired.get() && epoch == atEpoch && deadline > now() && id !in requests)
+            val pending = PendingOperation(atEpoch, kind, role)
+            requests[id] = pending
+            pending.timeout = watch.schedule({
+                val phase = synchronized(lock) {
+                    if (requests[id] === pending && epoch == pending.epoch && retired.compareAndSet(false, true)) {
+                        pending.phase
+                    } else null
+                }
+                if (phase != null) {
+                    killChild("deadline_exceeded kind=${pending.kind} role=${pending.role} phase=$phase id=$id")
+                }
+            }, (deadline - now()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
+            pending
+        }
     private fun armParkDeadline(ticket: Any, deadline: Long) {
         val plan = synchronized(lock) {
-            if (retired || parkToken !== ticket) return
+            if (retired.get() || parkToken !== ticket) return
             parkWatch?.cancel(false)
             parkWatchRevision = Math.incrementExact(parkWatchRevision)
             parkWatchRevision to minOf(deadline, parkDeadlineMs)
         }
         try { val timer = watch.schedule({
-            val due = synchronized(lock) { !retired && parkToken === ticket && (parking || parked || awaitingAdoption) }
+            val due = synchronized(lock) { !retired.get() && parkToken === ticket && (parking || parked || awaitingAdoption) }
             if (due) {
                 if (now() < plan.second) armParkDeadline(ticket, plan.second) else {
                     val expire = synchronized(lock) {
-                        if (!retired && parkToken === ticket && (parking || parked || awaitingAdoption) && now() >= plan.second) {
-                            retired = true; true
-                        } else false
+                        parkToken === ticket && (parking || parked || awaitingAdoption) && now() >= plan.second &&
+                            retired.compareAndSet(false, true)
                     }
-                    if (expire) exitSelf()
+                    if (expire) killChild("park_deadline_exceeded")
                 }
             }
         }, (plan.second - now()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
           synchronized(lock) {
-              if (retired || parkToken !== ticket || parkWatchRevision != plan.first) timer.cancel(false) else parkWatch = timer
+              if (retired.get() || parkToken !== ticket || parkWatchRevision != plan.first) timer.cancel(false) else parkWatch = timer
           }
         }
-        catch (_: Throwable) { exitSelf() }
+        catch (_: Throwable) { exitSelf("park_watch_unavailable") }
     }
     private fun result(id: Long, atEpoch: Long, success: Boolean, payload: String) {
-        val current = synchronized(lock) { !retired && epoch == atEpoch && now() >= 0 }
-        requests.remove(id, atEpoch)
-        if (current) send(id, atEpoch, success, payload)
+        val pending = synchronized(lock) {
+            if (retired.get() || epoch != atEpoch) return
+            // Native work finished, but the same deadline still covers the synchronous Binder reply.
+            requests[id]?.also { it.phase = Phase.RESULT_ACK }
+        }
+        try { send(id, atEpoch, success, payload) }
+        finally {
+            if (pending != null) synchronized(lock) {
+                if (requests[id] === pending) {
+                    requests.remove(id)
+                    pending.timeout.cancel(false)
+                }
+            }
+        }
     }
     private fun send(id: Long, atEpoch: Long, success: Boolean, payload: String) {
         val data = Parcel.obtain(); val reply = Parcel.obtain()
@@ -288,7 +326,9 @@ class VisionRuntimeService : Service() {
             data.writeString(payload)
             require(data.dataSize() <= VisionRuntimeProtocol.MAX_CONTROL_BYTES)
             require(requireNotNull(callback).transact(VisionRuntimeProtocol.RESULT, data, reply, 0)); reply.readException()
-        } catch (_: Throwable) { exitSelf() } finally { data.recycle(); reply.recycle() }
+        } catch (error: Throwable) {
+            exitSelf("callback_failed error=${error.javaClass.simpleName} id=$id")
+        } finally { data.recycle(); reply.recycle() }
     }
     private fun validatePinnedSpec(spec: VisionModelSpec) {
         VisionRuntimeProtocol.validateSpec(spec)
@@ -331,9 +371,16 @@ class VisionRuntimeService : Service() {
             override fun close() = Unit
         }
     }
-    override fun onUnbind(intent: Intent?): Boolean { exitSelf(); return false }
-    override fun onDestroy() { exitSelf(); super.onDestroy() }
+    override fun onUnbind(intent: Intent?): Boolean { exitSelf("service_unbound"); return false }
+    override fun onDestroy() { exitSelf("service_destroyed"); super.onDestroy() }
     private fun now() = SystemClock.elapsedRealtime()
     private fun isChild() = Application.getProcessName() == packageName + VisionRuntimeProtocol.PROCESS_SUFFIX
-    private fun exitSelf() { synchronized(lock) { retired = true }; if (isChild()) Process.killProcess(Process.myPid()) }
+    private fun exitSelf(reason: String) {
+        if (retired.compareAndSet(false, true)) killChild(reason)
+    }
+
+    private fun killChild(reason: String) {
+        Log.w("WalkSafeVisionChild", "exit $reason")
+        if (isChild()) Process.killProcess(Process.myPid())
+    }
 }

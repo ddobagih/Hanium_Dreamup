@@ -14,9 +14,9 @@ internal data class RecognitionWarningBox(
     val label = "${model.label} · 장애물 경고"
 }
 
-/** Main-thread visual state. Each newer capture starts or renews only its own track's hold. */
+/** Main-thread visual state. The scene owns the layer; individual detector frames only admit boxes. */
 internal class RecognitionWarningHold {
-    private class Display(var box: RecognitionWarningBox, var ownerIsCurrent: () -> Boolean) {
+    private class Display(var box: RecognitionWarningBox) {
         var expiresAtMs = 0L
     }
 
@@ -25,30 +25,31 @@ internal class RecognitionWarningHold {
         // Keep capture ordering after expiry so reevaluation cannot resurrect an old box.
         val latestSourceByTrack = HashMap<String, Long>()
 
-        fun clear() {
-            displays.clear()
-            latestSourceByTrack.clear()
-        }
+        fun clear() = displays.clear()
     }
 
     private val fastSam = Layer()
     private val yolo = Layer()
 
-    fun admit(box: RecognitionWarningBox, ownerIsCurrent: () -> Boolean): Boolean {
+    private var sceneIsCurrent: (() -> Boolean)? = null
+
+    fun admit(box: RecognitionWarningBox, nowMs: Long, sceneIsCurrent: () -> Boolean): Boolean {
+        if (this.sceneIsCurrent?.invoke() == false) clear()
+        if (!sceneIsCurrent() || box.sourceObservedAtMs !in 0L..nowMs ||
+            nowMs - box.sourceObservedAtMs > DEMO_MEASURED_WARNING_MAX_AGE_MS) return false
         val layer = when (box.model) {
             SelectedMeasuredWarning.Model.FASTSAM -> fastSam
             SelectedMeasuredWarning.Model.YOLO -> yolo
         }
         val latestSource = layer.latestSourceByTrack[box.trackId]
         if (latestSource != null && box.sourceObservedAtMs <= latestSource) return false
-        if (!ownerIsCurrent()) return false
+        if (this.sceneIsCurrent == null) this.sceneIsCurrent = sceneIsCurrent
         layer.latestSourceByTrack[box.trackId] = box.sourceObservedAtMs
         val display = layer.displays[box.trackId]
         if (display == null) {
-            layer.displays[box.trackId] = Display(box, ownerIsCurrent)
+            layer.displays[box.trackId] = Display(box)
         } else {
             display.box = box
-            display.ownerIsCurrent = ownerIsCurrent
             display.expiresAtMs = 0L
         }
         return true
@@ -56,8 +57,11 @@ internal class RecognitionWarningHold {
 
     /** Paint both layers and return the delay until the next box expires, if any. */
     fun paint(nowMs: Long, draw: (RecognitionWarningBox) -> Unit): Long? {
+        if (sceneIsCurrent?.invoke() == false) clear()
         val nextExpiry = minOf(paintLayer(fastSam, nowMs, draw), paintLayer(yolo, nowMs, draw))
-        return if (nextExpiry == Long.MAX_VALUE) null else nextExpiry - nowMs
+        if (nextExpiry != Long.MAX_VALUE) return nextExpiry - nowMs
+        sceneIsCurrent = null
+        return null
     }
 
     private inline fun paintLayer(
@@ -70,7 +74,7 @@ internal class RecognitionWarningHold {
         while (iterator.hasNext()) {
             val display = iterator.next()
             val expiresAt = display.expiresAtMs
-            if ((expiresAt != 0L && nowMs >= expiresAt) || !display.ownerIsCurrent()) {
+            if (expiresAt != 0L && nowMs >= expiresAt) {
                 iterator.remove()
                 continue
             }
@@ -85,7 +89,9 @@ internal class RecognitionWarningHold {
         return nextExpiry
     }
 
+    /** Retire the visuals, but never let a still-fresh replay restore a retired projection. */
     fun clear() {
+        sceneIsCurrent = null
         fastSam.clear()
         yolo.clear()
     }

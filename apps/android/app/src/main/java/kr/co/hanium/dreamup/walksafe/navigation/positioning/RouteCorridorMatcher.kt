@@ -63,6 +63,8 @@ enum class RouteMatchQuality {
 enum class RouteMatchReason {
     MATCHED,
     LOW_CONFIDENCE,
+    /** Ordered parallel progress, not a position on the route or a verified connection to it. */
+    ORDERED_SIDEWALK,
     AMBIGUOUS_CANDIDATES,
     ACTIVE_BRANCH_RETAINED,
     BRANCH_SWITCH_PENDING,
@@ -143,6 +145,7 @@ class RouteCorridorMatcher(
     private var pendingSegmentCount = 0
     private var activeOrderedCandidate: Candidate? = null
     private var pendingOrderedCandidate: Candidate? = null
+    private var orderedSidewalkAnchor: PairedSidewalkProjection? = null
     private var latestSampleElapsedRealtimeMs: Long? = null
 
     @Synchronized
@@ -155,6 +158,7 @@ class RouteCorridorMatcher(
         activeProgressAtElapsedRealtimeMs = null
         activeBearingDeg = null
         activeOrderedCandidate = null
+        orderedSidewalkAnchor = null
         latestSampleElapsedRealtimeMs = null
         clearPendingSwitch()
     }
@@ -163,6 +167,7 @@ class RouteCorridorMatcher(
     @Synchronized
     fun onPositioningEvidenceInterrupted() {
         activeOrderedCandidate = null
+        orderedSidewalkAnchor = null
         clearPendingSwitch()
     }
 
@@ -184,22 +189,28 @@ class RouteCorridorMatcher(
          */
         evaluatedAtElapsedRealtimeMs: Long? = null,
         maximumSampleAgeMs: Long? = null,
+        /** Kakao only: fresh raw GPS paired with [position] by the navigator. */
+        pairedRawLocation: TrustedLocation? = null,
     ): RouteCorridorMatchResult {
         if (!position.isValid()) {
+            orderedSidewalkAnchor = null
             clearPendingSwitch()
             return unmatched(routeId, position.point, RouteMatchReason.INVALID_INPUT)
         }
         if (evaluatedAtElapsedRealtimeMs != null) {
             if (position.elapsedRealtimeMs > evaluatedAtElapsedRealtimeMs) {
+                orderedSidewalkAnchor = null
                 clearPendingSwitch()
                 return unmatched(routeId, position.point, RouteMatchReason.FUTURE_SAMPLE)
             }
             if (maximumSampleAgeMs != null && evaluatedAtElapsedRealtimeMs - position.elapsedRealtimeMs > maximumSampleAgeMs) {
+                orderedSidewalkAnchor = null
                 clearPendingSwitch()
                 return unmatched(routeId, position.point, RouteMatchReason.EXPIRED_SAMPLE)
             }
         }
         if (polyline.size < 2 || polyline.any { !it.isValid() }) {
+            orderedSidewalkAnchor = null
             clearPendingSwitch()
             return unmatched(routeId, position.point, RouteMatchReason.INVALID_ROUTE)
         }
@@ -221,7 +232,8 @@ class RouteCorridorMatcher(
         // A straight route is one geometric alternative regardless of its sampling density.
         // Choose its nearest projection before applying the progress prior, so subdividing it
         // cannot introduce extra endpoint choices that pull the match back toward old progress.
-        val candidates = buildCandidates(requireNotNull(activeRouteGeometry), position, covariance)
+        val geometry = requireNotNull(activeRouteGeometry)
+        val candidates = buildCandidates(geometry, position, covariance)
         if (candidates.isEmpty()) {
             clearPendingSwitch()
             return unmatched(routeId, position.point, RouteMatchReason.INVALID_ROUTE)
@@ -243,6 +255,7 @@ class RouteCorridorMatcher(
         }
         if (eligible.isEmpty()) {
             clearPendingSwitch()
+            orderedSidewalkAnchor = null
             activeSegmentIndex = null
             activeOrderedCandidate = null
             val nearest = candidates.minByOrNull(Candidate::crossTrackDistanceM)
@@ -255,7 +268,26 @@ class RouteCorridorMatcher(
         }
 
         val best = eligible.minByOrNull(ScoredCandidate::cost) ?: error("eligible candidates are non-empty")
-        val resolution = resolveBranch(best, eligible, sampleGapMs, position)
+        val pairedPosition = pairedRawLocation?.takeIf {
+            config.orderedBranchContinuity && !position.navigationOnly && !it.navigationOnly &&
+                it.elapsedRealtimeMs == position.elapsedRealtimeMs &&
+                position.horizontalAccuracyM <= SIDEWALK_ACCURACY_LIMIT_M &&
+                it.accuracyM.toDouble() in 0.0..SIDEWALK_ACCURACY_LIMIT_M
+        }
+        val pairedProjection = pairedPosition?.let { pairedSidewalkProjection(best.candidate, it, position, geometry) }
+        val sidewalkContinuation = pairedProjection != null && orderedSidewalkAnchor?.let { previous ->
+            (previous.isLateral || pairedProjection.isLateral) && followsSidewalk(previous, pairedProjection, geometry) &&
+                !hasSidewalkAlternative(best, pairedProjection, eligible, geometry)
+        } == true
+        val resolution = if (sidewalkContinuation) {
+            clearPendingSwitch()
+            if (requireNotNull(pairedProjection).isLateral) {
+                BranchResolution(best, reason = RouteMatchReason.ORDERED_SIDEWALK, forceLowConfidence = true)
+            } else {
+                // Both fixes are now within the normal lateral limit. Keep the usual fit/confidence.
+                BranchResolution(best, orderedProgress = true)
+            }
+        } else resolveBranch(best, eligible, sampleGapMs, position)
         val selected = resolution.selected
         val normalConfidence = confidence(selected, eligible)
         val ambiguousReverseBranch = config.allowReverseTravel && eligible.any { other ->
@@ -281,6 +313,14 @@ class RouteCorridorMatcher(
             quality != RouteMatchQuality.LOW -> RouteMatchReason.MATCHED
             isAmbiguous(selected, eligible) -> RouteMatchReason.AMBIGUOUS_CANDIDATES
             else -> RouteMatchReason.LOW_CONFIDENCE
+        }
+        if (pairedPosition != null) {
+            orderedSidewalkAnchor = pairedProjection?.takeIf {
+                !ambiguousReverseBranch && (sidewalkContinuation ||
+                    selected === best && !it.isLateral &&
+                    (reason == RouteMatchReason.MATCHED || reason == RouteMatchReason.LOW_CONFIDENCE) &&
+                    !hasSidewalkAlternative(best, it, eligible, geometry))
+            }
         }
 
         // A LOW but unambiguous fix can already advance guidance. Keep the matcher's anchor
@@ -317,9 +357,11 @@ class RouteCorridorMatcher(
             confidence = confidence,
             quality = quality,
             reason = reason,
-            competingSegmentIndex = best.candidate.segmentIndex.takeIf { resolution.forceLowConfidence },
+            competingSegmentIndex = best.candidate.segmentIndex.takeIf {
+                resolution.forceLowConfidence && !sidewalkContinuation
+            },
             competingProgressM = best.candidate.geometricProgressM.takeIf {
-                resolution.forceLowConfidence && selected !== best
+                resolution.forceLowConfidence && !sidewalkContinuation && selected !== best
             },
         )
     }
@@ -400,6 +442,87 @@ class RouteCorridorMatcher(
         ) return false
         // Two close projections must make real spatial progress, not skip a folded connector.
         return advanceM <= haversineMeters(previous.matchedPoint, current.matchedPoint) + ORDERED_CURVE_ALLOWANCE_M
+    }
+
+    private fun pairedSidewalkProjection(
+        candidate: Candidate, raw: TrustedLocation, filtered: FilteredRoutePosition, geometry: CachedRouteGeometry,
+    ): PairedSidewalkProjection? {
+        if (candidate.crossTrackDistanceM > SIDEWALK_OFFSET_LIMIT_M) return null
+        val segment = geometry.segmentsByIndex[candidate.segmentIndex] ?: return null
+        val rawPoint = RoutePoint(raw.latitude, raw.longitude)
+        if (!rawPoint.isValid()) return null
+        val longitudeScale = LocalGeodesy.metersPerLongitudeDegree(raw.latitude)
+        val rawProjection = projectToSegment(rawPoint, segment.start, segment.end, longitudeScale)
+        val rawProgressM = segment.cumulativeM + rawProjection.fraction * segment.lengthM
+        val pairRadiusM = hypot(raw.accuracyM.toDouble(), filtered.horizontalAccuracyM).coerceIn(3.0, 8.0)
+        if (rawProjection.distanceM > SIDEWALK_OFFSET_LIMIT_M ||
+            abs(rawProgressM - candidate.geometricProgressM) > pairRadiusM ||
+            haversineMeters(rawPoint, filtered.point) > pairRadiusM + SIDEWALK_STATION_NOISE_M
+        ) return null
+        return PairedSidewalkProjection(candidate, rawPoint, filtered.point, rawProgressM, rawProjection.distanceM,
+            longitudeScale, raw.elapsedRealtimeMs)
+    }
+
+    private fun followsSidewalk(
+        previous: PairedSidewalkProjection, current: PairedSidewalkProjection, geometry: CachedRouteGeometry,
+    ): Boolean {
+        val gapMs = current.atMs - previous.atMs
+        val a = previous.candidate
+        val b = current.candidate
+        if (gapMs !in 1L..MAXIMUM_BRANCH_CONFIRMATION_GAP_MS || !sameSidewalkLeg(a, b, geometry)) return false
+        val reachM = walkingReachM(a, b, gapMs)
+        val advanceM = b.geometricProgressM - a.geometricProgressM
+        val rawAdvanceM = current.rawProgressM - previous.rawProgressM
+        if (advanceM !in -SIDEWALK_STATION_NOISE_M..reachM || rawAdvanceM !in -SIDEWALK_STATION_NOISE_M..reachM) return false
+        // A small projection wobble at the shared corner can swap the incoming/outgoing winner.
+        // Significant reverse displacement on both possible tangents is not that wobble.
+        fun supportsOrder(before: RoutePoint, after: RoutePoint, progressM: Double): Boolean {
+            val distanceM = haversineMeters(before, after)
+            if (distanceM > reachM || progressM > distanceM + SIDEWALK_STATION_NOISE_M) return false
+            if (distanceM <= SIDEWALK_STATION_NOISE_M) return true
+            val course = bearingDegrees(before, after).toDouble()
+            return angleDifferenceDeg(course, a.bearingDeg.toDouble()) <= 120.0 ||
+                angleDifferenceDeg(course, b.bearingDeg.toDouble()) <= 120.0
+        }
+        return supportsOrder(previous.rawPoint, current.rawPoint, rawAdvanceM) &&
+            supportsOrder(previous.filteredPoint, current.filteredPoint, advanceM)
+    }
+
+    private fun sameSidewalkLeg(a: Candidate, b: Candidate, geometry: CachedRouteGeometry): Boolean {
+        if (a.corridorIndex == b.corridorIndex) return true
+        val first = min(a.segmentIndex, b.segmentIndex)
+        val last = max(a.segmentIndex, b.segmentIndex)
+        val deltaM = abs(a.geometricProgressM - b.geometricProgressM)
+        val aBearing = a.bearingDeg.toDouble()
+        val bBearing = b.bearingDeg.toDouble()
+        if (last - first > MAXIMUM_SIDEWALK_SEGMENT_SPAN ||
+            angleDifferenceDeg(aBearing, bBearing) > 120.0 ||
+            deltaM > MINIMUM_CONNECTION_DISTANCE_M ||
+            deltaM > haversineMeters(a.matchedPoint, b.matchedPoint) + SIDEWALK_STATION_NOISE_M
+        ) return false
+        // Short provider subdivisions are fine; a folded link between the end legs is not.
+        for (index in first + 1 until last) {
+            val bearing = geometry.segmentsByIndex[index]?.bearingDeg?.toDouble() ?: continue
+            if (min(angleDifferenceDeg(aBearing, bearing), angleDifferenceDeg(bBearing, bearing)) > 30.0) return false
+        }
+        return true
+    }
+
+    private fun hasSidewalkAlternative(
+        best: ScoredCandidate, paired: PairedSidewalkProjection, eligible: List<ScoredCandidate>, geometry: CachedRouteGeometry,
+    ): Boolean = eligible.any { other ->
+        if (other === best || other.candidate.corridorIndex == best.candidate.corridorIndex ||
+            sameSidewalkLeg(best.candidate, other.candidate, geometry)
+        ) return@any false
+        val candidate = other.candidate
+        if (candidate.crossTrackDistanceM <= max(best.candidate.crossTrackDistanceM + SIDEWALK_STATION_NOISE_M,
+                2.0 * candidate.crossTrackSigmaM)
+        ) return@any true
+        val segment = geometry.segmentsByIndex[candidate.segmentIndex] ?: return@any false
+        projectionBoundsDistance(paired.rawPoint, segment.start, segment.end, paired.rawLongitudeScale) <=
+            paired.rawOffsetM + SIDEWALK_STATION_NOISE_M &&
+            projectToSegment(paired.rawPoint, segment.start, segment.end, paired.rawLongitudeScale).distanceM <=
+            paired.rawOffsetM + SIDEWALK_STATION_NOISE_M
     }
 
     private fun Candidate.isCloseToRoute(): Boolean = crossTrackDistanceM <= 2.0 * crossTrackSigmaM
@@ -675,6 +798,18 @@ class RouteCorridorMatcher(
         val alongTrackSigmaM: Double,
     )
 
+    private data class PairedSidewalkProjection(
+        val candidate: Candidate,
+        val rawPoint: RoutePoint,
+        val filteredPoint: RoutePoint,
+        val rawProgressM: Double,
+        val rawOffsetM: Double,
+        val rawLongitudeScale: Double,
+        val atMs: Long,
+    ) {
+        val isLateral: Boolean get() = max(rawOffsetM, candidate.crossTrackDistanceM) > SIDEWALK_REJOIN_OFFSET_M
+    }
+
     private data class ScoredCandidate(
         val candidate: Candidate,
         val cost: Double,
@@ -695,6 +830,11 @@ class RouteCorridorMatcher(
         // Existing adjacent-leg overlap distance, now used for any connected corridor pair.
         const val MINIMUM_CONNECTION_DISTANCE_M = 15.0
         const val ORDERED_CURVE_ALLOWANCE_M = 1.0
+        const val SIDEWALK_ACCURACY_LIMIT_M = 8.0
+        const val SIDEWALK_REJOIN_OFFSET_M = 8.0
+        const val SIDEWALK_OFFSET_LIMIT_M = 12.0
+        const val SIDEWALK_STATION_NOISE_M = 2.0
+        const val MAXIMUM_SIDEWALK_SEGMENT_SPAN = 3
         // Match the 5 s high-confidence recovery cadence; slower observations start new evidence.
         const val MAXIMUM_BRANCH_CONFIRMATION_GAP_MS = 5_000L
     }

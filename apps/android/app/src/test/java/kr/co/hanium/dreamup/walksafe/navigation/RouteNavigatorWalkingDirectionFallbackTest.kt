@@ -1,8 +1,10 @@
 package kr.co.hanium.dreamup.walksafe.navigation
 
 import kr.co.hanium.dreamup.walksafe.navigation.positioning.FilteredRoutePosition
+import kr.co.hanium.dreamup.walksafe.navigation.positioning.RouteMatchReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,7 +19,7 @@ class RouteNavigatorWalkingDirectionFallbackTest {
         assertNotEquals(WALKING_DIRECTION_GUIDANCE, fix(navigator, 4, 30.0).reason)
         val cue = fix(navigator, 5, 32.0)
         assertEquals(WALKING_DIRECTION_GUIDANCE, cue.reason)
-        assertTrue(cue.instruction.orEmpty().contains("걷고 있는 방향 기준 12시, 계속 직진하세요."))
+        assertEquals("가던 방향으로 계속 가세요.", cue.instruction)
         val token = requireNotNull(cue.speechCueToken)
         assertFalse(token.requiresFacingEvidence)
         assertNull(token.facingObservedAtElapsedRealtimeMs)
@@ -124,6 +126,145 @@ class RouteNavigatorWalkingDirectionFallbackTest {
         // The same guide is still pending when the user reaches its verified approach.
         val resumed = fix(navigator, 39, 77.0, accuracyM = 3f)
         assertTrue(resumed.instruction.orEmpty().contains("9시 방향으로 꺾으세요"))
+    }
+
+    @Test fun kakaoSnappedDepartureOffersOnlyStraightReferenceUntilBothFixesJoin() {
+        val nav = navigator().apply {
+            val origin = point(0.0, -21.0)
+            setRoute(route(), origin = TrustedLocation(origin.latitude, origin.longitude, 3.7f, 1_000L),
+                waitForInitialRouteJoin = true)
+        }
+        for (second in 1..8) {
+            val stationary = fix(nav, second, 0.0, north = -21.0, accuracyM = 3.7f)
+            assertEquals("route_join_unverified", stationary.reason)
+        }
+        val moving = (9..16).map { second ->
+            fix(nav, second, (second - 8) * 1.3, north = -21.0, accuracyM = 3.7f)
+        }
+        val cue = moving.first { it.speechCueToken != null }
+        assertEquals("route_guidance_parallel_sidewalk", cue.reason)
+        assertTrue(cue.instruction.orEmpty().contains("보행로를 따라 계속 가세요"))
+        assertFalse(moving.any { it.arrived || it.shouldReroute || it.speechCueToken?.isMappedTurn == true })
+        assertTrue(nav.isWaitingForInitialRouteJoin())
+        assertNull(nav.currentAcceptedRouteMatchFor(16_000L))
+        assertTrue(nav.hasCurrentDepartureSidewalkReference(16_000L))
+        val latest = moving.last()
+        assertTrue(nav.reserveInstruction(latest))
+        assertTrue(nav.isInstructionStartContextCurrent(latest, 16_100L))
+        val reversed = fix(nav, 17, 8.0, north = -21.0, accuracyM = 3.7f)
+        assertTrue(reversed.cancelStaleNavigationSpeech)
+        assertFalse(nav.isInstructionStartContextCurrent(latest, 17_100L))
+        val filteredOnly = fix(nav, 18, 12.0, north = -21.0, filteredNorth = 0.0, accuracyM = 3.7f)
+        assertEquals("route_join_unverified", filteredOnly.reason)
+        assertTrue(nav.isWaitingForInitialRouteJoin())
+        fix(nav, 19, 14.0, accuracyM = 3.7f)
+        assertFalse(nav.isWaitingForInitialRouteJoin())
+        assertNotNull(nav.currentAcceptedRouteMatchFor(19_000L))
+    }
+
+    @Test fun unverifiedDepartureMustNotEncourageEnteringAnOpposingLegOrCrossing() {
+        val origins = listOf(-10.0, -30.0, -10.0)
+        val routes = listOf(sidewalkRoute(turn = 212), route(), route().copy(
+            polyline = listOf(point(0.0), point(200.0), point(200.0, -23.0), point(0.0, -23.0))))
+        for ((index, candidate) in routes.withIndex()) {
+            val start = if (index == 0) 61.0 else 3.0
+            val north = origins[index]
+            val origin = point(start, north)
+            val nav = navigator(candidate).apply {
+                setRoute(candidate, origin = TrustedLocation(origin.latitude, origin.longitude, 3f, 1_000L),
+                    waitForInitialRouteJoin = true)
+            }
+            for (second in 1..9) {
+                val update = fix(nav, second, start + 1.3 * (second - 1), north = north, accuracyM = 3f)
+                assertFalse(update.instruction.orEmpty().contains("보행로를 따라 계속 가세요"))
+                assertNull(update.speechCueToken)
+                assertFalse(update.arrived)
+            }
+            assertTrue(nav.isWaitingForInitialRouteJoin())
+        }
+    }
+
+    @Test fun denseKakaoApproachSpeaksAConditionalTurnBeforeEitherFixRejoins() {
+        val corner = point(80.0, 9.5)
+        val denseRoute = sidewalkRoute().copy(
+            summary = WalkingRouteSummary(151, 151),
+            polyline = listOf(point(0.0), point(22.0), point(40.0, 1.5), point(58.0, 4.5), corner, point(80.0, 80.0)),
+            guidePoints = listOf(WalkingRouteGuidePoint(0, corner, null, 81, 70, turnType = 12)),
+        )
+        val nav = navigator(denseRoute)
+        fun visit(second: Int, east: Double, north: Double, filteredNorth: Double = north) =
+            fix(nav, second, east, north, accuracyM = 3f, filteredNorth = filteredNorth,
+                facing = RouteFacingObservation(80.0, 5.0, second * 1_000L), reason = RouteCompassHeadingReason.VALID)
+
+        visit(1, 6.0, 0.0)
+        var approachHeard = false
+        for (east in 8..78 step 2) {
+            val second = east / 2
+            val lineNorth = when {
+                east <= 22 -> 0.0
+                east <= 40 -> (east - 22) * 1.5 / 18
+                east <= 58 -> 1.5 + (east - 40) * 3.0 / 18
+                else -> 4.5 + (east - 58) * 5.0 / 22
+            }
+            val offset = (east - 6).coerceAtMost(10)
+            val update = visit(second, east.toDouble(), lineNorth - offset)
+            if (!approachHeard && update.instruction.orEmpty().contains("곧 경로 기준 9시 방향 회전입니다")) {
+                assertTrue(nav.reserveInstruction(update))
+                nav.acknowledgeInstruction(update, second * 1_000L)
+                approachHeard = true
+            }
+            if (east >= 68) assertEquals(RouteMatchReason.ORDERED_SIDEWALK, nav.currentRouteMatch()?.reason)
+            assertFalse(update.speechCueToken?.isVerifiedTurnApproach == true || update.arrived)
+        }
+        assertTrue(approachHeard)
+
+        // The near-corner sentence differs from the already delivered advance preview.
+        // A filtered fix nearer than 8 m is not a join while its fresh raw fix remains beside it.
+        val reference = visit(40, 80.0, 0.0, filteredNorth = 2.0)
+        assertTrue(nav.guidanceFieldLine(reference, 40_000L, fixEvaluation = true),
+            reference.instruction.orEmpty().contains("보행로가 이어지는 곳에서 9시 방향으로 꺾으세요"))
+        assertTrue(reference.instruction.orEmpty().contains("차도로 들어가지 마세요"))
+        assertFalse(reference.instruction.orEmpty().contains("건너세요"))
+        val referenceToken = requireNotNull(reference.speechCueToken)
+        assertFalse(referenceToken.isMappedTurn || referenceToken.isVerifiedTurnApproach || referenceToken.requiresFacingEvidence)
+        assertEquals(RouteMatchReason.ORDERED_SIDEWALK, nav.currentRouteMatch()?.reason)
+
+        val rejoined = visit(42, 80.0, 5.0)
+        assertTrue(rejoined.instruction.orEmpty().contains("9시 방향으로 꺾으세요"))
+        assertTrue(requireNotNull(rejoined.speechCueToken).isVerifiedTurnApproach)
+        assertFalse(rejoined.arrived || rejoined.shouldReroute)
+    }
+
+    @Test fun sidewalkTurnConfirmsTwelveOnlyAfterDeliveryAndStableOutgoingHeading() {
+        val nav = navigator(sidewalkRoute())
+        fix(nav, 1, 5.0, accuracyM = 5f)
+        val corner = (5..39).map { second ->
+            fix(nav, second, 12.0 + (second - 5) * 2.0, north = -10.0, accuracyM = 5f)
+        }.last()
+        assertTrue(corner.instruction.orEmpty().contains("보행로가 이어지는 곳에서 9시 방향으로 꺾으세요"))
+        assertTrue(nav.reserveInstruction(corner))
+        fun stationary(second: Int, heading: Double) = fix(nav, second, 80.0, north = -10.0, accuracyM = 5f,
+            facing = RouteFacingObservation(heading, 5.0, second * 1_000L), reason = RouteCompassHeadingReason.VALID)
+
+        assertFalse(stationary(40, 0.0).instruction.orEmpty().contains("방향이 맞았습니다"))
+        assertTrue(nav.isInstructionCompletionCurrent(corner, 40_100L))
+        nav.acknowledgeInstruction(corner, 40_100L)
+        assertFalse(stationary(41, 180.0).instruction.orEmpty().contains("방향이 맞았습니다"))
+        assertFalse(stationary(42, 0.0).instruction.orEmpty().contains("방향이 맞았습니다"))
+        val straight = stationary(43, 0.0)
+        assertEquals("방향이 맞았습니다. 보행로가 이어지면 12시 방향으로 가세요.", straight.instruction)
+        assertEquals("turn_outgoing_aligned", straight.reason)
+        assertFalse(straight.arrived)
+        assertNull(nav.currentAcceptedRouteMatchFor(43_000L))
+        val token = requireNotNull(straight.speechCueToken)
+        assertTrue(token.requiresFacingEvidence)
+        assertFalse(token.isMappedTurn || token.isVerifiedTurnApproach)
+        assertTrue(nav.reserveInstruction(straight))
+        assertTrue(nav.isInstructionCurrent(straight, 43_100L, RouteFacingObservation(0.0, 5.0, 43_100L)))
+        assertFalse(nav.isInstructionCurrent(straight, 43_100L, RouteFacingObservation(180.0, 5.0, 43_100L)))
+        assertTrue(nav.isInstructionCompletionCurrent(straight, 43_100L))
+        nav.acknowledgeInstruction(straight, 43_100L)
+        assertFalse(stationary(44, 0.0).instruction.orEmpty().contains("방향이 맞았습니다"))
     }
 
     @Test fun parallelSidewalkPreviewNeverCommandsTheCrossing() {

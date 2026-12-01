@@ -33,6 +33,7 @@ final class ResearchSamAssets {
     private static final float[] RGB_MEAN = {.485f, .456f, .406f};
     private static final float[] RGB_STD = {.229f, .224f, .225f};
     private static ResearchSamAssets loaded;
+    private static Forest budgetPriority;
 
     private final Net plane, context;
     final Forest whole, surface, semantic;
@@ -44,6 +45,15 @@ final class ResearchSamAssets {
     static synchronized ResearchSamAssets get(AssetManager assets) throws IOException {
         if (loaded == null) loaded = new ResearchSamAssets(assets);
         return loaded;
+    }
+
+    static synchronized Forest budgetPriority(AssetManager assets) throws IOException {
+        if (budgetPriority == null) {
+            // SAM1 conversion of the frozen raw44_priority.json, without rounding thresholds or leaf values.
+            budgetPriority = new Forest(verified(assets, "raw44_priority.forest",
+                "154726d8a7ef465a4f2f5b9690d99112db1dc9f56b397386b5af912ea65ed873"), 44);
+        }
+        return budgetPriority;
     }
 
     private ResearchSamAssets(AssetManager assets) throws IOException {
@@ -77,6 +87,10 @@ final class ResearchSamAssets {
     }
 
     private static byte[] verified(AssetManager assets, JSONObject digests, String name) throws IOException, JSONException {
+        return verified(assets, name, digests.getString(name));
+    }
+
+    private static byte[] verified(AssetManager assets, String name, String expected) throws IOException {
         byte[] bytes = read(assets, name);
         try {
             byte[] sha = MessageDigest.getInstance("SHA-256").digest(bytes);
@@ -85,7 +99,7 @@ final class ResearchSamAssets {
                 hex.append(Character.forDigit((b & 255) >>> 4, 16));
                 hex.append(Character.forDigit(b & 15, 16));
             }
-            if (!digests.getString(name).contentEquals(hex)) throw new IOException("Digest mismatch: " + name);
+            if (!expected.contentEquals(hex)) throw new IOException("Digest mismatch: " + name);
             return bytes;
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException(ex);
@@ -228,19 +242,20 @@ final class ResearchSamAssets {
 
         double[] predict(float[][] features) {
             double[] result = new double[features.length];
-            for (int i = 0; i < features.length; i++) {
-                float[] row = features[i];
-                if (row.length != columns) throw new IllegalArgumentException("Unexpected forest feature count");
-                double sum = 0;
-                for (Tree tree : trees) {
-                    int node = 0;
-                    while (tree.left[node] >= 0)
-                        node = row[tree.feature[node]] <= tree.value[node] ? tree.left[node] : tree.right[node];
-                    sum += tree.value[node];
-                }
-                result[i] = sum / trees.length;
-            }
+            for (int i = 0; i < features.length; i++) result[i] = predict(features[i]);
             return result;
+        }
+
+        double predict(float[] row) {
+            if (row.length != columns) throw new IllegalArgumentException("Unexpected forest feature count");
+            double sum = 0;
+            for (Tree tree : trees) {
+                int node = 0;
+                while (tree.left[node] >= 0)
+                    node = row[tree.feature[node]] <= tree.value[node] ? tree.left[node] : tree.right[node];
+                sum += tree.value[node];
+            }
+            return sum / trees.length;
         }
     }
 }

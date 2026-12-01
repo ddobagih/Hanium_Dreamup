@@ -7,6 +7,7 @@ import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPoint
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualMaterialPointId
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
+import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.ceil
@@ -194,6 +195,31 @@ class CapturedUnknownSpatialSupportTest {
         val fullOutput = full.result.independentWarningObjectsByMaskIndex.getValue(0)
         assertEquals(DepthSource.ARCORE_FULL_DEPTH, fullOutput.source)
         assertFalse(fullOutput.confirmedFloorOnly)
+    }
+
+    @Test fun exactFullDepthRejectsConnectedFlatSilhouetteButRetainsCurbAndUnsupportedSurface() {
+        for (variant in 0..2) {
+            val fixture = UnknownProducerFixture(128, 128, exactWarning = true)
+            val mask = fixture.rectangle(58, 40, 70, 76)
+            val pose = fixture.pose(0).copy(forwardY = -1f, forwardZ = 0f,
+                measuredTravelVelocityInAnchorMps = Vec3(0f, 0f, -.4f),
+                imageProjection = CameraImageProjection(128, 128, 64f, 48f, 64f, 96f,
+                    1f, 0f, 0f, 0f, 0f, -1f))
+            val values = IntArray(128 * 128) { index ->
+                if (variant == 2 && (index % 128 !in 58 until 70 || index / 128 !in 40 until 76)) 3_000
+                else 1_500
+            }
+            // A 2 cm raised cell must survive the robust range estimator's outlier rejection.
+            if (variant == 1) values[58 * 128 + 64] = 1_480
+            val result = fixture.process(0, 1_500, pose = pose, mask = mask, values = values, fullOnly = true).result
+            val output = result.independentWarningObjectsByMaskIndex.getValue(0)
+            assertEquals(DepthSource.ARCORE_FULL_DEPTH, output.source)
+            assertEquals("variant=$variant", variant == 0, output.confirmedFloorOnly)
+            val warningBatch = UnknownObjectFeedbackBatch.exactProximity(result.token.frameId, output.timestampMs,
+                result.token.capturedElapsedNs, 100_050L, WalkRuntimeEpoch("full-ground", 1), listOf(output))
+            if (variant == 0) assertNull(warningBatch)
+            else assertEquals("variant=$variant", output.trackId, warningBatch?.outputs?.single()?.trackId)
+        }
     }
 
     @Test fun exactMaskCorridorVetoNeedsMotionAndTheEntireRawRegionOutside() {

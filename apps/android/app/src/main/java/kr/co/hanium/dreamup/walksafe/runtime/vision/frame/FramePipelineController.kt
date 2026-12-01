@@ -7,9 +7,13 @@ import kr.co.hanium.dreamup.walksafe.PrimaryTrackingPriorityPolicy
 import kr.co.hanium.dreamup.walksafe.UprightCameraImage
 import kr.co.hanium.dreamup.walksafe.depth.*
 import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
+import kr.co.hanium.dreamup.walksafe.feedback.EARLY_YOLO_WARNING_MAX_M
 import kr.co.hanium.dreamup.walksafe.feedback.checkedObstacleFeedbackAllowed
+import kr.co.hanium.dreamup.walksafe.feedback.hasEarlyYoloCorridorEvidence
+import kr.co.hanium.dreamup.walksafe.feedback.inEarlyYoloWarningRange
 import kr.co.hanium.dreamup.walksafe.feedback.isExcludedObstacleYoloClass
 import kr.co.hanium.dreamup.walksafe.feedback.proximityFeedbackOutput
+import kr.co.hanium.dreamup.walksafe.feedback.MeasuredProximityRejection
 import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
 import kr.co.hanium.dreamup.walksafe.feedback.isMeasuredProximityWarning
 import kr.co.hanium.dreamup.walksafe.feedback.usesMeasuredProximity
@@ -250,6 +254,7 @@ internal class FramePipelineController<L : Any, Q, S, R>(
                 val current = if (warningDetection === detection) raw.guidance.outputs else emptyList()
                 originalCaptureWarningFallback(output, warningDetection.detections.size, current, tactileAt,
                     onRejection = { reason -> output.sourceDetectionIndex?.let { fallbackRejections?.put(it, reason) } },
+                    earlyYoloProximity = synthesis.earlyYoloProximity,
                     screenCenterAllows = geometry::screenCenterAllows)
             }
         if (originalMeasurements != null) {
@@ -267,6 +272,7 @@ internal class FramePipelineController<L : Any, Q, S, R>(
                 // The primary tracker owns different detection indices.
                 originalCaptureWarningFallback(output, auxiliary.detections.size, emptyList(), tactileAt,
                     onRejection = { reason -> output.sourceDetectionIndex?.let { rejections?.put(it, reason) } },
+                    earlyYoloProximity = synthesis.earlyYoloProximity,
                     screenCenterAllows = geometry::screenCenterAllows)
             }
             logWarning(auxiliary, auxiliaryMeasurements.captureRejection ?: "MEASUREMENT", auxiliaryMeasurements.outputs,
@@ -305,9 +311,11 @@ internal class FramePipelineController<L : Any, Q, S, R>(
         val gate = prioritized.firstOrNull { it.source.metric && !it.isMeasuredProximityWarning() &&
             (!exactCaptureProximity || it.checkedObstacleFeedbackAllowed(tactileAt)) &&
             it.confidence.finalScore >= FEEDBACK_MIN_DEPTH_CONFIDENCE }
+            ?: exactWarnings.firstOrNull { !it.hasEarlyYoloCorridorEvidence() }
+            ?: auxiliaryWarnings.firstOrNull { !it.hasEarlyYoloCorridorEvidence() }
+            ?: prioritized.firstOrNull { it.isMeasuredProximityWarning() && it.measuredProximityRejection(tactileAt) == null }
             ?: exactWarnings.firstOrNull()
             ?: auxiliaryWarnings.firstOrNull()
-            ?: prioritized.firstOrNull { it.isMeasuredProximityWarning() && it.measuredProximityRejection(tactileAt) == null }
         val qualitativeGate = outputs.firstOrNull {
             (!exactCaptureProximity || !usesMeasuredProximity(it.className)) && it.isCurrentQualitativeCaution(tactileAt)
         }
@@ -388,7 +396,9 @@ internal class FramePipelineController<L : Any, Q, S, R>(
                 isExcludedObstacleYoloClass(candidate.rawYoloClassId) -> "EXCLUDED_YOLO_CLASS"
                 stage != "MEASUREMENT" -> stage
                 output == null -> depthRejections[index] ?: DepthMeasurementRejection.TRACK_GEOMETRY_UNASSIGNED.name
-                else -> fallbackRejections[index] ?: "PROXIMITY_CANDIDATE"
+                fallbackRejections[index] != null -> fallbackRejections.getValue(index)
+                output.hasEarlyYoloCorridorEvidence() -> "EARLY_PROXIMITY_CANDIDATE"
+                else -> "PROXIMITY_CANDIDATE"
             }
             val age = snapshot.capturedAtElapsedRealtimeMs?.let { nowMs - it }?.takeIf { it >= 0L } ?: "-"
             runCatching {
@@ -417,6 +427,7 @@ private const val FEEDBACK_MIN_DEPTH_CONFIDENCE = 0.55f
 internal inline fun originalCaptureWarningFallback(
     output: TrackedObjectDepth, detectionCount: Int, currentOutputs: List<TrackedObjectDepth>, nowMs: Long,
     onRejection: (String) -> Unit = {},
+    earlyYoloProximity: Boolean = false,
     screenCenterAllows: (TrackedObjectDepth) -> Boolean,
 ): TrackedObjectDepth? {
     val index = output.sourceDetectionIndex ?: return null
@@ -445,6 +456,16 @@ internal inline fun originalCaptureWarningFallback(
         }
     }
     return output.proximityFeedbackOutput(nowMs, preferStructured = false).also {
-        if (it == null) onRejection(output.measuredProximityRejection(nowMs)?.name ?: "DISTANCE_UNAVAILABLE")
+        if (it == null) {
+            val distance = output.riskDistanceM
+            val rejection = output.measuredProximityRejection(nowMs)
+            onRejection(when {
+                earlyYoloProximity && rejection == MeasuredProximityRejection.OUTSIDE_2_5M &&
+                    distance != null && distance > EARLY_YOLO_WARNING_MAX_M -> "OUTSIDE_4M"
+                earlyYoloProximity && rejection == MeasuredProximityRejection.OUTSIDE_2_5M &&
+                    distance?.inEarlyYoloWarningRange() == true -> "EARLY_YOLO_CORRIDOR_UNPROVEN"
+                else -> rejection?.name ?: "DISTANCE_UNAVAILABLE"
+            })
+        }
     }
 }

@@ -13,8 +13,9 @@ final class ResearchSamFeatures {
     private static final int CHANNELS = FastSamDecoder.MASK_CHANNELS;
     private static final int PROTO_SIZE = FastSamDecoder.PROTO_SIZE;
     private static final int TEXTURE_SIZE = 192;
+    private static final float[][] NO_ROWS = new float[0][];
 
-    /** RGB prefix: 47 columns. Full semantic pool: 47 + 96 + 20 columns. */
+    /** RGB prefix: 47 columns. Semantic rows: 47 + 96 + 20 columns. */
     record Rows(float[][] whole, float[][] semantic, long baseNanos, long prototypeNanos,
                 long distributionNanos) {}
 
@@ -24,13 +25,46 @@ final class ResearchSamFeatures {
                         float[] prototypes, float[] protoMean, float[] protoStd,
                         float[] rgbPlane, float[] contextPlane, ResearchSamPrototypeGpu gpu,
                         ResearchSamDistributionGpu distribution) {
+        return computeRows(pool, rgbCount, null, bgr, detections, prototypes, protoMean, protoStd,
+            rgbPlane, contextPlane, gpu, distribution);
+    }
+
+    /** Score the complete high pool against itself, without preparing semantic inputs. */
+    static float[][] budgetWhole(List<InstanceMask> highPool, Mat bgr) {
+        int count = highPool.size();
+        if (count == 0) return NO_ROWS;
+        float[][] whole = new float[count][SCENE];
+        try (Frame frame = new Frame(highPool, bgr.cols(), bgr.rows(), false, false)) {
+            frame.prepareAppearance(bgr);
+            for (int i = 0; i < count; i++) {
+                frame.scene(i, count, whole[i]);
+                frame.clear(frame.masks[i]);
+            }
+        }
+        return whole;
+    }
+
+    /** Refine only these indices, in input order, with hierarchy over the entire bounded pool. */
+    static Rows computeBudget(List<InstanceMask> boundedPool, int[] indices, Mat bgr,
+                              float[] detections, float[] prototypes, float[] protoMean, float[] protoStd,
+                              float[] rgbPlane, float[] contextPlane, ResearchSamPrototypeGpu gpu,
+                              ResearchSamDistributionGpu distribution) {
+        return computeRows(boundedPool, 0, indices, bgr, detections, prototypes, protoMean, protoStd,
+            rgbPlane, contextPlane, gpu, distribution);
+    }
+
+    private static Rows computeRows(List<InstanceMask> pool, int rgbCount, int[] indices, Mat bgr,
+                                    float[] detections, float[] prototypes, float[] protoMean, float[] protoStd,
+                                    float[] rgbPlane, float[] contextPlane, ResearchSamPrototypeGpu gpu,
+                                    ResearchSamDistributionGpu distribution) {
         long start = System.nanoTime();
         int count = pool.size();
-        float[][] whole = new float[rgbCount][SCENE];
-        float[][] semantic = new float[count][SEMANTIC];
-        if (count == 0) return new Rows(whole, semantic, 0, 0, 0);
+        int rowCount = indices == null ? count : indices.length;
+        float[][] whole = rgbCount == 0 ? NO_ROWS : new float[rgbCount][SCENE];
+        if (rowCount == 0) return new Rows(whole, NO_ROWS, 0, 0, 0);
+        float[][] semantic = new float[rowCount][SEMANTIC];
         long baseNanos, prototypeNanos, distributionNanos = 0;
-        try (Frame frame = new Frame(pool, bgr.cols(), bgr.rows(), gpu == null)) {
+        try (Frame frame = new Frame(pool, bgr.cols(), bgr.rows(), true, gpu == null)) {
             frame.prepareAppearance(bgr);
             long stage = System.nanoTime();
             baseNanos = stage - start;
@@ -38,12 +72,11 @@ final class ResearchSamFeatures {
             if (gpu != null) gpu.begin(frame.z, frame.protoPixels, SCENE);
             start = System.nanoTime();
             prototypeNanos = start - stage;
-            for (int i = 0; i < count; i++) {
+            for (int k = 0; k < rowCount; k++) {
+                int i = indices == null ? k : indices[k];
                 Mask mask = frame.masks[i];
-                float[] row = semantic[i];
-                frame.shape(mask, row);
-                frame.hierarchy(i, count, row);
-                frame.appearance(row);
+                float[] row = semantic[k];
+                frame.scene(i, count, row);
                 if (i < rgbCount) {
                     System.arraycopy(row, 0, whole[i], 0, SCENE);
                     if (rgbCount != count) frame.hierarchy(i, rgbCount, whole[i]);
@@ -72,9 +105,9 @@ final class ResearchSamFeatures {
             if (distribution != null) {
                 start = System.nanoTime();
                 distribution.begin(rgbPlane, contextPlane, frame.w, frame.h, SHARED);
-                for (int i = 0; i < count; i++) {
-                    Mask mask = frame.masks[i];
-                    float[] row = semantic[i];
+                for (int k = 0; k < rowCount; k++) {
+                    Mask mask = frame.masks[indices == null ? k : indices[k]];
+                    float[] row = semantic[k];
                     distribution.append(mask.words, mask.t, mask.firstWord, mask.stride, mask.area, row);
                     frame.outerPlane(mask, rgbPlane, row, SHARED);
                     frame.outerPlane(mask, contextPlane, row, SHARED + 10);
@@ -96,11 +129,11 @@ final class ResearchSamFeatures {
         final Components components;
         final float[] dense, resized, dilated, gradient, samples, z, z2;
         final byte[] smallBgr, smallHsv;
-        final double[] protoSums = new double[CHANNELS], protoSquares = new double[CHANNELS];
+        final double[] protoSums, protoSquares;
         final Mat fullMask, smallMask = new Mat(), morph = new Mat();
         final Mat kernel = Mat.ones(3, 3, CvType.CV_8U);
 
-        Frame(List<InstanceMask> pool, int w, int h, boolean cpuPrototype) {
+        Frame(List<InstanceMask> pool, int w, int h, boolean semantic, boolean cpuPrototype) {
             this.w = w;
             this.h = h;
             margin = Math.max(1, roundEven(Math.max(w, h) / 192.0));
@@ -108,12 +141,17 @@ final class ResearchSamFeatures {
             int sw = Math.max(1, roundEven(w * scale)), sh = Math.max(1, roundEven(h * scale));
             smallSize = new Size(sw, sh);
             smallPixels = sw * sh;
-            double gain = Math.min((double) PROTO_SIZE / w, (double) PROTO_SIZE / h);
-            int pw = roundEven(w * gain), ph = roundEven(h * gain);
-            protoLeft = roundEven((PROTO_SIZE - pw) / 2.0 - .1);
-            protoTop = roundEven((PROTO_SIZE - ph) / 2.0 - .1);
-            protoSize = new Size(pw, ph);
-            protoPixels = pw * ph;
+            if (semantic) {
+                double gain = Math.min((double) PROTO_SIZE / w, (double) PROTO_SIZE / h);
+                int pw = roundEven(w * gain), ph = roundEven(h * gain);
+                protoLeft = roundEven((PROTO_SIZE - pw) / 2.0 - .1);
+                protoTop = roundEven((PROTO_SIZE - ph) / 2.0 - .1);
+                protoSize = new Size(pw, ph);
+                protoPixels = pw * ph;
+            } else {
+                protoLeft = protoTop = protoPixels = 0;
+                protoSize = null;
+            }
 
             int count = pool.size();
             masks = new Mask[count];
@@ -137,14 +175,16 @@ final class ResearchSamFeatures {
             colBottom = new int[w];
             components = new Components(w, h);
             dense = new float[w * h];
-            samples = new float[w * h];
+            samples = new float[semantic ? w * h : smallPixels];
             resized = new float[Math.max(smallPixels, protoPixels)];
             dilated = new float[smallPixels];
             gradient = new float[smallPixels];
             smallBgr = new byte[smallPixels * 3];
             smallHsv = new byte[smallPixels * 3];
-            z = new float[protoPixels * CHANNELS];
+            z = semantic ? new float[protoPixels * CHANNELS] : null;
             z2 = cpuPrototype ? new float[z.length] : null;
+            protoSums = cpuPrototype ? new double[CHANNELS] : null;
+            protoSquares = cpuPrototype ? new double[CHANNELS] : null;
             fullMask = new Mat(h, w, CvType.CV_32F);
         }
 
@@ -188,6 +228,12 @@ final class ResearchSamFeatures {
                     }
                 }
             }
+        }
+
+        void scene(int i, int limit, float[] out) {
+            shape(masks[i], out);
+            hierarchy(i, limit, out);
+            appearance(out);
         }
 
         void shape(Mask a, float[] out) {

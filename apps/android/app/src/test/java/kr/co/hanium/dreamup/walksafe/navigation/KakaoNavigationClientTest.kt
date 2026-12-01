@@ -75,112 +75,29 @@ class KakaoNavigationClientTest {
         assertProtocolError("provider_invalid") { client.searchDestinations(SESSION, "Station", 4, null) }
     }
 
-    @Test fun `OSM routes and reroutes to the validated Kakao penultimate or third from last vertex`() {
+    @Test fun `Kakao and OSM route to the selected Digital Hall pin without a preliminary route lookup`() {
         val approach = RoutePoint(36.140727, 128.396082)
-        val upstream = HALL_POI.copy(latitude = 36.1454)
-        val last = HALL_POI.copy(latitude = 36.1464)
-        for (tailAfterBest in listOf(listOf(last), listOf(HALL_POI.copy(latitude = 36.1461), last))) {
-            val best = HALL_POI.copy(latitude = 36.14585)
-            val transport = RecordingTransport().apply {
-                search = DIGITAL_HALL_SEARCH
-                route = relayRoute(KAKAO_WALKING_PROVIDER, listOf(approach, upstream, best) + tailAfterBest)
-            }
-            val client = BackendWalkingRouteClient(transport, RELAY, kakaoOsmRouting = true)
+        val endpoint = HALL_POI.copy(name = null)
+        for (provider in listOf(KAKAO_WALKING_PROVIDER, OSM_WALKING_PROVIDER)) {
+            val transport = RecordingTransport().apply { search = DIGITAL_HALL_SEARCH }
+            val client = BackendWalkingRouteClient(transport, RELAY, kakaoOsmRouting = provider == OSM_WALKING_PROVIDER)
             val selected = client.searchDestinations(SESSION, "Station", 4, approach).results.single()
-            assertEquals(1, transport.relayPostExecutions)
-            assertEquals("$RELAY/api/navigation/walking", transport.url)
-            val lookup = JSONObject(transport.body)
-            assertTrue(jsonPoint(approach).similar(lookup.getJSONObject("origin")))
-            assertTrue(jsonPoint(HALL_POI).similar(lookup.getJSONObject("destination")))
-            assertFalse(lookup.has("route_provider"))
-            assertNull(transport.session)
-            assertEquals("17563291", selected.id)
-            assertEquals(HALL_POI.name, selected.name)
-            assertEquals(best, selected.point)
-            assertEquals(
-                haversineMeters(approach.latitude, approach.longitude, best.latitude, best.longitude).roundToInt(),
-                selected.distanceM,
-            )
-            assertEquals(DestinationDistanceSource.STRAIGHT_LINE, selected.distanceSource)
+            assertEquals(HALL_POI, selected.point)
+            assertEquals(0, transport.relayPostExecutions)
 
-            val snappedEnd = best.copy(latitude = 36.14588, name = null)
-            for (current in listOf(RoutePoint(36.1412, 128.39603), RoutePoint(36.1454, 128.393))) {
-                transport.route = relayRoute(OSM_WALKING_PROVIDER, listOf(current, snappedEnd))
-                val route = client.fetchRoute(SESSION, WalkingRouteRequest(current, selected.point))
+            for (origin in listOf(approach, RoutePoint(36.14542, 128.39326))) {
+                transport.route = relayRoute(provider, listOf(origin, endpoint))
+                val route = client.fetchRoute(SESSION, WalkingRouteRequest(origin, selected.point))
                 val body = JSONObject(transport.body)
-                assertEquals(OSM_WALKING_PROVIDER, body.getString("route_provider"))
-                assertTrue(jsonPoint(current).similar(body.getJSONObject("origin")))
-                assertTrue(jsonPoint(best).similar(body.getJSONObject("destination")))
-                assertEquals(listOf(current, snappedEnd), route.polyline)
+                assertTrue(jsonPoint(origin).similar(body.getJSONObject("origin")))
+                assertTrue(jsonPoint(HALL_POI).similar(body.getJSONObject("destination")))
+                if (provider == OSM_WALKING_PROVIDER) {
+                    assertEquals(OSM_WALKING_PROVIDER, body.getString("route_provider"))
+                } else assertFalse(body.has("route_provider"))
+                assertEquals(listOf(origin, endpoint), route.polyline)
             }
-            assertEquals(3, transport.relayPostExecutions)
+            assertEquals(2, transport.relayPostExecutions)
         }
-    }
-
-    @Test fun `Kakao endpoint lookup requires the OSM provider, approach location, and exact Kakao POI`() {
-        val transport = RecordingTransport().apply { search = DIGITAL_HALL_SEARCH }
-        val nearby = RoutePoint(36.140727, 128.396082)
-        val osm = BackendWalkingRouteClient(transport, RELAY, kakaoOsmRouting = true)
-        val kakao = BackendWalkingRouteClient(transport, RELAY)
-        val tmap = BackendWalkingRouteClient(transport)
-        fun result(client: BackendWalkingRouteClient, origin: RoutePoint?) =
-            client.searchDestinations(SESSION, "Station", 4, origin).results.single().point
-
-        assertEquals(HALL_POI, result(osm, null))
-        assertEquals(HALL_POI, result(osm, RoutePoint(nearby.latitude - .002, nearby.longitude)))
-        assertEquals(HALL_POI, result(osm, RoutePoint(nearby.latitude, nearby.longitude + .002)))
-        assertEquals(HALL_POI, result(kakao, nearby))
-        transport.search = JSONObject(DIGITAL_HALL_SEARCH).put("provider", "tmap_poi").toString()
-        assertEquals(HALL_POI, result(tmap, nearby))
-        transport.search = DIGITAL_HALL_SEARCH.replace("17563291", "17563292")
-        assertEquals(HALL_POI, result(osm, nearby))
-        transport.search = DIGITAL_HALL_SEARCH.replace("36.1458591848598", "36.14586")
-        assertEquals(HALL_POI.copy(latitude = 36.14586), result(osm, nearby))
-        assertEquals(0, transport.relayPostExecutions)
-    }
-
-    @Test fun `campus endpoint lookup propagates invalid Kakao walking responses without a fallback target`() {
-        val transport = RecordingTransport().apply {
-            search = DIGITAL_HALL_SEARCH
-            route = JSONObject(ROUTE_RESPONSE).put("provider", OSM_WALKING_PROVIDER).toString()
-        }
-        val client = BackendWalkingRouteClient(transport, RELAY, kakaoOsmRouting = true)
-        val origin = RoutePoint(36.140727, 128.396082)
-        assertProtocolError("provider_invalid") { client.searchDestinations(SESSION, "Station", 4, origin) }
-        transport.route = ROUTE_RESPONSE
-        assertProtocolError("route_endpoint_mismatch") { client.searchDestinations(SESSION, "Station", 4, origin) }
-        assertEquals(2, transport.relayPostExecutions)
-    }
-
-    @Test fun `campus endpoint search cancels the active relay leg and rejects late results`() {
-        for (cancelOnExecution in 1..2) {
-            val origin = RoutePoint(36.140727, 128.396082)
-            val transport = RecordingTransport().apply {
-                search = DIGITAL_HALL_SEARCH
-                route = relayRoute(KAKAO_WALKING_PROVIDER, listOf(origin, HALL_POI))
-            }
-            val client = BackendWalkingRouteClient(transport, RELAY, kakaoOsmRouting = true)
-            val call = client.searchDestinationsCall(SESSION, "Station", 4, origin)
-            var executions = 0
-            transport.onRelayExecute = { if (++executions == cancelOnExecution) call.cancel() }
-            assertThrows(CancellationException::class.java) { call.execute() }
-            assertEquals(cancelOnExecution, executions)
-            assertEquals(cancelOnExecution - 1, transport.relayPostExecutions)
-            assertEquals(
-                listOf(if (cancelOnExecution == 1) "search" else "walking"),
-                transport.cancelledRelayLegs,
-            )
-        }
-    }
-
-    @Test fun `campus endpoint search cancels a walking call published after cancellation`() {
-        val transport = RecordingTransport().apply { search = DIGITAL_HALL_SEARCH }
-        val client = BackendWalkingRouteClient(transport, RELAY, kakaoOsmRouting = true)
-        val call = client.searchDestinationsCall(SESSION, "Station", 4, RoutePoint(36.140727, 128.396082))
-        transport.onRelayPostCreated = call::cancel
-        assertThrows(CancellationException::class.java) { call.execute() }
-        assertEquals(listOf("search", "walking"), transport.cancelledRelayLegs)
-        assertEquals(0, transport.relayPostExecutions)
     }
 
     @Test fun `OSM requires the relay and rejects wrong route provenance without retrying another provider`() {
@@ -468,8 +385,6 @@ class KakaoNavigationClientTest {
         var onRelayExecute: () -> Unit = {}
         var relayCancelled = false
         var relayPostExecutions = 0
-        var onRelayPostCreated: () -> Unit = {}
-        val cancelledRelayLegs = mutableListOf<String>()
 
         override fun post(url: String, body: String, session: GatewayFieldSession): String {
             this.session = session
@@ -485,7 +400,6 @@ class KakaoNavigationClientTest {
         }
 
         override fun postKakaoCall(url: String, body: String): CancellableNetworkCall<String> {
-            onRelayPostCreated()
             return relayCall("walking") {
                 this.url = url
                 this.body = body
@@ -504,10 +418,7 @@ class KakaoNavigationClientTest {
                 onRelayExecute()
                 response()
             },
-            cancelBlock = {
-                relayCancelled = true
-                cancelledRelayLegs += leg
-            },
+            cancelBlock = { relayCancelled = true },
         )
     }
 

@@ -289,6 +289,8 @@ data class TrackedObjectDepth(
     val outsideMeasuredWalkingCorridor: Boolean = false,
     /** Warning-only floor veto for this measured region, proven by fresh, same-capture Raw Depth. */
     val confirmedFloorOnly: Boolean = false,
+    /** Positive travel-corridor evidence issued only by an original-capture Kakao YOLO lane. */
+    internal val inMeasuredEarlyYoloCorridor: Boolean = false,
 ) {
     /** Original numeric approach time, with the original capture/lease and retirement behavior. */
     val approachTimeMs: Long? get() = timeToCollisionMs

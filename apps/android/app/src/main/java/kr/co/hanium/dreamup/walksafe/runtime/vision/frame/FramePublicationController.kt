@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe.runtime.vision.frame
 
 import kr.co.hanium.dreamup.walksafe.AndroidRiskSelectionPolicy
 import kr.co.hanium.dreamup.walksafe.feedback.checkedObstacleFeedbackAllowed
+import kr.co.hanium.dreamup.walksafe.feedback.hasEarlyYoloCorridorEvidence
 import kr.co.hanium.dreamup.walksafe.feedback.isMeasuredProximityWarning
 import kr.co.hanium.dreamup.walksafe.feedback.measuredProximityRejection
 import kr.co.hanium.dreamup.walksafe.feedback.usesMeasuredProximity
@@ -59,8 +60,9 @@ internal class FramePublicationController<L : Any, S, R>(
         val frameGate = input.feedbackGateOutput?.takeIf {
             !input.checkedObstacleSpeech || it.checkedObstacleFeedbackAllowed(now)
         }
-        val gateOutput = if (entry.staleReason != null) exactWarnings.firstOrNull() ?: independentGate
-            ?: frameGate else frameGate ?: exactWarnings.firstOrNull() ?: independentGate
+        val exactNearGate = exactWarnings.firstOrNull { !it.hasEarlyYoloCorridorEvidence() }
+        val gateOutput = if (entry.staleReason != null) exactNearGate ?: independentGate ?: frameGate ?: exactWarnings.firstOrNull()
+            else frameGate ?: exactNearGate ?: independentGate ?: exactWarnings.firstOrNull()
         val device = if (gateOutput?.isMeasuredProximityWarning() == true && gateOutput.measuredProximityRejection(now) == null)
             risk.measuredProximityDeviceGate(gateOutput, scope.arGeneration)
         else risk.deviceGate(gateOutput,

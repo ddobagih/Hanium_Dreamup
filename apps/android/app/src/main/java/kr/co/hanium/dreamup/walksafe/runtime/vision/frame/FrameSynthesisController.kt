@@ -14,6 +14,7 @@ import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.DepthMeasurementRejection
 import kr.co.hanium.dreamup.walksafe.depth.DepthFrameSnapshot
 import kr.co.hanium.dreamup.walksafe.depth.DepthSource
+import kr.co.hanium.dreamup.walksafe.depth.MeasuredWalkingFootprint
 import kr.co.hanium.dreamup.walksafe.depth.NamedWalkingCorridor
 import kr.co.hanium.dreamup.walksafe.depth.ObjectDepthRuntimePipeline
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
@@ -22,7 +23,12 @@ import java.util.Locale
 import kr.co.hanium.dreamup.walksafe.inference.tracking.VisualTrackingResult
 import kr.co.hanium.dreamup.walksafe.depth.CurrentTrackedFrameObservation
 import kr.co.hanium.dreamup.walksafe.feedback.DEMO_MEASURED_WARNING_MAX_AGE_MS
+import kr.co.hanium.dreamup.walksafe.feedback.inEarlyYoloWarningRange
+import kr.co.hanium.dreamup.walksafe.feedback.isExcludedObstacleYoloClass
 import kr.co.hanium.dreamup.walksafe.feedback.usesMeasuredProximity
+
+/** Capture age for recognition and presentation, never a depth join or safety budget. */
+internal const val OBJECT_RECOGNITION_MAX_AGE_MS = 2_000L
 
 internal class FrameSynthesisController(
     private val frameStateLock: Any,
@@ -31,6 +37,7 @@ internal class FrameSynthesisController(
     private val visualFrameTracker: InterFrameDetectionTracker = InterFrameDetectionTracker(
         VisualTrackingConfig(backend = VisualTrackingBackend.OPENCV_PYRAMIDAL_LK,
             maxFeaturesPerObject = 40, allowSimilarityTransform = true)),
+    val earlyYoloProximity: Boolean = false,
 ) {
     private var objectDepthPipeline = ObjectDepthRuntimePipeline(rawDepthMotionOnly = true)
     @Volatile private var visualGeometryVersion = 0L
@@ -328,6 +335,8 @@ internal class FrameSynthesisController(
                 }
             }
             val failures = rejections?.mapValuesTo(mutableMapOf()) { (_, reason) -> reason.name }
+            val earlyCorridor = if (earlyYoloProximity && outputs.any { it.riskDistanceM?.inEarlyYoloWarningRange() == true })
+                MeasuredWalkingFootprint.fromCapture(depth, evidence.motionContext) else null
             val exact = outputs.mapNotNull { output ->
                 val reason = when {
                     !usesMeasuredProximity(output.className) -> "REFERENCE_CLASS"
@@ -346,7 +355,9 @@ internal class FrameSynthesisController(
                     null
                 } else {
                     output.copy(sourceValidUntilElapsedRealtimeMs = capturedAt + DEMO_MEASURED_WARNING_MAX_AGE_MS,
-                        sourceMaxAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS)
+                        sourceMaxAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS,
+                        inMeasuredEarlyYoloCorridor = earlyCorridor != null && output.riskDistanceM?.inEarlyYoloWarningRange() == true &&
+                            !isExcludedObstacleYoloClass(output.rawYoloClassId) && earlyCorridor.containsMeasuredCenter(output))
                 }
             }
             lane.result = ExactYoloProximity(exact, failures.orEmpty())
@@ -507,7 +518,7 @@ internal class FrameSynthesisController(
         className.lowercase(Locale.US).contains("tactile") || className.contains("점자")
     private companion object {
         const val MAX_DEPTH_DETECTION_SOURCE_AGE_MS = 800L
-        const val MAX_OVERLAY_DETECTION_SOURCE_AGE_MS = 1_200L
+        const val MAX_OVERLAY_DETECTION_SOURCE_AGE_MS = OBJECT_RECOGNITION_MAX_AGE_MS
         const val MAX_OVERLAY_DETECTION_FRAME_DELTA_MS = 1_200L
     }
 }

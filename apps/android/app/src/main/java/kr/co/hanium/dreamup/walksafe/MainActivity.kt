@@ -1423,7 +1423,7 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch) = isCurrentFrameGeneration(generation, epoch)
             override fun userStepLengthM() = stepLengthEstimator.stepLengthM
             override fun retireUnstartedFeedback(trackPrefix: String) = this@MainActivity.riskFeedbackComponents.delivery.discardUnstartedFeedbackForTrackPrefix(trackPrefix)
-        }, SystemClock::elapsedRealtime)
+        }, SystemClock::elapsedRealtime, earlyYoloProximity = BuildConfig.DEBUG_KAKAO_STANDALONE)
     }
     private val frameSynthesisOwner: FrameSynthesisController by frameSynthesisHolder
     private val visualGeometryVersion get() = frameSynthesisOwner.geometryVersion
@@ -1628,7 +1628,11 @@ private val runtimeCameraLifecycle: RuntimeCameraLifecycleCoordinator<Session, A
             override fun gateText(gate: DeviceGateState) = gate.statusText()
             override fun emitFeedback(dispatch: TactileFrameFeedbackDispatch, scope: FeedbackRejectionProducerScope,
                 startIsCurrent: () -> Boolean, producerIsCurrent: () -> Boolean) {
-                riskFeedbackComponents.delivery.emitConsumedTactileFrameFeedback(dispatch, scope, startIsCurrent, producerIsCurrent)
+                val panel = recognitionDisplayGeneration
+                riskFeedbackComponents.delivery.emitConsumedTactileFrameFeedback(dispatch, scope, startIsCurrent, producerIsCurrent,
+                    warningPanelIsCurrent = if (dispatch.measuredWarningTargets.isEmpty()) null else {
+                        { recognitionDisplayOpen && recognitionDisplayGeneration == panel }
+                    })
             }
             override fun rememberFrame(frame: TactileSnapshotFrameResult, stale: Boolean, qualitative: Boolean,
                 producerIsCurrent: () -> Boolean, alertsAllowed: (Long) -> Boolean, receipt: TactileResultReceipt,
@@ -1928,6 +1932,8 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
     private val backgroundRenderer = CameraBackgroundRenderer()
     private val primaryDetectorFailureGraceMs = if (BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotEmpty())
         2_000L else MAX_DEPTH_DETECTION_SOURCE_AGE_MS
+    private val primaryDetectorCaptureAgeMs = if (BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotEmpty())
+        OBJECT_RECOGNITION_MAX_AGE_MS else MAX_DEPTH_DETECTION_SOURCE_AGE_MS
     private val visionPrimaryComposition = createVisionPrimaryComposition()
     private fun createVisionPrimaryComposition() = VisionPrimaryComposition(
         { frameStateLock }, SystemClock::elapsedRealtime, System::currentTimeMillis,
@@ -1936,6 +1942,7 @@ private val framePipelineController: FramePipelineController<ArSessionLease, ArS
         { rawCollectionTransferController.recordDueInferenceDrop() }, ::handleNativeDetectorStall,
         { runOnUiThread(it) }, { cameraReleaseHandler.removeCallbacks(it) }, MAX_DEPTH_DETECTION_SOURCE_AGE_MS,
         failureGraceMs = primaryDetectorFailureGraceMs,
+        captureAgeMs = primaryDetectorCaptureAgeMs,
     )
     private val primaryDetectorOwner by visionPrimaryComposition.detector
     /**
@@ -4401,8 +4408,12 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
                 walkSessionLifecycle.isRuntimeEpochCurrent(epoch) && cameraEnvironmentOutputsAllowed()
             }, warningLog = obstacleWarningLog)
     }
+    private val independentKakaoAuxiliaryYolo
+        get() = kakaoNavigationOrigin != null && !BuildConfig.WALKSAFE_KAKAO_OSM_ROUTING
+
     private val auxiliaryYolo = lazy {
-        AuxiliaryYolo(applicationContext, SystemClock::elapsedRealtime) {
+        AuxiliaryYolo(applicationContext, SystemClock::elapsedRealtime,
+            diagnoseColumns = independentKakaoAuxiliaryYolo) {
             if (android.util.Log.isLoggable("WalkSafeObstacle", android.util.Log.DEBUG))
                 android.util.Log.d("WalkSafeObstacle", it)
         }
@@ -4443,7 +4454,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
         primaryWorkerCompletion, PrimaryCapturePresentation(::updateFrameCaptureButton),
         { runOnUiThread(it) }, SystemClock::elapsedRealtime, System::currentTimeMillis,
         { input -> consumeRuntimeRecognitionInput(input) { it } },
-        supplement = if (kakaoNavigationOrigin == null) null else { work, snapshot, current ->
+        supplement = if (kakaoNavigationOrigin == null || independentKakaoAuxiliaryYolo) null else { work, snapshot, current ->
             val evidence = snapshot.frameEvidence
             if (evidence?.navigationActive == true && evidence.depthMapper != null) {
                 auxiliaryYolo.value.offer(work.input.cameraFrame, snapshot.copy(reportImage = null, reportCaptureFacts = null),
@@ -10564,6 +10575,10 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
             locationPermissionReady() && locationServiceEnabled() &&
             pendingDecision == RouteNavigatorUserDecision.LOCATION_RECHECK && routeNavigator.canResumeAfterPositionRecovery())
             "현재 위치를 다시 확인하고 있습니다. 확인되면 안내를 자동으로 이어갑니다."
+        else if (initialJoinPending && !routeRequestPending && trustedLocationReady && !positionGuidancePaused &&
+            locationPermissionReady() && locationServiceEnabled() &&
+            routeNavigator.hasCurrentDepartureSidewalkReference(elapsedRealtimeMs()))
+            "현재 보행 방향을 안내하고 있습니다. 경로 연결은 확인 중입니다."
         else NativeRouteGuidancePresentation.locationReason(
             runtimeActive, trustedLocationReady, routeRequestPending, pendingDecision, backendReason,
             initialJoinPending,
@@ -11555,7 +11570,7 @@ private fun createGatewayWalkSessionController() = GatewayWalkSessionController(
 
         cameraScreenStatus = cameraComposer.createCameraStatus()
         cameraScreenControls = cameraComposer.createCameraControls(cameraScreenStatus, ::closeLiveCameraScreen)
-        recognitionOverlay = cameraComposer.createDebugOverlay().apply { visibility = View.GONE }
+        recognitionOverlay = DebugBboxOverlayView.recognitionWarnings(this).apply { visibility = View.GONE }
         recognitionStatus = cameraComposer.createRecognitionStatus()
         recognitionControls = cameraComposer.createRecognitionControls(recognitionStatus) { closeRecognitionDisplay() }
 
@@ -14912,10 +14927,71 @@ private fun handleStartupCapabilityConfirmAction() = startupConfirmationInteract
         expectedWalkEpoch: WalkRuntimeEpoch,
         expectedArSessionGeneration: Long,
         visualFrameKey: VisualFrameKey? = null,
-    ) = primaryArSubmissionBridge.schedule(
-        recognitionInput, arLease, frame, timestampMs, capturedAtMs, elapsedRealtimeMs,
-        capturedDepthSnapshot, frameGeneration, expectedWalkEpoch, expectedArSessionGeneration, visualFrameKey,
-    )
+    ) {
+        if (independentKakaoAuxiliaryYolo && frameRouteEvidence.navigationActive() &&
+            postLoginDeviceFeatureEnabled(PostLoginDeviceCheckFeature.OBSTACLE_DETECTION)) {
+            scheduleKakaoAuxiliaryCapture(recognitionInput, arLease, frame, timestampMs, capturedAtMs,
+                elapsedRealtimeMs, capturedDepthSnapshot, frameGeneration, expectedWalkEpoch)
+        }
+        primaryArSubmissionBridge.schedule(
+            recognitionInput, arLease, frame, timestampMs, capturedAtMs, elapsedRealtimeMs,
+            capturedDepthSnapshot, frameGeneration, expectedWalkEpoch, expectedArSessionGeneration, visualFrameKey,
+        )
+    }
+
+    private fun scheduleKakaoAuxiliaryCapture(
+        input: RuntimeRecognitionInput?, lease: ArSessionLease, frame: Frame,
+        frameTimestampMs: Long, capturedWallMs: Long, capturedElapsedMs: Long,
+        depth: DepthFrameSnapshot, generation: Int, epoch: WalkRuntimeEpoch,
+    ) {
+        val helper = auxiliaryYolo.value
+        if (!helper.readyForCapture()) return
+        val frameId = frame.timestamp
+        if (input == null) {
+            helper.captureDenied(frameId, "NO_CPU_IMAGE")
+            return
+        }
+        if (!FrameRecognitionAdmission.matchesDepth(input.cameraTimestampNs, frameId, depth)) {
+            helper.captureDenied(frameId, "CAPTURE_IDENTITY_MISMATCH")
+            return
+        }
+        val geometryVersion = input.geometryVersion
+        val observation = RuntimeMetricArObservation(lease.session, lease.provider, lease.purpose, lease.generation)
+        fun captureDenial(): String? = when {
+            latestInferenceThermalThrottled == true -> "THERMAL_THROTTLED"
+            !isCurrentFrameGeneration(generation, epoch) || !frameRouteEvidence.navigationActive() -> "WALK_RETIRED"
+            geometryVersion != frameSynthesisOwner.geometryVersion -> "GEOMETRY_CHANGED"
+            !runtimeMetricSession.currentRuntimeCameraVisualLeaseAllowsWork(observation) -> "CAMERA_LEASE_DENIED"
+            else -> null
+        }
+        captureDenial()?.let {
+            helper.captureDenied(frameId, it)
+            return
+        }
+        val camera = input.cameraFrame
+        val mapper = frameGeometry.createFrozenDepthMapper(frame, frameId, camera.width, camera.height, depth)
+        if (mapper == null) {
+            helper.captureDenied(frameId, "DEPTH_MAPPER_UNAVAILABLE")
+            return
+        }
+        val evidence = DetectionFrameEvidence(
+            frameId, frameTimestampMs, depth, mapper, frameRouteEvidence.projectionContext(frame, capturedElapsedMs),
+            frameRouteEvidence.motionContext(capturedElapsedMs), navigationActive = true,
+            tmapOnRoute = frameRouteEvidence.tmapOnRoute(), imageQuarterTurns = input.imageQuarterTurns,
+            geometryVersion = geometryVersion,
+        )
+        val capture = DetectionSnapshot(
+            emptyList(), AndroidDetectionSnapshotFrameIdentity(frameId, frameTimestampMs),
+            capturedWallMs, null, null, camera.width, camera.height, null, null,
+            partial = false, frameEvidence = evidence, capturedAtElapsedRealtimeMs = capturedElapsedMs,
+        )
+        helper.offer(camera, capture, current = { captureDenial() == null },
+            publish = { frameSynthesisOwner.publishAuxiliarySnapshot(it, generation, epoch) },
+            sameFramePrimary = {
+                latestDetectionSnapshot.takeIf { it.captureFrameId == frameId && !it.partial &&
+                    it.frameEvidence?.geometryVersion == geometryVersion && it.completedAtMs != null }?.detections.orEmpty()
+            })
+    }
 
     private fun encodeDebugFrameJpeg(cameraFrame: OwnedYuvFrame): ByteArray? {
         return try {
@@ -15522,9 +15598,11 @@ generation != cameraFallbackGeneration
         }
     }
 
-    private fun recognitionDisplayOwnerCurrent(): Boolean = recognitionDisplayOpen && isActivityForeground &&
-        nativeUiPage == NativeUiPage.GUIDANCE && isInWalkInteractionArea() &&
-        recognitionDisplayOwner == (walkSessionLifecycle.snapshot().epoch to GatewaySessionProcessCoordinator.snapshot().generation)
+    private fun recognitionDisplayOwnerCurrent(): Boolean = recognitionDisplayOwner?.let { (epoch, accountGeneration) ->
+        recognitionDisplayOpen && isActivityForeground && nativeUiPage == NativeUiPage.GUIDANCE &&
+            isInWalkInteractionArea() && epoch == walkSessionLifecycle.snapshot().epoch &&
+            accountGeneration == GatewaySessionProcessCoordinator.snapshot().generation
+    } == true
 
     /** UI-only: no session transition, camera binding, model load or speech command. */
     private fun openRecognitionDisplay() {
@@ -15565,17 +15643,27 @@ generation != cameraFallbackGeneration
         if (!recognitionDisplayOwnerCurrent() || !::recognitionOverlay.isInitialized) return
         val owner = recognitionDisplayOwner ?: return
         val panel = recognitionDisplayGeneration
+        val detector = primaryDetectorOwner.projection().frameGeneration
+        val arSession = arSessionOwner.observe().generation
+        val feedbackGeneration = feedbackLifecycleGeneration
+        val geometry = visualGeometryVersion
         val rect = synchronized(frameStateLock) {
+            if (visualGeometryVersion != geometry) return
             frameGeometry.normalizedCapturedViewportRect(warning.frameId, warning.bboxNorm)
         } ?: return
-        // Camera or geometry retirement prevents new admissions, not a hold already on this panel.
-        fun ownerIsCurrent(): Boolean =
+        // The source image/metric/camera gates admitted this projection. Only stable scene
+        // ownership and hard invalidation may clear it before the visual hold expires.
+        fun sceneIsCurrent(): Boolean =
             recognitionDisplayGeneration == panel && recognitionDisplayOwner == owner &&
-                recognitionDisplayOwnerCurrent() && isWalkSessionRuntimeActive() &&
-                !permissionRecoveryGate.blocksAutomaticResourceStart && phoneMountingOutputsAllowed &&
+                isFeedbackLifecycleCurrent(feedbackGeneration) &&
+                primaryDetectorOwner.projection().frameGeneration == detector &&
+                arSessionOwner.observe().generation == arSession && visualGeometryVersion == geometry &&
+                recognitionDisplayOwnerCurrent() && walkSessionLifecycle.isRuntimeEpochCurrent(owner.first) &&
+                isWalkSessionRuntimeActive() &&
+                !permissionRecoveryGate.blocksAutomaticResourceStart && hasCameraPermission() && phoneMountingOutputsAllowed &&
                 walkRuntimeSafetyCoordinator.latchedStop()?.epoch != owner.first
         val box = RecognitionWarningBox(rect, warning.model, warning.trackId, warning.observedAtMs)
-        val shown = recognitionOverlay.showRecognitionWarning(box, ::ownerIsCurrent)
+        val shown = recognitionOverlay.showRecognitionWarning(box, ::sceneIsCurrent)
         if (shown && BuildConfig.DEBUG) android.util.Log.d("WalkSafeObstacle",
             "model=${warning.model.label} stage=warning_box frame=${warning.frameId} " +
                 "track=${warning.trackId} eligible_at_ms=$observedAt min_hold_ms=${RecognitionWarningHold.MIN_VISIBLE_MS}")
@@ -15648,6 +15736,10 @@ generation != cameraFallbackGeneration
                     "${index + 1}. $kind · 영역 ${row.memberCount}개 · $range"
                 }.joinToString("\n")
         }.orEmpty()
+        val budgetText = if (BuildConfig.WALKSAFE_FASTSAM_BUDGET_SEM8 && running && cameraFresh && !cameraFallbackRunning)
+            unknownRuntimeService?.latestBudgetPreview()?.takeIf { it.token().cameraTimestampNs <= recognitionCameraTimestampNs }
+                ?.let { "\nFastSAM 묶음 ${it.rgbGroups()}개 · 추가 ${it.additions().size}개 (경고 아님)" }.orEmpty()
+        else ""
         val historicalSamText = if (unknown.isEmpty() && running && cameraFresh && !cameraFallbackRunning &&
             unknownCaptureCoordinatorLazy.isInitialized()) {
             unknownCaptureCoordinator.historicalSamDisplay()?.takeIf { it.capturedAtElapsedRealtimeMs <= now }?.let {
@@ -15656,7 +15748,7 @@ generation != cameraFallbackGeneration
         } else ""
         val text = GuidanceRecognitionDisplay.status(frame, now, cameraFresh, running) + cameraXSamText + historicalSamText +
             (if (unknown.isEmpty()) "" else "\nFastSAM 거리 (표시용)\n" + unknown.joinToString("\n") { it.label(now) }) +
-            groupedText
+            groupedText + budgetText
         if (recognitionStatus.text.toString() != text) recognitionStatus.text = text
         // Conceal a frozen camera texture on pause/loss without pausing or clearing the camera itself.
         recognitionOverlay.setBackgroundColor(if (running && cameraFresh) android.graphics.Color.TRANSPARENT else android.graphics.Color.BLACK)
@@ -16336,7 +16428,7 @@ generation != cameraFallbackGeneration
             val cause = if (error is DetectorValidOutputExpired) "no_fresh_output" else "runtime_exception"
             android.util.Log.d("WalkSafeVisionBackend",
                 "lane=primary_yolo event=runtime_failure cause=$cause type=${error.javaClass.simpleName} " +
-                    "generation=$expectedDetectorGeneration source_age_ms=$MAX_DEPTH_DETECTION_SOURCE_AGE_MS " +
+                    "generation=$expectedDetectorGeneration source_age_ms=$primaryDetectorCaptureAgeMs " +
                     "recovery_budget_ms=$primaryDetectorFailureGraceMs")
         }
         primaryDetectorLifecycleController.runtimeFailure(error, expectedDetectorGeneration, expectedWalkEpoch)
@@ -20171,7 +20263,7 @@ private fun performWalkSessionSafetyStopCleanup(
         const val LOCATION_FASTEST_INTERVAL_MS = 700L
         const val GATEWAY_WALK_RENEW_INTERVAL_MS = 30_000L
         const val FEEDBACK_MIN_DEPTH_CONFIDENCE = 0.55f
-        const val MAX_OVERLAY_DETECTION_SOURCE_AGE_MS = 1_200L
+        const val MAX_OVERLAY_DETECTION_SOURCE_AGE_MS = OBJECT_RECOGNITION_MAX_AGE_MS
         const val MAX_DEPTH_DETECTION_SOURCE_AGE_MS = 800L
         const val MAX_OVERLAY_DETECTION_FRAME_DELTA_MS = 1_200L
         const val MAX_DEPTH_DETECTION_FRAME_DELTA_MS = 800L

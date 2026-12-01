@@ -8,18 +8,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecognitionWarningHoldTest {
-    private val rect = RectNorm(12f, 32f, 50f, 70f)
+    private val rect = RectNorm(.12f, .32f, .50f, .60f)
     private val fastSam = RecognitionWarningBox(rect, SelectedMeasuredWarning.Model.FASTSAM, "track-1", 9_500L)
     private val yolo = RecognitionWarningBox(rect, SelectedMeasuredWarning.Model.YOLO, "track-1", 9_500L)
     private val otherYolo = yolo.copy(trackId = "track-2", sourceObservedAtMs = 9_600L)
 
     @Test fun startsEachHoldOnFirstPaintAndExpiresTracksIndependently() {
         val hold = RecognitionWarningHold()
-        assertTrue(hold.admit(yolo) { true })
-        assertTrue(hold.admit(fastSam) { true })
+        assertTrue(hold.admit(yolo, 10_000L) { true })
+        assertTrue(hold.admit(fastSam, 10_000L) { true })
         assertPaint(hold, 10_400L, 1_000L, fastSam, yolo)
 
-        assertTrue(hold.admit(otherYolo) { true })
+        assertTrue(hold.admit(otherYolo, 10_600L) { true })
         assertPaint(hold, 10_800L, 600L, fastSam, yolo, otherYolo)
         assertPaint(hold, 11_399L, 1L, fastSam, yolo, otherYolo)
         assertPaint(hold, 11_400L, 400L, otherYolo)
@@ -29,13 +29,13 @@ class RecognitionWarningHoldTest {
 
     @Test fun sameTrackReceiptUpdatesGeometryAndRenewsOnlyThatModelAndTrack() {
         val hold = RecognitionWarningHold()
-        assertTrue(hold.admit(fastSam) { true })
-        assertTrue(hold.admit(yolo) { true })
-        assertTrue(hold.admit(otherYolo) { true })
+        assertTrue(hold.admit(fastSam, 10_000L) { true })
+        assertTrue(hold.admit(yolo, 10_000L) { true })
+        assertTrue(hold.admit(otherYolo, 10_000L) { true })
         assertPaint(hold, 10_000L, 1_000L, fastSam, yolo, otherYolo)
 
-        val updated = yolo.copy(rect = RectNorm(28f, 40f, 80f, 65f), sourceObservedAtMs = 10_800L)
-        assertTrue(hold.admit(updated) { true })
+        val updated = yolo.copy(rect = RectNorm(.28f, .40f, .65f, .55f), sourceObservedAtMs = 10_800L)
+        assertTrue(hold.admit(updated, 10_800L) { true })
         assertPaint(hold, 10_900L, 100L, fastSam, updated, otherYolo)
         assertPaint(hold, 11_000L, 900L, updated)
         assertPaint(hold, 11_899L, 1L, updated)
@@ -44,46 +44,53 @@ class RecognitionWarningHoldTest {
 
     @Test fun duplicateAndOutOfOrderCapturesCannotRenewOrResurrectABox() {
         val hold = RecognitionWarningHold()
-        assertTrue(hold.admit(yolo) { true })
+        assertTrue(hold.admit(yolo, 10_000L) { true })
         assertPaint(hold, 10_000L, 1_000L, yolo)
 
-        val duplicate = yolo.copy(rect = RectNorm(0f, 0f, 5f, 5f))
+        val duplicate = yolo.copy(rect = RectNorm(0f, 0f, .5f, .5f))
         val older = duplicate.copy(sourceObservedAtMs = yolo.sourceObservedAtMs - 1L)
-        assertFalse(hold.admit(duplicate) { true })
-        assertFalse(hold.admit(older) { true })
+        assertFalse(hold.admit(duplicate, 10_500L) { true })
+        assertFalse(hold.admit(older, 10_500L) { true })
         assertPaint(hold, 10_999L, 1L, yolo)
         assertPaint(hold, 11_000L, null)
-        assertFalse(hold.admit(duplicate) { true })
-        assertFalse(hold.admit(older) { true })
+        assertFalse(hold.admit(duplicate, 11_001L) { true })
+        assertFalse(hold.admit(older, 11_001L) { true })
         assertPaint(hold, 11_001L, null)
 
         val newer = yolo.copy(sourceObservedAtMs = 11_100L)
-        assertTrue(hold.admit(newer) { true })
+        assertTrue(hold.admit(newer, 11_100L) { true })
         assertPaint(hold, 11_200L, 1_000L, newer)
     }
 
-    @Test fun ownerRetirementRemovesOnlyItsTrackAndClearDiscardsEveryHold() {
+    @Test fun invalidSceneClearsBothLayersAndRecoveryCannotReviveOldCaptures() {
         val hold = RecognitionWarningHold()
-        var current = true
-        assertTrue(hold.admit(fastSam) { current })
-        assertTrue(hold.admit(yolo) { true })
+        var valid = true
+        fun sceneCurrent() = valid
+        assertTrue(hold.admit(fastSam, 10_000L, ::sceneCurrent))
+        assertTrue(hold.admit(yolo, 10_000L, ::sceneCurrent))
         assertPaint(hold, 10_000L, 1_000L, fastSam, yolo)
 
-        current = false
-        assertPaint(hold, 10_001L, 999L, yolo)
-        val newFastSam = fastSam.copy(sourceObservedAtMs = 10_001L)
-        assertFalse(hold.admit(newFastSam) { current })
-        assertFalse(hold.admit(yolo.copy(sourceObservedAtMs = 10_001L)) { current })
-        current = true
-        assertPaint(hold, 10_002L, 998L, yolo)
+        valid = false
+        assertPaint(hold, 10_001L, null)
+        val fresh = fastSam.copy(sourceObservedAtMs = 10_001L)
+        assertFalse(hold.admit(fresh, 10_001L, ::sceneCurrent))
+        valid = true
+        assertPaint(hold, 10_002L, null)
+        assertFalse(hold.admit(fastSam, 10_002L, ::sceneCurrent))
+        assertTrue(hold.admit(fresh, 10_002L, ::sceneCurrent))
+        assertPaint(hold, 10_002L, 1_000L, fresh)
 
-        assertTrue(hold.admit(newFastSam) { current })
-        assertPaint(hold, 10_003L, 997L, newFastSam, yolo)
-        assertTrue(hold.admit(otherYolo) { true })
         hold.clear()
+        assertPaint(hold, 10_003L, null)
+        assertFalse(hold.admit(fresh, 10_003L, ::sceneCurrent))
         assertPaint(hold, 10_004L, null)
-        assertTrue(hold.admit(fastSam) { true })
-        assertPaint(hold, 10_005L, 1_000L, fastSam)
+    }
+
+    @Test fun slowRecognitionCanBeAdmittedAtTwoSecondsButNotAfterIt() {
+        val hold = RecognitionWarningHold()
+        assertTrue(hold.admit(yolo, 11_500L) { true })
+        assertFalse(hold.admit(fastSam, 11_501L) { true })
+        assertPaint(hold, 11_500L, 1_000L, yolo)
     }
 
     private fun assertPaint(

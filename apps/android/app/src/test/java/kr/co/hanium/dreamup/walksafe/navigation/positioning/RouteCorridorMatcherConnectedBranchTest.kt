@@ -87,6 +87,54 @@ class RouteCorridorMatcherConnectedBranchTest {
     }
 
     @Test
+    fun pairedSidewalkContinuityRejectsAmbiguityReverseMotionAndMissingFreshRawEvidence() {
+        fun matcher() = RouteCorridorMatcher(RouteCorridorMatcherConfig(
+            progressSigmaM = 80.0, allowReverseTravel = true, timeScaledProgressPrior = true,
+            orderedBranchContinuity = true,
+        ))
+        val approach = listOf(point(-40.0), point(15.0), point(40.0, 2.0), point(70.0, 6.0), point(70.0, 60.0))
+        fun step(
+            matcher: RouteCorridorMatcher, route: List<RoutePoint>, east: Double, north: Double, at: Long,
+            rawAt: Long = at, rawNorth: Double = north, accuracy: Double = 3.0,
+        ): RouteCorridorMatchResult {
+            val raw = position(east, rawNorth, accuracy, rawAt).toTrustedLocation()
+            return matcher.match("sidewalk", route, position(east, north, accuracy, at), pairedRawLocation = raw)
+        }
+        fun seeded() = matcher().also {
+            assertEquals(RouteMatchReason.MATCHED, step(it, approach, 5.0, 0.0, 1_000).reason)
+            step(it, approach, 7.0, -4.0, 3_000)
+            assertEquals(RouteMatchReason.ORDERED_SIDEWALK, step(it, approach, 9.0, -9.0, 5_000).reason)
+        }
+        assertEquals(RouteMatchReason.ORDERED_SIDEWALK, step(seeded(), approach, 11.0, -10.0, 6_000).reason)
+        assertNotEquals(RouteMatchReason.ORDERED_SIDEWALK, step(seeded(), approach, 5.0, -10.0, 6_000).reason)
+        assertNotEquals(RouteMatchReason.ORDERED_SIDEWALK, step(seeded(), approach, 11.0, -10.0, 11_000).reason)
+        assertNotEquals(RouteMatchReason.ORDERED_SIDEWALK,
+            step(seeded(), approach, 11.0, -10.0, 6_000, rawAt = 5_000).reason)
+        assertNotEquals(RouteMatchReason.ORDERED_SIDEWALK,
+            step(seeded(), approach, 11.0, -10.0, 6_000, rawNorth = 4.0).reason)
+        val interrupted = seeded()
+        interrupted.onPositioningEvidenceInterrupted()
+        assertNotEquals(RouteMatchReason.ORDERED_SIDEWALK, step(interrupted, approach, 11.0, -10.0, 6_000).reason)
+
+        // An equally plausible opposite-direction return leg is not part of the approach sidewalk.
+        val fork = listOf(point(-100.0), point(60.0), point(60.0, 18.0), point(-100.0, 18.0))
+        val nearFork = matcher()
+        step(nearFork, fork, 20.0, 0.0, 1_000, accuracy = 5.0)
+        step(nearFork, fork, 22.0, 4.0, 3_000, accuracy = 5.0)
+        step(nearFork, fork, 24.0, 7.0, 5_000, accuracy = 5.0)
+        val ambiguous = step(nearFork, fork, 26.0, 9.0, 6_000, accuracy = 5.0)
+        assertNotEquals(RouteMatchReason.ORDERED_SIDEWALK, ambiguous.reason)
+        assertEquals(RouteMatchQuality.LOW, ambiguous.quality)
+
+        // A genuine branch can still use normal two-fix hysteresis; it never gets the shortcut.
+        assertEquals(RouteMatchReason.BRANCH_SWITCH_PENDING,
+            step(nearFork, fork, 26.0, 18.0, 7_000, accuracy = 5.0).reason)
+        val switched = step(nearFork, fork, 25.0, 18.0, 8_000, accuracy = 5.0)
+        assertEquals(RouteMatchReason.MATCHED, switched.reason)
+        assertEquals(2, switched.segmentIndex)
+    }
+
+    @Test
     fun farApartPiecesOfADenseLoopStillCompete() {
         val loop = (0..720).map { step ->
             val angle = Math.toRadians(step * 0.5)

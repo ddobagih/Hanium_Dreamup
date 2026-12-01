@@ -15,6 +15,7 @@ final class ResearchSamProcessor implements AutoCloseable {
     private final ResearchSamAssets assets;
     private final FastSamDecoder decoder = new FastSamDecoder();
     private final ResearchSamPolicy policy = new ResearchSamPolicy();
+    private final ResearchSamAssets.Forest budgetPriority;
     private final ResearchSamFlow flow = new ResearchSamFlow();
     private final Mat bgrSource = new Mat(), bgr = new Mat(), gray = new Mat();
     private final Mat graySource = new Mat();
@@ -39,8 +40,13 @@ final class ResearchSamProcessor implements AutoCloseable {
     private ResearchSamForestGpu semanticForest;
 
     static ResearchSamProcessor load(AssetManager assets, GpuMode mode) throws IOException {
+        return load(assets, mode, false);
+    }
+
+    static ResearchSamProcessor load(AssetManager assets, GpuMode mode, boolean budgetSem8) throws IOException {
         // OpenCV must be loaded before constructing any Mat.
-        var processor = new ResearchSamProcessor(ResearchSamAssets.get(assets));
+        var weights = ResearchSamAssets.get(assets);
+        var processor = new ResearchSamProcessor(weights, budgetSem8 ? ResearchSamAssets.budgetPriority(assets) : null);
         if (mode != GpuMode.CPU) {
             try {
                 processor.context = ResearchSamPrototypeGpu.open(mode.prototype);
@@ -77,13 +83,20 @@ final class ResearchSamProcessor implements AutoCloseable {
         Log.w("WalkSafeSamTemporal", "SHADOW_GPU_UNAVAILABLE backend=CPU reason=" + cause.getMessage());
     }
 
-    private ResearchSamProcessor(ResearchSamAssets assets) { this.assets = assets; }
+    private ResearchSamProcessor(ResearchSamAssets assets, ResearchSamAssets.Forest budgetPriority) {
+        this.assets = assets;
+        this.budgetPriority = budgetPriority;
+    }
+
+    record BudgetAudit(List<InstanceMask> pool, List<ResearchSamPolicy.BudgetGroup> groups,
+                       int[] inspected, int[] eligible, double[] probabilities,
+                       int attempted, int baseCount, int added, long prefixNs, long refinementNs) {}
 
     record Frame(List<InstanceMask> observations, List<ResearchSamFlow.Box> boxes, int width, int height,
                  int rawCount, int rgbCount, int semanticCount, long inputNs, long decodeNs, long planeNs,
                  long contextNs, long baseNs, long prototypeNs, long distributionsNs, long rankNs,
                  long selectionNs, long rgbPolicyNs, long extensionNs, long partsNs, long flowNs,
-                 boolean gpuPrototype, boolean gpuDistribution, boolean gpuForest) {}
+                 boolean gpuPrototype, boolean gpuDistribution, boolean gpuForest, BudgetAudit budget) {}
 
     Frame observation(long captureNs, int width, int height, int[] argb, float[] detections, float[] prototypes) {
         long start = System.nanoTime();
@@ -115,6 +128,7 @@ final class ResearchSamProcessor implements AutoCloseable {
 
     // Package-private so Android replay can feed the exact BGR frames without camera YUV conversion.
     Frame observe(long captureNs, Mat image, float[] detections, float[] prototypes, long start) {
+        if (budgetPriority != null) return observeBudget(image, detections, prototypes, start);
         long inputEnd = System.nanoTime();
         var pool = decoder.decodeResearch(detections, prototypes, image.cols(), image.rows());
         long decodeEnd = System.nanoTime();
@@ -154,7 +168,61 @@ final class ResearchSamProcessor implements AutoCloseable {
             inputEnd - start, decodeEnd - inputEnd, planes.rgbNanos(), planes.contextNanos(), rows.baseNanos(),
             rows.prototypeNanos(), rows.distributionNanos(), rankEnd - rankStart, selectionEnd - rankEnd,
             policy.rgbPolicyNanos(), policy.semanticExtensionNanos(), policy.partsNanos(), System.nanoTime() - selectionEnd,
-            gpuPrototype, gpuDistribution, gpuForest);
+            gpuPrototype, gpuDistribution, gpuForest, null);
+    }
+
+    private Frame observeBudget(Mat image, float[] detections, float[] prototypes, long start) {
+        long inputEnd = System.nanoTime();
+        var decoderContext = decoder.budgetContext(detections, prototypes, image.cols(), image.rows());
+        var high = decoderContext.base();
+        long baseDecoded = System.nanoTime();
+        var planes = assets.planes(image, prototypes);
+        long wholeStart = System.nanoTime();
+        var wholeRows = ResearchSamFeatures.budgetWhole(high.masks(), image);
+        long wholeEnd = System.nanoTime();
+        var whole = assets.whole.predict(wholeRows);
+        var surface = assets.surface.predict(wholeRows);
+        long baseRankEnd = System.nanoTime();
+        var immutable = policy.budgetBase(high.masks(), high.rawCount(), high.rgbCount(), whole, surface, planes.rgb());
+        long prefixEnd = System.nanoTime();
+        var pool = decoderContext.inspect(immutable.owned(), budgetPriority);
+        long inspected = System.nanoTime();
+        int[] eligible = policy.budgetEligible(immutable, pool.masks(), pool.inspectedIndices());
+        long filtered = System.nanoTime();
+        ResearchSamFeatures.Rows rows;
+        try {
+            rows = ResearchSamFeatures.computeBudget(pool.masks(), eligible, image, detections, prototypes,
+                assets.protoMean, assets.protoStd, planes.rgb(), planes.context(), prototype, distribution);
+        } catch (ResearchSamPrototypeGpu.Unavailable | LinkageError ex) {
+            if (context == null) throw ex;
+            useCpu(ex);
+            rows = ResearchSamFeatures.computeBudget(pool.masks(), eligible, image, detections, prototypes,
+                assets.protoMean, assets.protoStd, planes.rgb(), planes.context(), null, null);
+        }
+        boolean gpuPrototype = eligible.length != 0 && prototype != null;
+        boolean gpuDistribution = eligible.length != 0 && distribution != null;
+        boolean gpuForest = eligible.length != 0 && semanticForest != null;
+        long semanticStart = System.nanoTime();
+        double[] probabilities;
+        try {
+            probabilities = gpuForest ? semanticForest.predict(rows.semantic()) : assets.semantic.predict(rows.semantic());
+        } catch (ResearchSamPrototypeGpu.Unavailable | LinkageError ex) {
+            if (!gpuForest) throw ex;
+            useCpu(ex);
+            gpuForest = false;
+            probabilities = assets.semantic.predict(rows.semantic());
+        }
+        long semanticEnd = System.nanoTime();
+        var output = policy.budgetFinish(immutable, pool.masks(), eligible, probabilities);
+        long end = System.nanoTime();
+        return new Frame(output.observations(), List.of(), image.cols(), image.rows(), high.rawCount(), high.rgbCount(),
+            eligible.length, inputEnd - start, baseDecoded - inputEnd + inspected - prefixEnd,
+            planes.rgbNanos(), planes.contextNanos(), wholeEnd - wholeStart + rows.baseNanos(),
+            rows.prototypeNanos(), rows.distributionNanos(), baseRankEnd - wholeEnd + semanticEnd - semanticStart,
+            prefixEnd - baseRankEnd + filtered - inspected + end - semanticEnd, prefixEnd - baseRankEnd,
+            end - prefixEnd, 0L, 0L, gpuPrototype, gpuDistribution, gpuForest,
+            new BudgetAudit(pool.masks(), output.groups(), pool.inspectedIndices(), eligible, probabilities,
+                pool.attempted(), output.baseCount(), output.added(), prefixEnd - start, end - prefixEnd));
     }
 
     List<ResearchSamFlow.Box> intermediate(long captureNs, int width, int height, byte[] luma) {

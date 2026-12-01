@@ -32,6 +32,8 @@ import kotlin.math.roundToInt
 internal class AuxiliaryYolo(
     private val context: Context,
     private val clock: () -> Long,
+    private val diagnoseColumns: Boolean = false,
+    private val lane: String = "aux_yolo",
     private val log: (String) -> Unit,
 ) : AutoCloseable {
     private val worker = Executors.newSingleThreadExecutor { task ->
@@ -44,39 +46,83 @@ internal class AuxiliaryYolo(
     @Volatile private var closed = false
     private var failed = false
     private var lastStarted: Long? = null
+    private var lastCaptureDenial: Long? = null
     private var engine: AuxiliaryYoloEngine? = null
 
+    private fun readyAt(now: Long): Boolean =
+        !busy && !failed && !closed && lastStarted?.let { now - it < INTERVAL_MS } != true
+
     @Synchronized
+    fun readyForCapture(): Boolean = readyAt(clock())
+
+    @Synchronized
+    fun captureDenied(frameId: Long, reason: String) {
+        val now = clock()
+        if (!diagnoseColumns || lastCaptureDenial?.let { now - it < INTERVAL_MS } == true) return
+        lastCaptureDenial = now
+        log("model=YOLO lane=$lane stage=CAPTURE frame=$frameId reason=$reason")
+    }
+
     fun offer(frame: OwnedYuvFrame, snapshot: DetectionSnapshot, current: () -> Boolean,
-        publish: (DetectionSnapshot) -> Unit) {
+        publish: (DetectionSnapshot) -> Unit, sameFramePrimary: (() -> List<DetectionCandidate>)? = null) {
         val capture = snapshot.frameEvidence ?: return
         val capturedAt = snapshot.capturedAtElapsedRealtimeMs ?: return
+        offerFrame(frame, capture.frameId, capturedAt, capture.imageQuarterTurns,
+            sameFramePrimary ?: { snapshot.detections }, current) { candidates ->
+            // Keep the original camera and depth evidence, never a report image/lease.
+            publish(snapshot.copy(detections = candidates, originalCaptureOnly = true,
+                completedAtMs = snapshot.completedAtMs ?: System.currentTimeMillis(),
+                reportImage = null, reportCaptureFacts = null))
+        }
+    }
+
+    @Synchronized
+    fun offerFrame(frame: OwnedYuvFrame, frameId: Long, capturedAt: Long, turns: Int,
+        sameFramePrimary: () -> List<DetectionCandidate>, current: () -> Boolean,
+        publish: (List<DetectionCandidate>) -> Unit) {
         val now = clock()
-        if (busy || failed || closed || now - capturedAt !in 0L..DEMO_MEASURED_WARNING_MAX_AGE_MS ||
-            lastStarted?.let { now - it < INTERVAL_MS } == true) return
-        val turns = capture.imageQuarterTurns
-        if (turns !in 0..3 || !current()) return
+        if (!readyAt(now)) return
+        if (now - capturedAt !in 0L..DEMO_MEASURED_WARNING_MAX_AGE_MS) {
+            captureDenied(frameId, "CAPTURE_EXPIRED")
+            return
+        }
+        if (turns !in 0..3 || !current()) {
+            captureDenied(frameId, "CAPTURE_RETIRED_OR_BAD_ROTATION")
+            return
+        }
         busy = true
         lastStarted = now
         worker.execute {
             fun live() = !closed && clock() - capturedAt in 0L..DEMO_MEASURED_WARNING_MAX_AGE_MS && current()
             try {
-                if (!live()) return@execute
-                val active = engine ?: AuxiliaryYoloEngine(context).also { engine = it }
-                val image = UprightCameraImage.rotate(frame.toArgb(), turns)
-                val boxes = active.infer(image, ::live)
                 if (!live()) {
-                    log("model=YOLO lane=aux_yolo stage=INFERENCE frame=${capture.frameId} reason=CAPTURE_RETIRED_OR_EXPIRED")
+                    captureDenied(frameId, "RETIRED_BEFORE_INFERENCE")
                     return@execute
                 }
-                val candidates = selectAuxiliaryYolo(boxes, snapshot.detections, turns).mapNotNull {
+                val active = engine ?: AuxiliaryYoloEngine(context).also { engine = it }
+                val image = UprightCameraImage.rotate(frame.toArgb(), turns)
+                val columns = if (diagnoseColumns) AuxiliaryColumnScores() else null
+                val boxes = active.infer(image, ::live, columns)
+                if (!live()) {
+                    log("model=YOLO lane=$lane stage=INFERENCE frame=$frameId reason=CAPTURE_RETIRED_OR_EXPIRED")
+                    return@execute
+                }
+                val selected = selectAuxiliaryYolo(boxes, sameFramePrimary(), turns)
+                val candidates = selected.mapNotNull {
                     frame.cropRect.toValidSensorDetection(it, frame.width, frame.height)
                 }
-                log("model=YOLO lane=aux_yolo stage=INFERENCE frame=${capture.frameId} count=${candidates.size} " +
+                log("model=YOLO lane=$lane stage=INFERENCE frame=$frameId count=${candidates.size} " +
                     "elapsed_ms=${clock() - now} age_ms=${clock() - capturedAt}")
-                // Keep the original camera and depth evidence, never a report image/lease.
-                if (live()) publish(snapshot.copy(detections = candidates, originalCaptureOnly = true,
-                    reportImage = null, reportCaptureFacts = null))
+                if (columns != null) {
+                    val fitCount = boxes.count { it.rawYoloClassId == AUXILIARY_COLUMN_ID }
+                    val selectedCount = selected.count { it.rawYoloClassId == AUXILIARY_COLUMN_ID }
+                    val publishedCount = candidates.count { it.rawYoloClassId == AUXILIARY_COLUMN_ID }
+                    log("model=YOLO lane=$lane stage=COLUMN_TRACE frame=$frameId " +
+                        "raw_count=${columns.count} raw_max=${columns.best ?: "-"} score_pass=${columns.aboveThreshold} " +
+                        "fit_pass=$fitCount dedup_pass=$selectedCount crop_pass=$publishedCount " +
+                        "size=${frame.width}x${frame.height} turns=$turns")
+                }
+                if (live()) publish(candidates)
             } catch (error: Exception) {
                 disable(error)
             } catch (error: LinkageError) {
@@ -89,7 +135,7 @@ internal class AuxiliaryYolo(
 
     private fun disable(error: Throwable) {
         synchronized(this) { failed = true }
-        log("model=YOLO lane=aux_yolo stage=INFERENCE reason=ENGINE_UNAVAILABLE error=${error.javaClass.simpleName}")
+        log("model=YOLO lane=$lane stage=INFERENCE reason=ENGINE_UNAVAILABLE error=${error.javaClass.simpleName}")
         closeEngine()
     }
 
@@ -110,7 +156,29 @@ internal class AuxiliaryYolo(
     private companion object { const val INTERVAL_MS = 2_000L }
 }
 
-/** Keep donor preprocessing and thresholds, but return ordinary normalized YOLO detections. */
+private const val AUXILIARY_COLUMN_ID = 17
+private const val AUXILIARY_COLUMN_THRESHOLD = .25f
+
+/** Counts class-17 rows before geometry, duplicate and sensor-crop filtering. */
+internal class AuxiliaryColumnScores {
+    var count = 0
+        private set
+    var best: Float? = null
+        private set
+    var aboveThreshold = 0
+        private set
+
+    fun observe(row: FloatArray) {
+        if (row.size != 6 || !row[4].isFinite() || !row[5].isFinite() ||
+            abs(row[5] - AUXILIARY_COLUMN_ID) > .0001f) return
+        count++
+        val score = row[4]
+        if (score > (best ?: Float.NEGATIVE_INFINITY)) best = score
+        if (score in AUXILIARY_COLUMN_THRESHOLD..1f) aboveThreshold++
+    }
+}
+
+/** Invert the helper export's 35% border followed by a 768-pixel letterbox. */
 internal class AuxiliaryYoloFit(private val sensorWidth: Int, private val sensorHeight: Int) {
     val padX = Math.rint(sensorWidth * .35).toInt()
     val padY = Math.rint(sensorHeight * .35).toInt()
@@ -123,10 +191,13 @@ internal class AuxiliaryYoloFit(private val sensorWidth: Int, private val sensor
     val top = Math.rint((SIZE - height) / 2.0 - .1).toInt()
 
     fun decode(row: FloatArray): DetectionCandidate? {
-        if (row.size != 6 || row[4] !in .50f..1f || row.any { !it.isFinite() } ||
+        if (row.size != 6 || row.any { !it.isFinite() } ||
             row[2] <= row[0] || row[3] <= row[1] || row[5] !in -.0001f..20.0001f) return null
         val id = row[5].roundToInt()
         if (abs(row[5] - id) > .0001f || isExcludedObstacleYoloClass(id)) return null
+        val isColumn = id == AUXILIARY_COLUMN_ID
+        if (row[4] !in (if (isColumn) AUXILIARY_COLUMN_THRESHOLD else .50f)..1f) return null
+        // The export groups trees with utility posts in the existing pillar slot.
         val label = TwoModelClassMap.walkmate26Classes.getOrNull(id) ?: return null
         fun unmap(value: Float, inset: Int, pad: Int, size: Int) =
             (((value - inset) / scale.toFloat() - pad) / size).coerceIn(0f, 1f)
@@ -136,12 +207,18 @@ internal class AuxiliaryYoloFit(private val sensorWidth: Int, private val sensor
         val y2 = unmap(row[3], top, padY, sensorHeight)
         val w = x2 - x1
         val h = y2 - y1
-        if (w <= 0f || h <= 0f || y2 < .45f || x2 <= .25f || x1 >= .75f ||
-            (if (id == 16) h < .18f else w * h < .04f)) return null
+        if (w <= 0f || h <= 0f || y2 < .45f || x2 <= .25f || x1 >= .75f) return null
+        if (when (id) {
+                AUXILIARY_COLUMN_ID -> false
+                16 -> h < .18f
+                else -> w * h < .04f
+            }) return null
         return DetectionCandidate(label, row[4], RectNorm(x1, y1, w, h), rawYoloClassId = id)
     }
 
-    companion object { const val SIZE = 768 }
+    companion object {
+        const val SIZE = 768
+    }
 }
 
 internal fun selectAuxiliaryYolo(upright: List<DetectionCandidate>, primarySensor: List<DetectionCandidate>,
@@ -210,7 +287,7 @@ private class AuxiliaryYoloEngine(private val context: Context) : AutoCloseable 
         } finally { tmp.delete() }
     }
 
-    fun infer(image: ArgbImage, live: () -> Boolean): List<DetectionCandidate> {
+    fun infer(image: ArgbImage, live: () -> Boolean, columnScores: AuxiliaryColumnScores?): List<DetectionCandidate> {
         val model = model()
         if (!live()) return emptyList()
         val fit = AuxiliaryYoloFit(image.width, image.height)
@@ -235,9 +312,13 @@ private class AuxiliaryYoloEngine(private val context: Context) : AutoCloseable 
         if (!live()) return emptyList()
         return OnnxTensor.createTensor(env, input, INPUT_SHAPE).use { tensor ->
             model.run(mapOf(model.inputNames.single() to tensor)).use { result ->
+                // The export has already applied class-17 NMS at IoU .55.
                 @Suppress("UNCHECKED_CAST")
                 val rows = (result[0].value as Array<Array<FloatArray>>).single()
-                rows.mapNotNull(fit::decode)
+                rows.mapNotNull { row ->
+                    columnScores?.observe(row)
+                    fit.decode(row)
+                }
             }
         }
     }
@@ -247,7 +328,7 @@ private class AuxiliaryYoloEngine(private val context: Context) : AutoCloseable 
     private companion object {
         const val SIZE = AuxiliaryYoloFit.SIZE
         const val ASSET = "models/advisory/near_candidate.onnx"
-        const val SHA256 = "c715e8537680add56d37306512a1ee19627ecc94b6af637446eb5d4df6aa0ef3"
+        const val SHA256 = "e2295e7d263b7a08d30efe7d7a5b1a4e8ef0b779ef4f4967fca1bc74d6279a8b"
         const val PAD_COLOR = 0xff727272.toInt()
         val INPUT_SHAPE = longArrayOf(1, 3, SIZE.toLong(), SIZE.toLong())
     }

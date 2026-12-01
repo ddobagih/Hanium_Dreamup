@@ -67,6 +67,7 @@ data class FeedbackCandidate(
     internal val className: String? = null,
     internal val rawYoloClassId: Int? = null,
     internal val hasIndependentMeasuredDepth: Boolean = false,
+    internal val earlyMeasuredYoloWarning: Boolean = false,
 ) {
     val approachTimeMs: Long? get() = timeToCollisionMs
 
@@ -77,7 +78,7 @@ data class FeedbackCandidate(
         get() = alertableLevel && (className == null || usesMeasuredProximity(className))
 
     val deliveryKey: String
-        get() = "$trackId|${level.name}|$message"
+        get() = "$trackId|${level.name}|$message" + if (earlyMeasuredYoloWarning) "|early_yolo" else ""
 }
 
 /**
@@ -127,6 +128,8 @@ class FeedbackDeliveryOwner internal constructor(
         action.deliveryOwner === this && action.trackId == trackId && action.message == message &&
             action.level == level && action.validUntilMs == validUntilMs && action.reason == reason
 
+    internal fun isEarlyMeasuredYoloWarning(): Boolean = reason == EARLY_YOLO_WARNING_REASON
+
     internal fun markClaimed(): Boolean = state.compareAndSet(State.RESERVED, State.CLAIMED)
 
     internal fun isClaimed(): Boolean = state.get().let { it == State.CLAIMED || it == State.ADMITTED }
@@ -150,7 +153,7 @@ data class FeedbackAction(
     val deliveryOwner: FeedbackDeliveryOwner? = null,
 ) {
     val deliveryKey: String
-        get() = "$trackId|${level.name}|$message"
+        get() = "$trackId|${level.name}|$message" + if (isEarlyMeasuredYoloWarning()) "|early_yolo" else ""
 
     val replacesDeliveryOwner: FeedbackDeliveryOwner?
         get() = deliveryOwner?.replacesDeliveryOwner
@@ -252,6 +255,7 @@ class WalkSafeFeedbackPolicy(
     private var lastGlobalDeliveredLevel: MessageLevel? = null
     private var lastRiskEmitAt: Long? = null
     private var lastObstacleSpeechStartedAtMs: Long? = null
+    private var lastEarlyYoloWarningAtMs: Long? = null
     private var lastCandidateSeenAt: Long? = null
     private var consecutiveSafeFrames = 0
     private val outputRejectionCounts = mutableMapOf<FeedbackOutputRejection, Long>()
@@ -270,8 +274,14 @@ class WalkSafeFeedbackPolicy(
     }
 
     @Synchronized
-    internal fun obstacleSpeechAllowed(nowMs: Long): Boolean =
-        lastObstacleSpeechStartedAtMs?.let { nowMs - it >= OBSTACLE_SPEECH_INTERVAL_MS } != false
+    internal fun obstacleSpeechAllowed(nowMs: Long, earlyYolo: Boolean = false): Boolean =
+        lastObstacleSpeechStartedAtMs?.let { nowMs - it >= OBSTACLE_SPEECH_INTERVAL_MS } != false &&
+            (!earlyYolo || lastEarlyYoloWarningAtMs?.let { nowMs - it >= OBSTACLE_SPEECH_INTERVAL_MS } != false)
+
+    @Synchronized
+    internal fun noteEarlyYoloWarningOutput(nowMs: Long) {
+        lastEarlyYoloWarningAtMs = maxOf(lastEarlyYoloWarningAtMs ?: nowMs, nowMs)
+    }
 
     private fun isMeasuredProximity(candidate: FeedbackCandidate): Boolean =
         proximityOnly && candidate.source.metric && candidate.level == MessageLevel.WARNING &&
@@ -327,7 +337,8 @@ class WalkSafeFeedbackPolicy(
         val eligible = eligibleCandidates(freshCandidates)
         val stableEligible = eligible.filter { candidate ->
             isStable(candidate) || isEmergencyStop(candidate, nowMs)
-        }.sortedWith(compareBy<FeedbackCandidate>(::isMeasuredProximity).thenByDescending { it.level.ordinal })
+        }.sortedWith(compareBy<FeedbackCandidate> { it.earlyMeasuredYoloWarning }
+            .thenBy(::isMeasuredProximity).thenByDescending { it.level.ordinal })
             .distinctBy(FeedbackCandidate::trackId)
         reconcilePendingDelivery(stableEligible, nowMs)
         val urgentBeforeClaim = reconsiderUnclaimedStop(stableEligible, nowMs)
@@ -364,7 +375,7 @@ class WalkSafeFeedbackPolicy(
             val candidate = queued.candidate
             if (candidate.trackId !in currentTrackIds) return@firstOrNull false
             if (nowMs - queued.lastSeenAtMs > config.pendingQueueTtlMs) return@firstOrNull false
-            if (usesObstacleSpeechSlot(candidate) && !obstacleSpeechAllowed(nowMs)) {
+            if (usesObstacleSpeechSlot(candidate) && !obstacleSpeechAllowed(nowMs, candidate.earlyMeasuredYoloWarning)) {
                 selectionBlock?.invoke(candidate.trackId, "OBSTACLE_COOLDOWN")
                 return@firstOrNull false
             }
@@ -379,6 +390,7 @@ class WalkSafeFeedbackPolicy(
         val reason = when {
             candidate.source == DepthSource.POLYGON_TREND_PSEUDO_DEPTH -> "fresh_qualitative_depth_caution"
             candidate.level == MessageLevel.INFO -> "fresh_metric_path_guidance"
+            candidate.earlyMeasuredYoloWarning -> EARLY_YOLO_WARNING_REASON
             else -> "fresh_metric_depth_alert"
         }
         val replacedOwner = if (candidate === replacementCandidate) pending?.value?.owner else null
@@ -412,7 +424,8 @@ class WalkSafeFeedbackPolicy(
             trackId = candidate.trackId,
             message = candidate.message,
             level = candidate.level,
-            vibrationPatternMs = VibrationPatterns.forLevel(candidate.level),
+            vibrationPatternMs = if (candidate.earlyMeasuredYoloWarning) longArrayOf(0L, 120L)
+                else VibrationPatterns.forLevel(candidate.level),
             reason = reason,
             validUntilMs = validUntilMs,
             deliveryOwner = owner,
@@ -611,6 +624,7 @@ class WalkSafeFeedbackPolicy(
         // current candidate when capacity is needed. It is never eligible for delivery while absent.
         val priority = compareBy<QueuedFeedback> { it.candidate.trackId !in currentByTrack }
             .thenBy { urgentBeforeClaim != null && it.candidate.trackId != urgentBeforeClaim.trackId }
+            .thenBy { it.candidate.earlyMeasuredYoloWarning }
             .thenBy { isMeasuredProximity(it.candidate) }
             .thenBy { queued ->
                 val candidate = queued.candidate
@@ -850,6 +864,7 @@ class WalkSafeFeedbackPolicy(
         lastGlobalDeliveredLevel = null
         lastRiskEmitAt = null
         lastObstacleSpeechStartedAtMs = null
+        lastEarlyYoloWarningAtMs = null
         lastCandidateSeenAt = null
         consecutiveSafeFrames = 0
         outputRejectionCounts.clear()
@@ -875,17 +890,23 @@ class WalkSafeFeedbackPolicy(
         // An unstarted reservation belongs to its issued level. A lower current level must
         // release it before queue selection, rather than waiting for the old capture to expire.
         // Same-level frames retain their owner so continuous observations cannot starve START.
+        val pendingEarlyYolo = pending.value.owner.isEarlyMeasuredYoloWarning()
         val sameTrackAndLevelStillDeliverable = candidates.any {
             it.trackId == pending.key.trackId && it.level == pending.value.level &&
+                it.earlyMeasuredYoloWarning == pendingEarlyYolo &&
                 isMeasuredProximity(it) == isMeasuredProximitySnapshot(pending.value)
         }
-        val higherSeverityAvailable = if (pending.value.owner.usesObstacleSpeechSlot) {
-            candidates.any {
+        val higherSeverityAvailable = when {
+            pendingEarlyYolo -> candidates.any {
+                !it.earlyMeasuredYoloWarning && it.level >= MessageLevel.WARNING &&
+                    (!usesObstacleSpeechSlot(it) || obstacleSpeechAllowed(nowMs)) &&
+                    (isMeasuredProximity(it) || checkedCooldownAllows(it, nowMs, lastGlobalEmitAt))
+            }
+            pending.value.owner.usesObstacleSpeechSlot -> candidates.any {
                 it.level == MessageLevel.STOP &&
                     (!isMeasuredProximitySnapshot(pending.value) || checkedCooldownAllows(it, nowMs, lastGlobalEmitAt))
             }
-        } else {
-            candidates.any { !usesObstacleSpeechSlot(it) && it.level.ordinal > pending.value.level.ordinal }
+            else -> candidates.any { !usesObstacleSpeechSlot(it) && it.level.ordinal > pending.value.level.ordinal }
         }
         if (!higherSeverityAvailable &&
             (pending.value.state == DeliveryState.CLAIMED || sameTrackAndLevelStillDeliverable)
@@ -1084,7 +1105,9 @@ class WalkSafeFeedbackPolicy(
             isExcludedObstacleYoloClass(candidate.rawYoloClassId) -> FeedbackOutputRejection.EXCLUDED_YOLO_CLASS
             !candidate.source.metric || distance == null || !distance.isFinite() || distance <= 0f ->
                 FeedbackOutputRejection.NON_METRIC_SOURCE
-            distance.outsideDemoWarningRange() -> FeedbackOutputRejection.OBSTACLE_DISTANCE_OUT_OF_RANGE
+            distance.outsideDemoWarningRange() && !(candidate.earlyMeasuredYoloWarning &&
+                isMeasuredProximity(candidate) && distance.inEarlyYoloWarningRange()) ->
+                FeedbackOutputRejection.OBSTACLE_DISTANCE_OUT_OF_RANGE
             !candidate.hasIndependentMeasuredDepth -> FeedbackOutputRejection.INDEPENDENT_MEASURED_DEPTH_UNAVAILABLE
             !candidate.confidence.isFinite() ||
                 candidate.confidence < minimumMeasuredObstacleConfidence(candidate.level < MessageLevel.STOP) ||
@@ -1204,6 +1227,7 @@ fun TrackedObjectDepth.toFeedbackCandidate(stale: Boolean = false): FeedbackCand
         className = className,
         rawYoloClassId = rawYoloClassId,
         hasIndependentMeasuredDepth = hasIndependentObstacleDepth(),
+        earlyMeasuredYoloWarning = isMeasuredProximityWarning() && hasEarlyYoloCorridorEvidence(),
     )
 }
 

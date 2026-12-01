@@ -40,6 +40,7 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     }
     public interface Listener<T> {
         void onResult(FastSamResult<T> result)throws Exception;
+        default void onBudgetPreview(T attachment,ResearchSamProfiler.BudgetPreview preview) {}
         default void onError(Throwable error) {}
         default void onDiscard(FastSamFrameToken token,String reason) {}
     }
@@ -91,7 +92,8 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     private static ResearchSamProfiler checkedTemporalDiagnostics(Context context) {
         return BuildConfig.WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS &&
             (context.getPackageName().endsWith(".devicecheckreview") || !BuildConfig.KAKAO_NAVIGATION_ORIGIN.isEmpty())
-            ? new ResearchSamProfiler(context,BuildConfig.WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE) : null;
+            ? new ResearchSamProfiler(context,BuildConfig.WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE,
+                BuildConfig.WALKSAFE_FASTSAM_BUDGET_SEM8) : null;
     }
     private static FastSamEngine.Factory engineFactory(Context context,FastSamRuntimeOptions options) {
         String owner=VisionRuntimeContext.ownerId(Objects.requireNonNull(context,"context"));
@@ -203,6 +205,10 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
 
     public void resetTemporalDiagnostics() {
         if(temporalDiagnostics!=null)temporalDiagnostics.reset();
+    }
+
+    public ResearchSamProfiler.BudgetPreview latestBudgetPreview() {
+        return stopping || temporalDiagnostics==null ? null : temporalDiagnostics.latestBudgetPreview();
     }
     public Admission submit(Image image,FastSamFrameToken token,T frozenAttachment,FastSamExecutionRequest request) {
         return submit(image,token,frozenAttachment,request,null);
@@ -330,7 +336,8 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
             if(input.isRetired()){rejected++;return Admission.RETIRED;}
             Admission gate=gate(input.token,input.request,input.fence);if(gate!=null){rejected++;return gate;}
             boolean local=input.fence!=null && input.fence.sourceLocalClock;
-            if(!local && temporalDiagnostics!=null && input.token.source==FastSamFrameToken.Source.LIVE_CAMERA)
+            if(temporalDiagnostics!=null && input.token.source==FastSamFrameToken.Source.LIVE_CAMERA
+                    && (!local || BuildConfig.WALKSAFE_FASTSAM_BUDGET_SEM8 && input.request.homeDisplay))
                 input.temporalRevision=temporalDiagnostics.revisionFor(input.token);
             boolean replace=pending!=null;if(replace)replaced++;
             pending=input;
@@ -478,11 +485,15 @@ public final class FastSamRuntimeService<T> implements AutoCloseable {
     }
 
     private void offerTemporalObservation(PostJob<T> job,FastSamResult<T> result,boolean delivered) {
-        long revision=job.input.temporalRevision;
+        var input=job.input;
+        long revision=input.temporalRevision;
         if(revision<0) return;
         try {
-            temporalDiagnostics.offerObservation(job.input.token,revision,job.input.ownedArgb,job.output.ownedTensors,
-                job.input.request.homeDisplay,delivered,result.inferenceMs,result.decodeMs);
+            boolean budget=BuildConfig.WALKSAFE_FASTSAM_BUDGET_SEM8;
+            temporalDiagnostics.offerObservation(input.token,revision,input.ownedArgb,job.output.ownedTensors,
+                input.request.homeDisplay,delivered,result.inferenceMs,result.decodeMs,
+                budget ? () -> !stopping && !input.isRetired() : null,
+                budget ? preview -> listener.onBudgetPreview(input.attachment,preview) : null);
         } catch(RuntimeException problem) {
             disableTemporalDiagnostics(problem);
         }

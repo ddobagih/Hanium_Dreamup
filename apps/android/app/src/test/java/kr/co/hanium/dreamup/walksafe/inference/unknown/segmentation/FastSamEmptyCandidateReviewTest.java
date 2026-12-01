@@ -15,6 +15,17 @@ public class FastSamEmptyCandidateReviewTest {
         d[anchor] = .5f; d[n + anchor] = .5f; d[2*n + anchor] = .10f; d[3*n + anchor] = .10f;
         d[4*n + anchor] = score; d[5*n + anchor] = coefficient;
     }
+    @Test public void productionDropsMasksAtOrBelowPointFortyFive() {
+        float[] d = detections();
+        candidate(d, 0, .44f, 1f);
+        d[0] = .25f;
+        candidate(d, 1, .45f, 1f);
+        d[1] = .75f;
+        candidate(d, 2, .46f, 1f);
+        DecodeResult result = new FastSamDecoder().decode(d, prototypes(), 64, 64);
+        assertEquals(1, result.instances().size());
+        assertEquals(2, result.instances().get(0).anchorIndex());
+    }
     @Test public void emptyHigherScoredMaskCannotSuppressTheValidOverlappingMask() {
         float[] d = detections(); candidate(d, 0, .99f, -1f); candidate(d, 1, .9f, 1f);
         DecodeResult result = new FastSamDecoder().decode(d, prototypes(), 64, 64);

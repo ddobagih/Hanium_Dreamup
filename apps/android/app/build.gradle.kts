@@ -45,6 +45,10 @@ val developmentReportQueue = providers.gradleProperty("developmentReportQueue").
 val developmentQuickStart = providers.gradleProperty("developmentQuickStart").orNull == "true"
 val developmentTrainingAudioAdvance = providers.gradleProperty("walksafe.trainingAudioAdvance").orNull == "true"
 val fastSamTemporalDiagnostics = providers.gradleProperty("walksafe.fastsamTemporalDiagnostics").orNull == "true"
+val fastSamPostprocess = providers.gradleProperty("walksafe.fastsamPostprocess").orNull ?: "legacy"
+require(fastSamPostprocess in setOf("legacy", "budget_sem8")) {
+    "walksafe.fastsamPostprocess must be legacy or budget_sem8"
+}
 val fastSamTemporalGpuMode = providers.gradleProperty("walksafe.fastsamTemporalGpuMode").orNull
     ?: if (providers.gradleProperty("walksafe.fastsamTemporalGpu").orNull == "true") "prototype" else "cpu"
 require(fastSamTemporalGpuMode in setOf("cpu", "prototype", "distribution", "forest", "expanded")) {
@@ -185,9 +189,21 @@ val debugKakaoOsmRouting = when (providers.gradleProperty("walksafe.kakaoOsmRout
 require(!debugKakaoOsmRouting || debugKakaoMapTest) {
     "walksafe.kakaoOsmRouting requires walksafe.kakaoMapTest=true"
 }
+val debugKakaoStandalone = when (providers.gradleProperty("walksafe.kakaoStandalone").orNull) {
+    null, "false" -> false
+    "true" -> true
+    else -> error("walksafe.kakaoStandalone must be true or false")
+}
+require(!debugKakaoStandalone || (debugKakaoMapTest && !debugKakaoOsmRouting)) {
+    "walksafe.kakaoStandalone requires walksafe.kakaoMapTest=true and OSM routing disabled"
+}
 require(!debugKakaoMapTest || (verifiedReleaseGatewayOrigin != null && debugPostLoginDeviceCheckRequired &&
     !debugGuidanceStartBypass && !developmentQuickStart && !developmentTrainingAudioAdvance)) {
     "The Kakao map test requires a pinned HTTPS Gateway, device check and normal training."
+}
+require(fastSamPostprocess != "budget_sem8" ||
+    debugKakaoStandalone && fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass) {
+    "budget_sem8 requires the checked Kakao standalone debug build with temporal diagnostics enabled"
 }
 val debugGuidanceBuildMarker =
     if (debugGuidanceStartBypass) "walksafe-debug-v1-bypass-on" else "walksafe-debug-v1"
@@ -509,8 +525,10 @@ android {
         buildConfigField("boolean", "WALKSAFE_SERVER_STT_ENABLED", serverSttEnabled.get().toString())
         buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "false")
         buildConfigField("String", "WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE", "\"cpu\"")
+        buildConfigField("boolean", "WALKSAFE_FASTSAM_BUDGET_SEM8", "false")
         buildConfigField("String", "KAKAO_NAVIGATION_ORIGIN", "\"\"")
         buildConfigField("boolean", "WALKSAFE_KAKAO_OSM_ROUTING", "false")
+        buildConfigField("boolean", "DEBUG_KAKAO_STANDALONE", "false")
         buildConfigField("String", "WALKSAFE_PRODUCT_ROLE", "\"USER\"")
         buildConfigField("boolean", "WALKSAFE_REPORT_QUEUE_ENABLED", "$reportQueueEnabled")
         buildConfigField(
@@ -549,25 +567,28 @@ android {
     }
 
     val kakaoMapTestSigning = if (debugKakaoMapTest) signingConfigs.create("kakaoMapTest") {
-        val path = providers.environmentVariable("WALKSAFE_CHECKED_KAKAO_STORE").orNull
-            ?: error("A separate WALKSAFE_CHECKED_KAKAO_STORE is required.")
-        val password = providers.environmentVariable("WALKSAFE_CHECKED_KAKAO_PASSWORD").orNull
-            ?: error("WALKSAFE_CHECKED_KAKAO_PASSWORD is required.")
+        val signingPrefix = if (debugKakaoStandalone) "WALKSAFE_CHECKED_KAKAO_ONLY" else "WALKSAFE_CHECKED_KAKAO"
+        val path = providers.environmentVariable("${signingPrefix}_STORE").orNull
+            ?: error("A separate ${signingPrefix}_STORE is required.")
+        val password = providers.environmentVariable("${signingPrefix}_PASSWORD").orNull
+            ?: error("${signingPrefix}_PASSWORD is required.")
         storeFile = file(path)
         storePassword = password
-        keyAlias = "walkmate-checked-kakao"
+        keyAlias = if (debugKakaoStandalone) "walkmate-checked-kakao-only" else "walkmate-checked-kakao"
         keyPassword = password
     } else null
 
     buildTypes {
         debug {
             if (kakaoMapTestSigning != null) {
-                applicationIdSuffix = ".devicecheckkakao"
-                versionNameSuffix = "-device-check-kakao"
-                manifestPlaceholders["walkmateLabel"] = "Walkmate 카카오 기기점검"
+                applicationIdSuffix = if (debugKakaoStandalone) ".devicecheckkakaoonly" else ".devicecheckkakao"
+                versionNameSuffix = if (debugKakaoStandalone) "-device-check-kakao-only" else "-device-check-kakao"
+                manifestPlaceholders["walkmateLabel"] =
+                    if (debugKakaoStandalone) "WalkMate" else "Walkmate 카카오 기기점검"
                 signingConfig = kakaoMapTestSigning
                 buildConfigField("String", "KAKAO_NAVIGATION_ORIGIN", "\"https://walksafe-remote.taild99a98.ts.net:9443\"")
                 buildConfigField("boolean", "WALKSAFE_KAKAO_OSM_ROUTING", "$debugKakaoOsmRouting")
+                buildConfigField("boolean", "DEBUG_KAKAO_STANDALONE", "$debugKakaoStandalone")
             }
             if (developmentReportQueue && !reportQueueEnabled) {
                 // Local development only; reserve 16 MiB beyond automatic storage for explicit reports.
@@ -615,6 +636,7 @@ android {
             buildConfigField("boolean", "DEVELOPMENT_QUICK_START", "$developmentQuickStart")
             buildConfigField("boolean", "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS",
                 "${fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired && !debugGuidanceStartBypass}")
+            buildConfigField("boolean", "WALKSAFE_FASTSAM_BUDGET_SEM8", "${fastSamPostprocess == "budget_sem8"}")
             buildConfigField("String", "WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE",
                 buildConfigString(if (fastSamTemporalDiagnostics && debugPostLoginDeviceCheckRequired &&
                     !debugGuidanceStartBypass) fastSamTemporalGpuMode else "cpu"))
@@ -985,7 +1007,8 @@ tasks.register("verifyReleaseBuildConfigIsolation") {
             val fields = generated.fields.associateBy { it.name }
             listOf("DEBUG", "DEVELOPMENT_QUICK_START", "WALKSAFE_REPORT_QUEUE_ENABLED",
                 "WALKSAFE_DEBUG_GUIDANCE_START_BYPASS", "WALKSAFE_DEBUG_TRAINING_AUDIO_ADVANCE",
-                "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "WALKSAFE_KAKAO_OSM_ROUTING").forEach { name ->
+                "WALKSAFE_FASTSAM_TEMPORAL_DIAGNOSTICS", "WALKSAFE_KAKAO_OSM_ROUTING",
+                "DEBUG_KAKAO_STANDALONE", "WALKSAFE_FASTSAM_BUDGET_SEM8").forEach { name ->
                 check(!fields.getValue(name).getBoolean(null)) { "Release unexpectedly enables $name" }
             }
             check(fields.getValue("WALKSAFE_FASTSAM_TEMPORAL_GPU_MODE").get(null) == "cpu")

@@ -102,6 +102,41 @@ class RouteNavigatorUnconfirmedDestinationAccessRegressionTest {
         }
     }
 
+    @Test fun kakaoTerminalApproachCarriesDwellAcrossWeakAdjacentMatches() {
+        val nav = kakaoSplitTerminalNavigator()
+        val fixes = listOf(188.0 to 188.0, 190.0 to 189.5, 192.0 to 191.6,
+            192.6 to 192.7, 193.6 to 193.2, 194.5 to 194.0, 195.0 to 194.7)
+        fixes.forEachIndexed { index, (raw, filtered) ->
+            val at = (index + 1) * 1_000L
+            val update = terminalSample(nav, filtered, at, rawEastM = raw, filteredEastM = filtered)
+            if (index == fixes.lastIndex) {
+                assertTrue(nav.arrivalDiagnosticLine(update.reason, at), update.arrivalCandidate)
+            } else assertFalse(update.arrivalCandidate)
+            if (index == 3) {
+                assertEquals(RouteMatchQuality.LOW, nav.currentRouteMatch()?.quality)
+                assertTrue(nav.arrivalDiagnosticLine(update.reason, at).contains("collecting_terminal_approach_evidence"))
+            }
+        }
+    }
+
+    @Test fun kakaoWeakFixesAlreadyInsideTheEndpointCannotInventAnApproach() {
+        val nav = kakaoSplitTerminalNavigator()
+        for (at in 1_000L..8_000L step 1_000L) {
+            assertFalse(terminalSample(nav, 198.0, at).arrivalCandidate)
+        }
+        assertTrue(nav.nearbyArrivalConfirmationAvailable(8_000L))
+    }
+
+    private fun kakaoSplitTerminalNavigator() = RouteNavigator(
+        RouteNavigatorConfig(guidanceIntervalMs = 0L, routeGuideVicinityEnabled = true),
+    ).apply {
+        val end = point(200.0)
+        setRoute(route().copy(provider = KAKAO_WALKING_PROVIDER,
+            polyline = listOf(point(0.0), point(190.0), end),
+            guidePoints = listOf(WalkingRouteGuidePoint(0, end, null, 200, 0, turnType = 201))),
+            destination = end, announceStartSummary = false)
+    }
+
     private fun relayTerminalNavigator(vararg guides: WalkingRouteGuidePoint) =
         RouteNavigator(RouteNavigatorConfig(guidanceIntervalMs = 0L, routeGuideVicinityEnabled = true)).apply {
             val endMarker = WalkingRouteGuidePoint(guides.size, point(200.0), null, 200, 0, turnType = 201)

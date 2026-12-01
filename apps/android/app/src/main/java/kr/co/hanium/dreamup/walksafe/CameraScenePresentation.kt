@@ -2,6 +2,7 @@ package kr.co.hanium.dreamup.walksafe
 
 import android.graphics.RectF
 import java.util.Locale
+import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
 import kr.co.hanium.dreamup.walksafe.depth.DepthPredictionPresentation
 import kr.co.hanium.dreamup.walksafe.depth.DepthSource
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
@@ -10,6 +11,7 @@ import kr.co.hanium.dreamup.walksafe.depth.RectNorm
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownDepthObservation
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.InstanceMask
+import kr.co.hanium.dreamup.walksafe.runtime.vision.frame.OBJECT_RECOGNITION_MAX_AGE_MS
 
 /** Shared HOME/check selection, mapping, merge and overlay update; callers retain source/UI leases. */
 internal object CameraScenePresentation {
@@ -63,26 +65,45 @@ internal object CameraScenePresentation {
         return UnknownSnapshot(capture, emptyList(), emptyList(), boxes, emptyList())
     }
 
+    fun budgetSamAdditions(viewBasis: FloatArray, masks: List<InstanceMask>): List<DebugBboxOverlayView.DebugOverlayBox> =
+        masks.map { mask ->
+            val w = mask.imageWidth().toFloat()
+            val h = mask.imageHeight().toFloat()
+            val rect = RectNorm(mask.maskLeft() / w, mask.maskTop() / h,
+                (mask.maskRightExclusive() - mask.maskLeft()) / w,
+                (mask.maskBottomExclusive() - mask.maskTop()) / h)
+            mappedUnknownBox(viewBasis, rect, "FastSAM 추가 영역 · 경고 아님")
+        }
+
+    fun homeYoloBox(basis: FloatArray, detection: DetectionCandidate, depth: TrackedObjectDepth?,
+        estimateM: Float?, helper: Boolean = false): DebugBboxOverlayView.DebugOverlayBox {
+        val caption = HomeCameraCaptions.yolo(detection.className, depth, estimateM)
+        return DebugBboxOverlayView.DebugOverlayBox(mapRect(basis, detection.bboxNorm),
+            if (helper) "보조 YOLO $caption" else caption, false, detection.className, trackKey = depth?.trackId)
+    }
+
     private fun mappedUnknownBox(basis: FloatArray, rect: RectNorm, label: String,
-        trackKey: String? = null): DebugBboxOverlayView.DebugOverlayBox {
+        trackKey: String? = null): DebugBboxOverlayView.DebugOverlayBox =
+        DebugBboxOverlayView.DebugOverlayBox(mapRect(basis, rect), label, true, "unnamed-obstacle", trackKey = trackKey)
+
+    private fun mapRect(basis: FloatArray, rect: RectNorm): RectF {
         val dx = basis[2] - basis[0]
         val dy = basis[4] - basis[0]
         val ex = basis[3] - basis[1]
         val ey = basis[5] - basis[1]
         val right = rect.x + rect.width
         val bottom = rect.y + rect.height
-        return DebugBboxOverlayView.DebugOverlayBox(RectF(
+        return RectF(
             basis[0] + minOf(dx * rect.x, dx * right) + minOf(dy * rect.y, dy * bottom),
             basis[1] + minOf(ex * rect.x, ex * right) + minOf(ey * rect.y, ey * bottom),
             basis[0] + maxOf(dx * rect.x, dx * right) + maxOf(dy * rect.y, dy * bottom),
-            basis[1] + maxOf(ex * rect.x, ex * right) + maxOf(ey * rect.y, ey * bottom)),
-            label, true, "unnamed-obstacle", trackKey = trackKey)
+            basis[1] + maxOf(ex * rect.x, ex * right) + maxOf(ey * rect.y, ey * bottom))
     }
 
     /** Called on UI after source authority checks; returns the exact set sent to the actual View. */
     fun renderUnknown(presentation: CameraObjectPresentation, snapshot: UnknownSnapshot,
         nowMs: Long, overlay: DebugBboxOverlayView,
-        maxSourceAgeMs: Long = 800L,
+        maxSourceAgeMs: Long = OBJECT_RECOGNITION_MAX_AGE_MS,
         shouldRender: (Map<Int, Int>, List<Int>) -> Boolean = { _, _ -> true }): RenderedUnknown {
         val merged = if (snapshot.regions.isEmpty()) emptyMap() else
             presentation.mergedUnknownIndices(snapshot.capture, snapshot.regions, nowMs)

@@ -5,7 +5,7 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
 
-/** Observed boxes and foreground for the frozen semantic_parts_hybrid policy. */
+/** Observed boxes and foreground for the frozen research policies. */
 final class ResearchSamPolicy {
     private TemporalSamPolicy parts = new TemporalSamPolicy();
     private int width, height;
@@ -43,19 +43,8 @@ final class ResearchSamPolicy {
 
         long start = System.nanoTime();
         Frame frame = new Frame(pool, width, height, rgbPlane);
-        List<EvidenceSamFusion.Mask> raw = new ArrayList<>(rawCount);
-        for (int i = 0; i < rawCount; i++) {
-            EvidenceSamFusion.Mask mask = new EvidenceSamFusion.Mask(pool.get(i), frame.bits(i));
-            raw.add(mask);
-            frame.words[i] = mask.words;
-        }
-
-        // isolated_baseline.py invokes stateless v10 with no known detections. The
-        // stateful part tracker above uses the same raw100 but is not this baseline.
-        List<EvidenceSamFusion.Candidate> baseline = EvidenceSamFusion.select(width, height, raw);
-        List<Group> ranked = promote(frame, baseline, rgbCount, whole, surface);
-        ranked.removeIf(g -> frame.planeMean(g.bits(frame), g.area(frame)) >= .80);
-        List<Group> current = dedup(frame, ranked, whole, surface);
+        List<EvidenceSamFusion.Mask> raw = rawMasks(frame, rawCount);
+        List<Group> current = rgbGroups(frame, raw, rgbCount, whole, surface);
         rgbPolicyNanos = System.nanoTime() - start;
 
         start = System.nanoTime();
@@ -93,6 +82,150 @@ final class ResearchSamPolicy {
         return result;
     }
 
+    static final class BudgetBase {
+        private final Frame frame;
+        private final List<Group> groups;
+        private final BitSet owned = new BitSet();
+
+        private BudgetBase(Frame frame, List<Group> groups) {
+            this.frame = frame;
+            this.groups = List.copyOf(groups);
+            for (Group group : groups) owned.or(group.members);
+        }
+
+        /** Mask indices, not SAM anchor IDs. The caller maps them back through the high pool. */
+        BitSet owned() { return (BitSet) owned.clone(); }
+    }
+
+    record BudgetGroup(int seed, int[] members, int left, int top, int right, int bottom,
+                       double semanticScore) {
+        BudgetGroup { members = members.clone(); }
+        @Override public int[] members() { return members.clone(); }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof BudgetGroup g && seed == g.seed && left == g.left &&
+                    top == g.top && right == g.right && bottom == g.bottom &&
+                    Double.compare(semanticScore, g.semanticScore) == 0 &&
+                    Arrays.equals(members, g.members);
+        }
+
+        @Override public int hashCode() {
+            int hash = 31 * seed + Arrays.hashCode(members);
+            hash = 31 * hash + left;
+            hash = 31 * hash + top;
+            hash = 31 * hash + right;
+            hash = 31 * hash + bottom;
+            return 31 * hash + Double.hashCode(semanticScore);
+        }
+    }
+
+    record BudgetOutput(List<InstanceMask> observations, List<BudgetGroup> groups,
+                        int baseCount, int added) {
+        BudgetOutput {
+            observations = List.copyOf(observations);
+            groups = List.copyOf(groups);
+        }
+    }
+
+    BudgetBase budgetBase(List<InstanceMask> high, int rawCount, int rgbCount,
+                          double[] whole, double[] surface, float[] rgbPlane) {
+        Frame frame = budgetFrame(List.copyOf(high), rgbPlane);
+        if (rgbCount == 0) return new BudgetBase(frame, List.of());
+        return new BudgetBase(frame, rgbGroups(frame, rawMasks(frame, rawCount), rgbCount,
+                whole, surface));
+    }
+
+    /** The inspected indices are the successful decodes in Raw44 priority order. */
+    int[] budgetEligible(BudgetBase base, List<InstanceMask> boundedPool, int[] inspected) {
+        if (inspected.length == 0) return inspected;
+        Frame frame = budgetFrame(boundedPool, base.frame.plane);
+        int[] eligible = new int[inspected.length];
+        int count = 0;
+        for (int i : inspected) {
+            // Frozen Python compares float(np.float32(mean)) >= .8, not >= .8f.
+            if (frame.planeMean(frame.bits(i), frame.area(i)) >= .80 || frame.openGround(i) ||
+                    budgetDuplicate(frame, i, base.frame, base.groups)) continue;
+            eligible[count++] = i;
+        }
+        return count == eligible.length ? eligible : Arrays.copyOf(eligible, count);
+    }
+
+    /** Probabilities are aligned with eligible, not with boundedPool. */
+    BudgetOutput budgetFinish(BudgetBase base, List<InstanceMask> boundedPool, int[] eligible,
+                              double[] probabilities) {
+        Frame frame = budgetFrame(boundedPool, base.frame.plane);
+        int baseCount = base.groups.size();
+        int capacity = baseCount + Math.min(4, eligible.length);
+        List<BudgetGroup> details = new ArrayList<>(capacity);
+        List<InstanceMask> observations = new ArrayList<>(capacity);
+        for (Group group : base.groups) {
+            addBudgetObservation(base.frame, group, Double.NaN, details, observations);
+        }
+
+        List<Group> appended = new ArrayList<>(Math.min(4, eligible.length));
+        int[] order = descending(probabilities, eligible.length, true);
+        for (int pos = 0; pos < eligible.length && appended.size() < 4; pos++) {
+            int k = order[pos];
+            if (!(probabilities[k] >= .80)) break;
+            int i = eligible[k];
+            // Eligibility already excluded duplicates of the immutable base. The frozen
+            // append pass also excludes duplicates of earlier semantic additions.
+            if (budgetDuplicate(frame, i, frame, appended)) continue;
+            Group group = new Group(i, frame.boxes[i], null);
+            appended.add(group);
+            addBudgetObservation(frame, group, probabilities[k], details, observations);
+        }
+        return new BudgetOutput(observations, details, baseCount, appended.size());
+    }
+
+    private static Frame budgetFrame(List<InstanceMask> pool, float[] plane) {
+        return pool.isEmpty() ? new Frame(pool, 0, 0, plane) :
+                new Frame(pool, pool.get(0).imageWidth(), pool.get(0).imageHeight(), plane);
+    }
+
+    private static boolean budgetDuplicate(Frame candidate, int i, Frame reference,
+                                           List<Group> groups) {
+        for (Group group : groups) {
+            if (candidate.boxes[i].iou(group.box) < .80) continue;
+            int intersection = overlap(candidate.words(i), group.words(reference));
+            if (intersection / (double) Math.max(1, candidate.area(i) + group.area(reference) -
+                    intersection) >= .90) return true;
+        }
+        return false;
+    }
+
+    private static void addBudgetObservation(Frame frame, Group group, double score,
+                                             List<BudgetGroup> details,
+                                             List<InstanceMask> observations) {
+        if (group.area(frame) == 0) {
+            throw new IllegalStateException("Budget group has no foreground: " + group.seed);
+        }
+        Box b = group.box;
+        details.add(new BudgetGroup(group.seed, group.orderedMembers(),
+                (int) b.l, (int) b.t, (int) b.r, (int) b.b, score));
+        observations.add(materialize(frame, group));
+    }
+
+    private static List<EvidenceSamFusion.Mask> rawMasks(Frame frame, int rawCount) {
+        List<EvidenceSamFusion.Mask> raw = new ArrayList<>(rawCount);
+        for (int i = 0; i < rawCount; i++) {
+            EvidenceSamFusion.Mask mask = new EvidenceSamFusion.Mask(frame.pool.get(i), frame.bits(i));
+            raw.add(mask);
+            frame.words[i] = mask.words;
+        }
+        return raw;
+    }
+
+    private static List<Group> rgbGroups(Frame frame, List<EvidenceSamFusion.Mask> raw,
+                                         int rgbCount, double[] whole, double[] surface) {
+        // Isolated v10 baseline: stateless, with no known detections.
+        List<EvidenceSamFusion.Candidate> baseline =
+                EvidenceSamFusion.select(frame.width, frame.height, raw);
+        List<Group> ranked = promote(frame, baseline, rgbCount, whole, surface);
+        ranked.removeIf(g -> frame.planeMean(g.bits(frame), g.area(frame)) >= .80);
+        return dedup(frame, ranked, whole, surface);
+    }
+
     /** v16 preserves the v10 envelope and all members when promoting a matching raw seed. */
     private static List<Group> promote(Frame frame, List<EvidenceSamFusion.Candidate> baseline,
                                        int count, double[] whole, double[] surface) {
@@ -127,6 +260,7 @@ final class ResearchSamPolicy {
                 }
             }
             Group old = new Group(i, box, members(candidate.members()));
+            old.baselineOrder = candidate.members();
             if (match == null) groups.add(old);
             else match.absorb(old);
         }
@@ -348,6 +482,8 @@ final class ResearchSamPolicy {
     private static final class Group {
         final int seed;
         final BitSet members;
+        // Frozen v25 preserves input member order only on its no-op (n < 2) path.
+        private List<Integer> baselineOrder;
         Box box;
         private BitSet foreground;
         private long[] packed;
@@ -358,6 +494,19 @@ final class ResearchSamPolicy {
             this.box = box;
             this.members = members == null ? new BitSet() : members;
             if (members == null) this.members.set(seed);
+        }
+
+        int[] orderedMembers() {
+            int[] result = new int[members.cardinality()];
+            if (baselineOrder != null) {
+                for (int i = 0; i < result.length; i++) result[i] = baselineOrder.get(i);
+            } else {
+                int j = 0;
+                for (int i = members.nextSetBit(0); i >= 0; i = members.nextSetBit(i + 1)) {
+                    result[j++] = i;
+                }
+            }
+            return result;
         }
 
         void absorb(Group other) {

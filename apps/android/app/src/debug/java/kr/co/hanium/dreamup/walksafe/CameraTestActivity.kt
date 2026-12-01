@@ -6,7 +6,6 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.RectF
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
@@ -57,6 +56,9 @@ import kr.co.hanium.dreamup.walksafe.device.AndroidDeviceCheckAuthority
 import kr.co.hanium.dreamup.walksafe.network.GatewaySessionProcessCoordinator
 import kr.co.hanium.dreamup.walksafe.runtime.vision.remote.*
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
+import kr.co.hanium.dreamup.walksafe.depth.DetectionCandidate
+import kr.co.hanium.dreamup.walksafe.inference.OwnedYuvFrame
+import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.AuxiliaryYolo
 import kr.co.hanium.dreamup.walksafe.inference.AndroidDetectorLoadTiming
 import kr.co.hanium.dreamup.walksafe.inference.AndroidDetectorLoadPhase
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackPolicy
@@ -69,6 +71,7 @@ import kr.co.hanium.dreamup.walksafe.inference.TwoModelRuntimeConfig
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamRuntimeService
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamFrameToken
 import kr.co.hanium.dreamup.walksafe.inference.unknown.FastSamResult
+import kr.co.hanium.dreamup.walksafe.inference.unknown.segmentation.ResearchSamProfiler
 import kr.co.hanium.dreamup.walksafe.runtime.vision.ObstacleRecognitionLog
 import kr.co.hanium.dreamup.walksafe.depth.unknown.FrozenUnknownDepthCapture
 import kr.co.hanium.dreamup.walksafe.depth.unknown.UnknownObjectDepthPipeline
@@ -219,6 +222,19 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private lateinit var surface: GLSurfaceView
     private lateinit var boxes: DebugBboxOverlayView
     private lateinit var unknownBoxes: DebugBboxOverlayView
+    private var helperBoxes: DebugBboxOverlayView? = null
+    private var budgetBoxes: DebugBboxOverlayView? = null
+    private var budgetStatus: TextView? = null
+    private var budgetPreviewExpiryMs = 0L
+    private var budgetRenderPreviousNs = 0L
+    private var budgetRenderWindowStartNs = 0L
+    private var budgetRenderFrames = 0
+    private var budgetRenderMaxGapNs = 0L
+    private val expireBudgetPreview = Runnable {
+        if (SystemClock.elapsedRealtime() >= budgetPreviewExpiryMs) budgetStatus?.visibility = android.view.View.GONE
+    }
+    @Volatile private var homeHelper: AuxiliaryYolo? = null
+    private val helperDepth by lazy { PrimaryDepthState(0, lane = "helper") }
     private lateinit var unknownStatus: TextView
     private lateinit var feedbackStatus: TextView
     private val feedback = CameraTestFeedbackCoordinator()
@@ -262,7 +278,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
     private var auxiliaryRetryRequested = false
     private var unknownPipeline = UnknownObjectDepthPipeline(SystemClock::elapsedRealtime)
     private var primaryDepth = PrimaryDepthState(0)
-    private class PrimaryDepthState(private val epoch: Int) {
+    private class PrimaryDepthState(private val epoch: Int, private val lane: String = "primary") {
         private var pipelineGeneration = 0
         var geometryId: String? = null
         var pipeline = createPipeline()
@@ -278,7 +294,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             sourceGate = CameraTestDepthSourceGate()
         }
         private fun createPipeline() = ObjectDepthRuntimePipeline(
-            tracker = ObjectTracker(trackIdPrefix = "camera-$epoch-primary-$pipelineGeneration-"),
+            tracker = ObjectTracker(trackIdPrefix = "camera-$epoch-$lane-$pipelineGeneration-"),
             rawDepthMotionOnly = true,
             messagePolicy = MessagePolicy(config = MessagePolicyConfig(
                 rateLimit = MessageRateLimitConfig(0L, 0L, 0L))),
@@ -368,6 +384,11 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         }
         boxes = DebugBboxOverlayView.homeCamera(this)
         unknownBoxes = DebugBboxOverlayView.homeCamera(this, FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS)
+        if (BuildConfig.KAKAO_NAVIGATION_ORIGIN.isNotBlank() && !BuildConfig.WALKSAFE_KAKAO_OSM_ROUTING) {
+            helperBoxes = DebugBboxOverlayView.homeCamera(this)
+            homeHelper = AuxiliaryYolo(applicationContext, SystemClock::elapsedRealtime,
+                diagnoseColumns = recognitionLog != null, lane = "aux_yolo_home") { recognitionLog?.invoke(it) }
+        }
         unknownStatus = TextView(this).apply {
             text = "FastSAM 준비 중"
             textSize = 15f
@@ -388,6 +409,16 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             setPadding(18, 12, 18, 12)
         }
         val controls = LinearLayout(this).apply {
+            if (BuildConfig.WALKSAFE_FASTSAM_BUDGET_SEM8) {
+                budgetBoxes = DebugBboxOverlayView.homeCamera(
+                    this@CameraTestActivity, FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS)
+                budgetStatus = TextView(this@CameraTestActivity).apply {
+                    textSize = 13f
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(0xcc000000.toInt())
+                    visibility = android.view.View.GONE
+                }.also { addView(it) }
+            }
             orientation = LinearLayout.VERTICAL
             addView(unknownStatus)
             addView(feedbackStatus)
@@ -414,7 +445,9 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                 }
                 addView(surface, FrameLayout.LayoutParams(-1, -1))
                 addView(boxes, FrameLayout.LayoutParams(-1, -1))
+                helperBoxes?.let { addView(it, FrameLayout.LayoutParams(-1, -1)) }
                 addView(unknownBoxes, FrameLayout.LayoutParams(-1, -1))
+                budgetBoxes?.let { addView(it, FrameLayout.LayoutParams(-1, -1)) }
             }
             addView(preview, FrameLayout.LayoutParams(-1, -1))
             addView(status, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -594,6 +627,25 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         } else auxiliaryPacing.cancel(token.sessionEpoch, token.frameId)
                     }
                 }
+                override fun onBudgetPreview(capture: UnknownCapture, preview: ResearchSamProfiler.BudgetPreview) {
+                    if (!unknownCaptureLive(capture)) return
+                    val token = preview.token()
+                    val mapped = CameraScenePresentation.budgetSamAdditions(capture.view, preview.additions())
+                    runOnUiThread {
+                        if (!unknownCaptureLive(capture) ||
+                            !token.isFreshAt(SystemClock.elapsedRealtimeNanos(), FastSamRuntimeService.HOME_DISPLAY_MAX_AGE_MS)
+                        ) return@runOnUiThread
+                        budgetBoxes?.updateMapped(mapped, token.frameId, token.capturedElapsedNs / 1_000_000L,
+                            sourceComplete = true, animate = false)
+                        budgetStatus?.apply {
+                            text = "FastSAM 묶음 ${preview.rgbGroups()}개 · 추가 ${mapped.size}개 (경고 아님)"
+                            visibility = android.view.View.VISIBLE
+                        }
+                        budgetPreviewExpiryMs = token.capturedElapsedNs / 1_000_000L + 2_000L
+                        feedbackHandler.removeCallbacks(expireBudgetPreview)
+                        feedbackHandler.postDelayed(expireBudgetPreview, (budgetPreviewExpiryMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                    }
+                }
                 override fun onError(error: Throwable) {
                     auxiliaryPacing.cancelService(epoch)
                     Log.e("WalkSafeCameraTest", "FastSAM failed", error)
@@ -647,6 +699,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             objectPresentation.clear()
             unknownUiPresentation.clear()
             boxes.clear()
+            helperBoxes?.clear()
             unknownBoxes.clear()
             feedback.clear(CameraTestFeedbackCoordinator.Source.PRIMARY)
             feedback.clear(CameraTestFeedbackCoordinator.Source.UNKNOWN)
@@ -1005,6 +1058,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         primaryOverlayCapture = null
         unknownOverlay = null
         boxes.clear()
+        helperBoxes?.clear()
         unknownBoxes.clear()
         if (camera != null) {
             runCatching { measureCameraStep("session_pause", closingSessionEpoch) { camera.pause() } }
@@ -1020,6 +1074,8 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         ++handoffWaitSerial
         waitingHandoff = null
         generation++
+        homeHelper?.close()
+        homeHelper = null
         primaryInferencePacing.reset()
         auxiliaryPacing.reset()
         loadObservations.close()
@@ -1125,6 +1181,28 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             "$generation:${unknownGeometryGeneration.get()}:$primaryCandidate")
     }
 
+    private fun recordBudgetRenderFrame(epoch: Int) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        val gap = now - budgetRenderPreviousNs
+        if (budgetRenderPreviousNs == 0L || gap > 5_000_000_000L) {
+            budgetRenderWindowStartNs = now
+            budgetRenderFrames = 0
+            budgetRenderMaxGapNs = 0L
+        } else {
+            budgetRenderFrames++
+            budgetRenderMaxGapNs = maxOf(budgetRenderMaxGapNs, gap)
+            val windowNs = now - budgetRenderWindowStartNs
+            if (windowNs >= 2_000_000_000L) {
+                Log.i("WalkSafeSamTemporal", "BUDGET_RENDER camera=HOME generation=$epoch frames=$budgetRenderFrames " +
+                    "window_ms=${windowNs / 1_000_000L} max_gap_ms=${budgetRenderMaxGapNs / 1_000_000L}")
+                budgetRenderWindowStartNs = now
+                budgetRenderFrames = 0
+                budgetRenderMaxGapNs = 0L
+            }
+        }
+        budgetRenderPreviousNs = now
+    }
+
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val camera = session ?: return
@@ -1148,6 +1226,7 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             background.draw(frame, texture)
             if (frame.timestamp <= lastFrame) return
             lastFrame = frame.timestamp
+            if (BuildConfig.WALKSAFE_FASTSAM_BUDGET_SEM8) recordBudgetRenderFrame(epoch)
             val model = detector?.takeIf { preparedCameraGeneration == epoch }
                 ?: run { recordCameraLoad(frame.timestamp); return }
             val choice = jointChoice ?: return
@@ -1317,17 +1396,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                         val presentationRegions = ArrayList<CameraObjectPresentation.Region>(result.detections.size)
                         val mapped = result.detections.mapIndexed { index, item ->
                             val rect = item.bboxNorm
-                            val corners = listOf(point(view, rect.x, rect.y),
-                                point(view, rect.x + rect.width, rect.y),
-                                point(view, rect.x, rect.y + rect.height),
-                                point(view, rect.x + rect.width, rect.y + rect.height))
                             val output = depthByDetection?.get(index)
                             presentationRegions.add(CameraObjectPresentation.Region(rect, output?.trackId,
                                 output.trustedPresentationDistanceM(), item.detectionConfidence))
-                            val label = HomeCameraCaptions.yolo(item.className, output, homeFullEstimates?.get(index))
-                            DebugBboxOverlayView.DebugOverlayBox(RectF(corners.minOf { it.first },
-                                corners.minOf { it.second }, corners.maxOf { it.first }, corners.maxOf { it.second }),
-                                label, false, item.className, trackKey = output?.trackId)
+                            CameraScenePresentation.homeYoloBox(view, item, output, homeFullEstimates?.get(index))
                         }
                         val presentationCapture = CameraObjectPresentation.Capture(epoch, frameId, capturedMs, geometryId)
                         val now = SystemClock.elapsedRealtime()
@@ -1355,6 +1427,11 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
                                     capturedMs, now, geometryId, outputs))
                                 updateFeedback()
                             }
+                        }
+                        if (fullPrimaryResult) {
+                            offerHomeHelper(ownedImage, result.detections, capturedSnapshot, mapper, view, epoch,
+                                trackingGeometryGeneration, geometryId, frameId, capturedMs, turns,
+                                tracking == "TRACKING", model, choice)
                         }
                     } catch (error: Exception) {
                         Log.e("WalkSafeCameraTest", "Object inference failed", error)
@@ -1407,6 +1484,43 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         }
     }
 
+    /** Read the same open Image only if the bounded CPU helper can take it. The helper owns the copy. */
+    private fun offerHomeHelper(
+        image: android.media.Image, primary: List<DetectionCandidate>, depth: DepthFrameSnapshot,
+        mapper: FrozenImageToTextureCoordinateMapper?, view: FloatArray, epoch: Int, geometry: Long,
+        geometryId: String, frameId: Long, capturedMs: Long, turns: Int, tracking: Boolean,
+        model: TfliteAndroidFrameDetector, choice: ValidatedJointRuntimeChoice,
+    ) {
+        val helper = homeHelper ?: return
+        if (!helper.readyForCapture()) return
+        fun current() = foreground && epoch == generation && geometry == unknownGeometryGeneration.get() &&
+            jointChoice === choice && detector === model && thermalThrottled() != true
+        if (!current() || SystemClock.elapsedRealtime() - capturedMs !in 0L..HomeCameraCaptions.DISTANCE_MAX_AGE_MS) return
+        val copy = try {
+            OwnedYuvFrame.copyOf(image)
+        } catch (error: RuntimeException) {
+            helper.captureDenied(frameId, "IMAGE_COPY_${error.javaClass.simpleName}")
+            return
+        }
+        helper.offerFrame(copy, frameId, capturedMs, turns, { primary }, ::current) { candidates ->
+            val estimates = if (mapper != null && tracking && candidates.isNotEmpty()) mutableMapOf<Int, Float>() else null
+            val outputs = if (mapper != null && estimates != null) {
+                val pipeline = helperDepth.forGeometry(geometryId)
+                helperDepth.sourceGate.measure(pipeline, depth, candidates, mapper, frameId, turns, capturedMs,
+                    homeFullEstimates = estimates)
+            } else emptyList()
+            val indexed = cameraTestDepthByDetection(outputs, frameId, candidates.size)
+            val mapped = candidates.mapIndexed { index, item ->
+                CameraScenePresentation.homeYoloBox(view, item, indexed?.get(index), estimates?.get(index), helper = true)
+            }
+            runOnUiThread {
+                if (current() && SystemClock.elapsedRealtime() - capturedMs in 0L..HomeCameraCaptions.DISTANCE_MAX_AGE_MS) {
+                    helperBoxes?.updateMapped(mapped, frameId, capturedMs, sourceComplete = true, animate = false)
+                }
+            }
+        }
+    }
+
     private fun showError(epoch: Int, message: String) = runOnUiThread {
         if (foreground && epoch == generation && jointChoice != null && detector != null) {
             status.text = message
@@ -1452,6 +1566,9 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         override fun run() {
             if (!feedbackLive(generation) || feedbackActuator == null) return
             renderUnknownObjects(SystemClock.elapsedRealtime())
+            if (budgetStatus != null && unknownRuntime.service?.latestBudgetPreview() == null) {
+                budgetStatus?.visibility = android.view.View.GONE
+            }
             updateFeedback()
             feedbackHandler.postDelayed(this, 200L)
         }
@@ -1580,7 +1697,10 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
             unknownUiPresentation.clear()
             objectPresentation.clear()
             boxes.clear()
+            helperBoxes?.clear()
             unknownBoxes.clear()
+            budgetBoxes?.clear()
+            budgetStatus?.visibility = android.view.View.GONE
             feedback.clear(CameraTestFeedbackCoordinator.Source.PRIMARY)
             feedback.clear(CameraTestFeedbackCoordinator.Source.UNKNOWN)
         }
@@ -1731,9 +1851,6 @@ class CameraTestActivity : Activity(), GLSurfaceView.Renderer {
         it.source.metric && it.confidence.hardGate > 0f && it.confidence.freshnessQuality > 0f
     }?.riskDistanceM?.takeIf { it.isFinite() && it > 0f }?.toDouble()
 
-    private fun point(basis: FloatArray, x: Float, y: Float): Pair<Float, Float> =
-        Pair(basis[0] + x * (basis[2] - basis[0]) + y * (basis[4] - basis[0]),
-            basis[1] + x * (basis[3] - basis[1]) + y * (basis[5] - basis[1]))
 
     /** Sparse read of the actual model input image; does not retain or upload camera pixels. */
     private fun meanLuma(image: android.media.Image): Int {

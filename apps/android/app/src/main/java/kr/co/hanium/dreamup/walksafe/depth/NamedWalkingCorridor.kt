@@ -56,9 +56,7 @@ internal class NamedWalkingCorridor private constructor(
         fun from(snapshot: DepthFrameSnapshot, mapper: FrozenImageToTextureCoordinateMapper,
                  motion: MotionContext): NamedWalkingCorridor? {
             if (!snapshot.hasFreshMetricRawDepth || mapper.frameId != snapshot.frameTimestampNs) return null
-            val pose = motion.copy(cameraPoseEvidence = snapshot.cameraPoseEvidence).reliableCameraPoseEvidence()
-                ?.takeIf { it.timestampMs == snapshot.frameTimestampNs / 1_000_000L } ?: return null
-            val footprint = MeasuredWalkingFootprint.from(pose) ?: return null
+            val footprint = MeasuredWalkingFootprint.fromCapture(snapshot, motion) ?: return null
             return NamedWalkingCorridor(snapshot, mapper, footprint)
         }
     }
@@ -75,6 +73,19 @@ internal class MeasuredWalkingFootprint private constructor(
         if (!(box.x > 0f && box.y > 0f && box.x + box.width < 1f && box.y + box.height < 1f &&
                 box.width > 0f && box.height > 0f)) return null
         return bboxPolygon(box, erosionRatio = 0f)
+    }
+
+    /** Farther warnings require a center inside the measured path, not merely no side veto. */
+    fun containsMeasuredCenter(output: TrackedObjectDepth): Boolean {
+        if (output.timestampMs != timestampMs || output.spatialCoverageLimited) return false
+        val box = output.bboxNorm
+        if (!(box.x > 0f && box.y > 0f && box.x + box.width < 1f && box.y + box.height < 1f &&
+                box.width > 0f && box.height > 0f)) return false
+        val axialM = output.zDistanceM?.takeIf { it.isFinite() && it >= .2f } ?: return false
+        val center = pose.objectCenterInAnchor(output.centerNorm, axialM) ?: return false
+        val delta = center - Vec3(pose.positionX, pose.positionY, pose.positionZ)
+        val ahead = delta.dot(forward)
+        return ahead.isFinite() && UnknownSpatialRelevance.insideMeasuredTravel(delta.dot(lateral), ahead)
     }
 
     fun excludes(corners: List<Point2>, nearest: Float): Boolean {
@@ -94,6 +105,12 @@ internal class MeasuredWalkingFootprint private constructor(
     }
 
     companion object {
+        fun fromCapture(snapshot: DepthFrameSnapshot, motion: MotionContext): MeasuredWalkingFootprint? {
+            val pose = motion.copy(cameraPoseEvidence = snapshot.cameraPoseEvidence).reliableCameraPoseEvidence()
+                ?.takeIf { it.timestampMs == snapshot.frameTimestampNs / 1_000_000L } ?: return null
+            return from(pose)
+        }
+
         fun from(pose: CameraPoseEvidence): MeasuredWalkingFootprint? {
             val travel = pose.measuredTravelVelocityInAnchorMps ?: return null
             val up = pose.gravityUpInAnchor?.takeIf { abs(it.norm() - 1f) <= .01f } ?: return null

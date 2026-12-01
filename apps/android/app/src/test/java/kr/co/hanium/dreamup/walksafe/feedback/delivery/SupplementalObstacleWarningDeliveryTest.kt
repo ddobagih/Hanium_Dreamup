@@ -1,5 +1,6 @@
 package kr.co.hanium.dreamup.walksafe.feedback.delivery
 
+import android.speech.tts.TextToSpeech
 import kr.co.hanium.dreamup.walksafe.depth.MessageLevel
 import kr.co.hanium.dreamup.walksafe.depth.TrackedObjectDepth
 import kr.co.hanium.dreamup.walksafe.depth.UnknownObjectFeedbackBatch
@@ -14,6 +15,8 @@ import kr.co.hanium.dreamup.walksafe.device.WalkRuntimeSafetyStopCause
 import kr.co.hanium.dreamup.walksafe.feedback.*
 import kr.co.hanium.dreamup.walksafe.navigation.TactileFrameFeedbackActuator
 import kr.co.hanium.dreamup.walksafe.session.WalkRuntimeEpoch
+import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningBox
+import kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningHold
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -193,6 +196,58 @@ class SupplementalObstacleWarningDeliveryTest {
         safety.observe(WalkRuntimeSafetyObservation(epoch, f.runtime.now, thermalCritical = true))
         dispatch()
         assertTrue(targets.isEmpty())
+    }
+
+    @Test fun warningBoxAdmissionSurvivesAQueuedEmptyCameraFrameAndHoldsForOneSecond() {
+        val hold = RecognitionWarningHold()
+        var scene = 1
+        val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, now ->
+            val admittedScene = scene
+            assertTrue(hold.admit(RecognitionWarningBox(target.bboxNorm, target.model, target.trackId,
+                target.observedAtMs), now) { scene == admittedScene })
+        }
+        f.runtime.ready()
+        f.onMainThread = false
+        f.deferUiPosts = true
+        val scope = FeedbackRejectionProducerScope(requireNotNull(f.epoch), 4, 7, geometryVersion = 9L)
+        fun offer(output: TrackedObjectDepth?) {
+            val receipt = Any()
+            val panel = scene
+            f.currentReceipt = receipt
+            val current = { f.currentReceipt === receipt }
+            val frame = deliveryFrame(listOfNotNull(output))
+            f.controller.rememberSpeechReadyRiskInput(frame, false, false, current, { false },
+                sourceReceipt = receipt, nowElapsedRealtimeMs = { f.runtime.now })
+            f.coordinator.dispatchFeedback(frame, false, false, f.runtime.now, TactileFrameFeedbackActuator {
+                f.controller.emitConsumedTactileFrameFeedback(it, scope, current, current) { panel == scene }
+            })
+        }
+
+        val warning = f.measurement()
+        offer(warning)
+        f.runtime.advanceBy(33L)
+        offer(null) // The receipt advances before either warning publication or speech queue runs.
+        f.onMainThread = true
+        f.deferUiPosts = false
+        f.uiPosts.removeFirst().invoke()
+        f.riskReevaluations.removeFirst().run()
+        val painted = mutableListOf<String>()
+        fun paint() = hold.paint(f.runtime.now) { painted.add(it.trackId) }
+        assertEquals(1_000L, paint())
+        f.runtime.advanceBy(999L)
+        assertEquals(1L, paint())
+        f.runtime.advanceBy(1L)
+        assertNull(paint())
+        assertEquals(listOf(warning.trackId, warning.trackId), painted)
+        assertTrue(f.runtime.spoken.isEmpty())
+
+        f.onMainThread = false
+        f.deferUiPosts = true
+        offer(f.measurement())
+        scene++ // Closing/reopening the panel invalidates the already queued admission.
+        f.uiPosts.removeFirst().invoke()
+        assertNull(paint())
+        assertEquals(2, painted.size)
     }
 
     @Test fun checkedMeasurementNeedsFiniteConfidenceAndIndependentSameCaptureDepthButNotAStableTrack() {
@@ -471,6 +526,89 @@ class SupplementalObstacleWarningDeliveryTest {
         assertEquals(stop.message, f.runtime.spoken.last().message)
     }
 
+    @Test fun earlyYoloNeverPreemptsNavigationAndItsHapticsCannotDelayANearWarning() {
+        val f = fixture()
+        f.runtime.acceptsVibration = true
+        var navCompleted = false
+        assertEquals(NavigationSpeechDispatchResult.ACCEPTED,
+            f.actor.speakNavigation("계속 직진하세요.", onCompleted = { navCompleted = true }))
+        val nav = f.runtime.spoken.single()
+        f.runtime.start(nav.id)
+
+        val early = requireNotNull(f.publish(f.earlyMeasurement()))
+        assertTrue(early.isEarlyMeasuredYoloWarning())
+        assertEquals(listOf(nav), f.runtime.spoken)
+        assertEquals(0, f.runtime.stops)
+        assertEquals(1, f.runtime.vibrationCalls)
+        assertFalse(f.policy.obstacleSpeechAllowed(f.runtime.now, earlyYolo = true))
+        assertTrue(f.policy.obstacleSpeechAllowed(f.runtime.now))
+        assertFalse(f.events.any { it.startsWith("gateway:") })
+
+        f.runtime.done(nav.id)
+        assertTrue(navCompleted)
+        f.runtime.advanceBy(33L)
+        val urgent = requireNotNull(f.publish(f.measurement()))
+        assertFalse(urgent.isEarlyMeasuredYoloWarning())
+        assertFalse(f.policy.hasClaimedFeedbackDelivery(early))
+        assertEquals(TextToSpeech.QUEUE_FLUSH, f.runtime.spoken.last().queueMode)
+        assertEquals(2, f.runtime.vibrationCalls)
+    }
+
+    @Test fun urgentWarningCanReplaceSpokenEarlyYoloEvenWithTheSameTrackAndText() {
+        val f = fixture()
+        val nearStarts = mutableListOf<Long>()
+        f.onSupplementalStart(nearStarts)
+        val early = requireNotNull(f.publish(f.earlyMeasurement()))
+        val earlySpeech = f.runtime.spoken.single()
+        assertEquals(TextToSpeech.QUEUE_ADD, earlySpeech.queueMode)
+        f.runtime.start(earlySpeech.id)
+        assertTrue(nearStarts.isEmpty())
+        assertFalse(f.policy.obstacleSpeechAllowed(f.runtime.now, earlyYolo = true))
+        assertTrue(f.policy.obstacleSpeechAllowed(f.runtime.now))
+
+        f.runtime.advanceBy(33L)
+        val urgent = requireNotNull(f.publish(f.measurement()))
+        val urgentSpeech = f.runtime.spoken.last()
+        assertEquals(early.trackId, urgent.trackId)
+        assertEquals(earlySpeech.message, urgentSpeech.message)
+        assertNotEquals(earlySpeech.id, urgentSpeech.id)
+        assertEquals(TextToSpeech.QUEUE_FLUSH, urgentSpeech.queueMode)
+        f.runtime.start(urgentSpeech.id)
+        assertEquals(listOf(f.runtime.now), nearStarts)
+    }
+
+    @Test fun earlyYoloRevalidatesTheCenterBeforeNativeSpeechAndHaptics() {
+        val f = fixture()
+        f.runtime.acceptsVibration = true
+        f.runtime.onFocusRequest = { f.screenCenterAllowed = false }
+        val early = requireNotNull(f.publish(f.earlyMeasurement()))
+        assertTrue(f.runtime.spoken.isEmpty())
+        assertEquals(0, f.runtime.vibrationCalls)
+        assertFalse(f.policy.hasClaimedFeedbackDelivery(early))
+        assertTrue(f.policy.obstacleSpeechAllowed(f.runtime.now, earlyYolo = true))
+    }
+
+    @Test fun earlyYoloStillRejectsUnreliableReprojectedOrExpiredMeasurements() {
+        val f = fixture()
+        val early = f.earlyMeasurement()
+        assertNull(f.publish(early.copy(confidence = early.confidence.copy(hardGate = 0f))))
+        assertNull(f.publish(early.copy(depthReprojected = true)))
+        assertNull(f.publish(early.copy(riskDistanceM = 4.01f)))
+        f.runtime.advanceBy(DEMO_MEASURED_WARNING_MAX_AGE_MS + 1)
+        assertNull(f.publish(early))
+        assertTrue(f.runtime.spoken.isEmpty())
+        assertEquals(0, f.runtime.vibrationCalls)
+    }
+
+    @Test fun fastSamDoesNotInheritTheEarlyYoloDistanceBand() {
+        val f = fixture()
+        val sam = f.earlyMeasurement().copy(className = UnknownObjectFeedbackPolicy.CLASS_NAME, trackId = "unknown:1:7")
+        assertEquals(MeasuredProximityRejection.OUTSIDE_2_5M,
+            sam.copy(riskDistanceM = 2.51f).measuredProximityRejection(f.runtime.now))
+        assertNull(sam.proximityFeedbackOutput(f.runtime.now))
+        assertNotNull(sam.copy(riskDistanceM = 2.5f).proximityFeedbackOutput(f.runtime.now))
+    }
+
     @Test fun warningTraceSeparatesYoloHapticRejectionFromAcceptedSpeech() {
         val boxes = mutableListOf<SelectedMeasuredWarning>()
         val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, _ -> boxes += target }
@@ -490,11 +628,12 @@ class SupplementalObstacleWarningDeliveryTest {
     }
 
 
-    @Test fun receiptReevaluationCoalescesToLatestCaptureOnTheUiTail() {
+    @Test fun visualAdmissionsSurviveReceiptReplacementWhileSpeechUsesTheLatestCapture() {
         val published = mutableListOf<String>()
         val f = RiskFixture(WalkSafeFeedbackPolicy(proximityOnly = true)) { target, _ -> published += target.trackId }
         f.runtime.ready()
         f.onMainThread = false
+        f.deferUiPosts = true
         val scope = FeedbackRejectionProducerScope(requireNotNull(f.epoch), 4, 7, geometryVersion = 9L)
         fun offer(track: String): Any {
             val receipt = Any()
@@ -515,10 +654,13 @@ class SupplementalObstacleWarningDeliveryTest {
         assertTrue(published.isEmpty())
         assertEquals(1, f.riskReevaluations.size)
         f.onMainThread = true
+        f.deferUiPosts = false
+        while (f.uiPosts.isNotEmpty()) f.uiPosts.removeFirst().invoke()
+        assertEquals(listOf("superseded", "latest"), published)
         f.riskReevaluations.removeFirst().run()
         assertSame(latest, f.lastDispatchedReceipt)
         assertEquals(1, f.frameDispatches)
-        assertEquals(listOf("latest"), published)
+        assertEquals(listOf("superseded", "latest"), published)
         assertEquals(PROXIMITY_WARNING_MESSAGE, f.runtime.spoken.single().message)
         assertTrue(f.riskReevaluations.isEmpty())
     }
@@ -574,6 +716,9 @@ class SupplementalObstacleWarningDeliveryTest {
             sourceValidUntilElapsedRealtimeMs = runtime.now + DEMO_MEASURED_WARNING_MAX_AGE_MS,
             sourceMaxAgeMs = DEMO_MEASURED_WARNING_MAX_AGE_MS)
     }
+
+    private fun RiskFixture.earlyMeasurement() = measurement().copy(riskDistanceM = 4f,
+        inMeasuredEarlyYoloCorridor = true)
 
     private fun RiskFixture.structured(level: MessageLevel) = measurement().let { measured ->
         measured.copy(riskDistanceM = 1f, confidence = measured.confidence.copy(sourceQuality = .95f),

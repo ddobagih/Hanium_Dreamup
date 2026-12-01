@@ -8,8 +8,6 @@ import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
-import java.util.concurrent.CancellationException
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -59,25 +57,18 @@ class BackendWalkingRouteClient(
     fun fetchRouteCall(
         session: GatewayFieldSession,
         request: WalkingRouteRequest,
-    ): CancellableNetworkCall<WalkingRoute> =
-        fetchRouteCall(session, request, routeProvider).withDeadline(NAVIGATION_CALL_DEADLINE_MS)
-
-    private fun fetchRouteCall(
-        session: GatewayFieldSession,
-        request: WalkingRouteRequest,
-        provider: String,
     ): CancellableNetworkCall<WalkingRoute> {
         val relay = kakaoOrigin
         val endpoint = (relay ?: session.gatewayBaseUrl.trimEnd('/')) + "/api/navigation/walking"
         val wireRequest = if (relay == null) request else request.copy(priority = KAKAO_ACCESSIBLE_PRIORITY)
         val body = wireRequest.toJson(includeNames = relay == null).apply {
             if (relay != null) put("turn_clock_hours", true)
-            if (provider == OSM_WALKING_PROVIDER) put("route_provider", OSM_WALKING_PROVIDER)
+            if (routeProvider == OSM_WALKING_PROVIDER) put("route_provider", OSM_WALKING_PROVIDER)
         }.toString()
         val call = if (relay == null) transport.postCall(endpoint, body, session)
             else transport.postKakaoCall(endpoint, body)
-        return call
-            .map { response -> parseWalkingRoute(JSONObject(response), wireRequest, provider) }
+        return call.map { response -> parseWalkingRoute(JSONObject(response), wireRequest, routeProvider) }
+            .withDeadline(NAVIGATION_CALL_DEADLINE_MS)
     }
 
     fun searchDestinations(
@@ -115,61 +106,9 @@ class BackendWalkingRouteClient(
         }
         val call = if (relay == null) transport.getCall(endpoint, session) else transport.getKakaoCall(endpoint)
         val expectedProvider = if (relay == null) TMAP_POI_PROVIDER else KAKAO_POI_PROVIDER
-        val searchCall = call.map { response ->
+        return call.map { response ->
             parseDestinationSearchResponse(JSONObject(response), safeQuery, safeLimit, expectedProvider)
-        }
-        val resultCall = if (routeProvider == OSM_WALKING_PROVIDER && origin != null &&
-            origin.latitude in 36.1404..36.1412 && origin.longitude in 128.3958..128.3966
-        ) {
-            withCampusKakaoEndpoint(searchCall, session, origin)
-        } else searchCall
-        return resultCall.withDeadline(NAVIGATION_CALL_DEADLINE_MS)
-    }
-
-    /** Bind the validated endpoint once; initial routes and reroutes keep their own live origins. */
-    private fun withCampusKakaoEndpoint(
-        searchCall: CancellableNetworkCall<DestinationSearchResponse>,
-        session: GatewayFieldSession,
-        origin: RoutePoint,
-    ): CancellableNetworkCall<DestinationSearchResponse> {
-        val active = AtomicReference<CancellableNetworkCall<*>>(searchCall)
-        lateinit var combined: CancellableNetworkCall<DestinationSearchResponse>
-        combined = CancellableNetworkCall(
-            executeBlock = {
-                val search = searchCall.execute()
-                if (combined.isCancelled()) throw CancellationException("network call cancelled")
-                val hallIndex = search.results.indexOfFirst {
-                    it.resultType == "poi" && it.id == "17563291" &&
-                        it.point.latitude == 36.1458591848598 && it.point.longitude == 128.392785370132
-                }
-                if (hallIndex == -1) {
-                    search
-                } else {
-                    val hall = search.results[hallIndex]
-                    val kakaoCall = fetchRouteCall(
-                        session, WalkingRouteRequest(origin, hall.point), KAKAO_WALKING_PROVIDER,
-                    )
-                    active.set(kakaoCall)
-                    // Cancellation may have hit the completed search leg before the handoff.
-                    if (combined.isCancelled()) {
-                        kakaoCall.cancel()
-                        throw CancellationException("network call cancelled")
-                    }
-                    val endpoint = kakaoCall.execute().polyline.last().copy(name = hall.point.name)
-                    val results = search.results.toMutableList()
-                    results[hallIndex] = hall.copy(
-                        point = endpoint,
-                        distanceM = routePointDistanceM(origin, endpoint).roundToInt(),
-                        distanceSource = DestinationDistanceSource.STRAIGHT_LINE,
-                        coordinateEvidence = null, // Kakao's POI evidence is not evidence for the route vertex.
-                    )
-                    search.copy(results = results)
-                }
-            },
-            cancelBlock = { active.get().cancel() },
-            rejectLateResult = true,
-        )
-        return combined
+        }.withDeadline(NAVIGATION_CALL_DEADLINE_MS)
     }
 
     private fun WalkingRouteRequest.toJson(includeNames: Boolean): JSONObject {

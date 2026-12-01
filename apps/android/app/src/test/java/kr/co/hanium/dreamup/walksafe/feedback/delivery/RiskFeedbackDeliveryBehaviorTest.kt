@@ -519,6 +519,8 @@ internal class RiskFixture(
     var measuredDisplayScopeCurrent = true
     var screenCenterAllowed = true
     var onMainThread = true
+    var deferUiPosts = false
+    val uiPosts = ArrayDeque<() -> Unit>()
     val riskReevaluations = ArrayDeque<Runnable>()
     var safetyDecision: (Long) -> WalkRuntimeSafetyDecision = {
         WalkRuntimeSafetyDecision(WalkRuntimeSafetyDisposition.ALLOW_SAFETY_OUTPUT, epoch)
@@ -557,7 +559,11 @@ internal class RiskFixture(
             "nowMs"->{clockReads++;runtime.now};"isMainThread"->onMainThread;"hasTerminalView"->true
             "postRiskReevaluation"->{riskReevaluations.addLast(a[0] as Runnable);null}
             "removeRiskReevaluation"->{riskReevaluations.remove(a[0] as Runnable);null}
-            "runOnUiThread"->{@Suppress("UNCHECKED_CAST") (a[0] as ()->Unit).invoke();null}
+            "runOnUiThread"->{
+                @Suppress("UNCHECKED_CAST") val action = a[0] as () -> Unit
+                if (deferUiPosts) uiPosts.addLast(action) else action()
+                null
+            }
             "postTerminal"->{timers[a[0] as Runnable]=a[1] as Long;null}
             "removeTerminal"->{timers.remove(a[0]);null}
             else->error(n)

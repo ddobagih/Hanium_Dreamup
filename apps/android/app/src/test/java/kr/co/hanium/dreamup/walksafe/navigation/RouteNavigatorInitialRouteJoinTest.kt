@@ -37,9 +37,6 @@ class RouteNavigatorInitialRouteJoinTest {
         val update = sample(navigator, point)
         assertWaiting(update)
         assertEquals(NEAR_DESTINATION_UNVERIFIED_JOIN_MESSAGE, update.instruction)
-        val confirmation = requireNotNull(navigator.routeCommandToken())
-        assertTrue(navigator.canConfirmNearbyArrival(confirmation, 1_100L))
-        assertFalse(navigator.canConfirmNearbyArrival(confirmation, 1_000L + LocationTrustConfig().maxAgeMs + 1L))
         assertFalse(navigator.confirmArrival().arrived)
         assertFalse(navigator.requestArrivalConfirmation(1_100L).arrived)
         assertEquals(UNVERIFIED_ROUTE_JOIN_MESSAGE,
@@ -48,10 +45,6 @@ class RouteNavigatorInitialRouteJoinTest {
         assertTrue(diagnostic, "destination_distance_m=0.0 remaining_route_m=unknown gps_accuracy_m=5.0" in diagnostic)
         assertTrue(diagnostic, "reason=initial_route_join_pending" in diagnostic)
         assertFalse(diagnostic, "37.0002" in diagnostic || "127.00195" in diagnostic)
-        navigator.onPositioningEvidenceInterrupted()
-        assertFalse(navigator.canConfirmNearbyArrival(confirmation, 1_100L))
-        sample(navigator, point.copy(elapsedRealtimeMs = 2_000L))
-        assertTrue(navigator.canConfirmNearbyArrival(requireNotNull(navigator.routeCommandToken()), 2_100L))
     }
 
     @Test fun unjoinedRecoveryDoesNotClaimProximityFromAnInaccurateOrConflictingFix() {

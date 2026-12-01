@@ -249,6 +249,48 @@ class FramePipelineControllerTest {
         }
     }
 
+    @Test fun bothOriginalYoloLanesUseTheKakaoOnlyFourMeterMeasuredCorridor() {
+        for (auxiliary in listOf(false, true)) {
+            fun draw(depthMm: Int = 4_000, enabled: Boolean = true, travel: Vec3? = Vec3(0f, 0f, -1f),
+                     cameraMatched: Boolean = true, screenMapped: Boolean = true): Fixture =
+                Fixture(exactCaptureProximity = true, earlyYoloProximity = enabled).apply {
+                    frame.tracking = true
+                    navigationActive = true
+                    assertTrue(publishExactPerson(99_900L, 100L, depthMm = depthMm, mapCapture = screenMapped,
+                        fullTimestampNs = if (cameraMatched) 890_000_000L else 889_000_000L,
+                        box = RectNorm(.35f, .35f, .3f, .3f), travel = travel))
+                    if (auxiliary) {
+                        val capture = synthesis.detectionSnapshot
+                        assertTrue(synthesis.publishSourceSnapshot(DetectionSnapshot.empty(), null, null))
+                        synthesis.publishAuxiliarySnapshot(capture, 4, epoch)
+                    }
+                    this.draw()
+                }
+
+            val inRange = draw()
+            val warning = requireNotNull(inRange.dispatched).guidance.outputs.single()
+            assertEquals(PROXIMITY_WARNING_MESSAGE, warning.userFacing.message)
+            assertEquals(4f, requireNotNull(warning.riskDistanceM), .001f)
+            assertEquals(101_900L, warning.sourceValidUntilElapsedRealtimeMs)
+            assertTrue(warning.inMeasuredEarlyYoloCorridor)
+            assertTrue(inRange.proximityGateRead)
+            assertTrue(requireNotNull(inRange.result).guidance.outputs.isEmpty())
+            assertNull(inRange.report?.automaticOutput)
+
+            for ((rejected, reason) in listOf(
+                draw(4_010) to "OUTSIDE_4M",
+                draw(enabled = false) to "OUTSIDE_2_5M",
+                draw(travel = Vec3(.4f, 0f, -1f)) to "EARLY_YOLO_CORRIDOR_UNPROVEN",
+                draw(travel = null) to "EARLY_YOLO_CORRIDOR_UNPROVEN",
+                draw(cameraMatched = false) to null,
+                draw(screenMapped = false) to "SCREEN_CENTER_DENIED",
+            )) {
+                assertTrue(reason, requireNotNull(rejected.dispatched).guidance.outputs.isEmpty())
+                if (reason != null) assertTrue(reason, rejected.warningLogs.any { it.endsWith("reason=$reason") })
+            }
+        }
+    }
+
     @Test fun originalCaptureFallbackDoesNotWarnForTheSameObjectMeasuredOutsideTheCorridor() {
         val f = Fixture(exactCaptureProximity = true).apply {
             frame.tracking = true
@@ -502,7 +544,7 @@ class FramePipelineControllerTest {
         assertEquals(0, other.gateTextReads)
     }
 
-    private class Fixture(private val exactCaptureProximity: Boolean = false) {
+    private class Fixture(private val exactCaptureProximity: Boolean = false, earlyYoloProximity: Boolean = false) {
         val trace = mutableListOf<String>(); val ui = ArrayDeque<() -> Unit>()
         val warningLogs = mutableListOf<String>()
         val epoch = WalkRuntimeEpoch("walk", 7L); val lease = Any(); val receipt = Any(); val lock = Any()
@@ -553,7 +595,8 @@ class FramePipelineControllerTest {
             override fun ownsFrame(generation: Int, epoch: WalkRuntimeEpoch): Boolean { assertTrue(Thread.holdsLock(lock)); return current }
             override fun userStepLengthM() = .65f
             override fun retireUnstartedFeedback(trackPrefix: String) {}
-        }, clock::elapsedRealtimeMs, InterFrameDetectionTracker(VisualTrackingConfig(backend = VisualTrackingBackend.PATCH_DIAGNOSTIC)))
+        }, clock::elapsedRealtimeMs, InterFrameDetectionTracker(VisualTrackingConfig(backend = VisualTrackingBackend.PATCH_DIAGNOSTIC)),
+            earlyYoloProximity = earlyYoloProximity)
         val runtime = object : FrameRuntimePeer<Any, Boolean> {
             override fun runtimePurpose(purpose: Boolean) = purpose
             override fun startupConfirmed() = startup
@@ -738,14 +781,19 @@ class FramePipelineControllerTest {
                                rawTimestampNs: Long? = null, rawDepthMm: Int = 0,
                                fullTimestampNs: Long = cameraImageId, depthCropOffset: Float = 0f,
                                box: RectNorm = RectNorm(boxX, .1f, .4f, .5f), className: String = "person",
-                               warningOnly: Boolean = false): Boolean {
+                               warningOnly: Boolean = false, travel: Vec3? = null): Boolean {
             val id = frameId
             if (mapCapture) geometry.captureScreenMapping(FakeFrame().apply { timeNs = id }, id, capturedAtMs, geometryVersion)
+            val pose = travel?.let {
+                CameraPoseEvidence(7L, id / 1_000_000L, 0f, 1.5f, 0f, 0f, 0f, -1f,
+                    CameraImageProjection(100, 100, 100f, 100f, 50f, 50f, 1f, 0f, 0f, 0f, 1f, 0f),
+                    gravityUpInAnchor = Vec3(0f, 1f, 0f), measuredTravelVelocityInAnchorMps = it)
+            }
             val depth = DepthFrameSnapshot(id, rawTimestampNs?.let { DepthImage16(100, 100, IntArray(10_000) { rawDepthMm }) },
                 rawTimestampNs?.let { ConfidenceImage8(100, 100, ByteArray(10_000) { 255.toByte() }) },
                 DepthImage16(100, 100, IntArray(10_000) { depthMm }),
                 rawDepthTimestampNs = rawTimestampNs, rawConfidenceTimestampNs = rawTimestampNs,
-                fullDepthTimestampNs = fullTimestampNs, cameraImageTimestampNs = cameraImageId)
+                fullDepthTimestampNs = fullTimestampNs, cameraImageTimestampNs = cameraImageId, cameraPoseEvidence = pose)
             val mapper = FrozenImageToTextureCoordinateMapper(id, requireNotNull(FrozenImageToDepthTransform.create(id,
                 listOf(Point2(depthCropOffset, 0f), Point2(1f + depthCropOffset, 0f),
                     Point2(depthCropOffset, 1f), Point2(1f + depthCropOffset, 1f)),

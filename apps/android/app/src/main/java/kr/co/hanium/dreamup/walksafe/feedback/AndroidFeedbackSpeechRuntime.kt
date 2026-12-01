@@ -21,6 +21,7 @@ import java.util.Locale
 import kr.co.hanium.dreamup.walksafe.BuildConfig
 import kr.co.hanium.dreamup.walksafe.voice.KoreanOfflineVoiceSelection
 import kr.co.hanium.dreamup.walksafe.voice.selectInstalledOfflineKoreanVoice
+import org.json.JSONObject
 
 /** Android effects only. Admission, engine generations and terminal ownership stay in the actuator. */
 internal class AndroidFeedbackSpeechRuntime(context: Context) : FeedbackSpeechRuntime {
@@ -61,7 +62,17 @@ internal class AndroidFeedbackSpeechRuntime(context: Context) : FeedbackSpeechRu
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
         }
-        return textToSpeech.speak(message, queueMode, params, utteranceId)
+        val result = textToSpeech.speak(message, queueMode, params, utteranceId)
+        if (BuildConfig.DEBUG && BuildConfig.DEBUG_KAKAO_STANDALONE) {
+            val kind = speechOutputKindOf(utteranceId)
+            if (kind == SpeechOutputKind.NAVIGATION || kind == SpeechOutputKind.RISK) {
+                val text = message.take(512)
+                logSpeechEvent("native_submit kind=$kind native_result=$result " +
+                    "queue_mode=$queueMode truncated=${text.length != message.length} text=${JSONObject.quote(text)}",
+                    utteranceId)
+            }
+        }
+        return result
     }
 
     override fun stop() {
@@ -125,7 +136,7 @@ internal class AndroidFeedbackSpeechRuntime(context: Context) : FeedbackSpeechRu
 
     override fun logSpeechEvent(event: String, utteranceId: String?) {
         if (!BuildConfig.DEBUG) return
-        // IDs contain only priority, monotonic time and sequence; never record spoken text.
+        // Debug phrases go to Android logcat only; consent-bound records carry outcomes without text.
         Log.d("WalkSafeVoiceOutput", "event=$event utterance=${utteranceId ?: "none"}")
     }
 

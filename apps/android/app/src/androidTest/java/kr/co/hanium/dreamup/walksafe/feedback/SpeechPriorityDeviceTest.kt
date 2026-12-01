@@ -87,9 +87,9 @@ class SpeechPriorityDeviceTest {
         message,onCompleted=t::complete,onFailed=t::fail,onCancelled=t::cancel,requiresExplicitTerminalCallback=true)
     private fun report(s:String)=instrumentation.sendStatus(0,Bundle().apply{putString("stream","SPEECH_PRIORITY $s\n")})
 
-    @Test fun overlappingMeasuredTargetsPaintBothModelColorsAfterViewportResize() = main {
+    @Test fun overlappingMeasuredTargetsPaintBothModelColorsAcrossFrameAndViewportChanges() = main {
         val context = instrumentation.targetContext
-        val overlay = kr.co.hanium.dreamup.walksafe.DebugBboxOverlayView(context)
+        val overlay = kr.co.hanium.dreamup.walksafe.DebugBboxOverlayView.recognitionWarnings(context)
         overlay.layout(0, 0, 240, 260)
         val moment = SystemClock.elapsedRealtime()
         val rect = RectNorm(42f / 240f, 70f / 260f, 120f / 240f, 130f / 260f)
@@ -97,24 +97,26 @@ class SpeechPriorityDeviceTest {
             rect, SelectedMeasuredWarning.Model.FASTSAM, "sam", moment)
         val yolo = kr.co.hanium.dreamup.walksafe.ui.RecognitionWarningBox(
             rect, SelectedMeasuredWarning.Model.YOLO, "yolo", moment)
-        var ownsSam = true
-        assertTrue(overlay.showRecognitionWarning(sam) { ownsSam })
-        assertTrue(overlay.showRecognitionWarning(yolo) { true })
+        var sceneCurrent = true
+        assertTrue(overlay.showRecognitionWarning(sam) { sceneCurrent })
+        assertTrue(overlay.showRecognitionWarning(yolo) { sceneCurrent })
         val bitmap = android.graphics.Bitmap.createBitmap(480, 390, android.graphics.Bitmap.Config.ARGB_8888)
         try {
             val canvas = android.graphics.Canvas(bitmap)
             overlay.draw(canvas)
             assertEquals(0xff00e676.toInt(), bitmap.getPixel(42, 128))
             assertEquals(0xffff9800.toInt(), bitmap.getPixel(39, 128))
+            overlay.updateMapped(emptyList(), sourceFrameId = 2,
+                sourceCapturedAtElapsedRealtimeMs = SystemClock.elapsedRealtime())
             overlay.layout(0, 0, 480, 390)
             bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
             overlay.draw(canvas)
             assertEquals(0xff00e676.toInt(), bitmap.getPixel(84, 192))
             assertEquals(0xffff9800.toInt(), bitmap.getPixel(81, 192))
-            ownsSam = false
+            sceneCurrent = false
             bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
             overlay.draw(canvas)
-            assertEquals(0xff00e676.toInt(), bitmap.getPixel(84, 192))
+            assertEquals(android.graphics.Color.TRANSPARENT, bitmap.getPixel(84, 192))
             assertEquals(android.graphics.Color.TRANSPARENT, bitmap.getPixel(81, 192))
         } finally {
             overlay.clear()

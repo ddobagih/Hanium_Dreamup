@@ -390,6 +390,22 @@ class DetectorRuntimeSupervisorTest {
     }
 
     @Test
+    fun configuredRecognitionAgeDoesNotExtendTheValidOutputGap() {
+        val supervisor = DetectorRuntimeSupervisor(maximumValidOutputGapMs = 800L,
+            maximumCaptureAgeMs = kr.co.hanium.dreamup.walksafe.runtime.vision.frame.OBJECT_RECOGNITION_MAX_AGE_MS,
+            ownsCurrentWork = { true })
+        val slow = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.empty(), 1_000L, 3_000L)
+        assertTrue(slow.freshOutputAccepted)
+        assertEquals(KEEP, slow.action)
+
+        val stale = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.empty(), 1_000L, 3_001L)
+        assertFalse(stale.freshOutputAccepted)
+        assertEquals(KEEP, stale.action)
+        val unavailable = supervisor.onDetectorOutput(claim(), AndroidDetectionResult.unavailable(), 3_801L, 3_801L)
+        assertEquals(DetectorRuntimeFailureAction.SAFE_STOP, unavailable.action)
+    }
+
+    @Test
     fun aCompletedExactWarningOnlyCallDoesNotCountAsARegularFreshOutput() {
         val supervisor = DetectorRuntimeSupervisor(maximumValidOutputGapMs = 2_000L,
             maximumCaptureAgeMs = 800L, ownsCurrentWork = { true })

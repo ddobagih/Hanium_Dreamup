@@ -2,6 +2,8 @@ package kr.co.hanium.dreamup.walksafe.runtime.vision.composition
 
 import android.app.Activity
 import android.content.Context
+import kr.co.hanium.dreamup.walksafe.BuildConfig
+import kr.co.hanium.dreamup.walksafe.inference.AUXILIARY_LOAD_RECOVERY_INTERVAL_MS
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryDetectorExecutionOwner
 import kr.co.hanium.dreamup.walksafe.runtime.vision.primary.PrimaryRuntimeCalibrationOwner
 import kr.co.hanium.dreamup.walksafe.runtime.vision.unknown.*
@@ -71,6 +73,8 @@ internal class VisionUnknownComposition<S : Any>(
             warningLog = warningLog(),
             exactCaptureProximity = exactCaptureProximity,
             groupedSamPanel = groupedSamPanel,
+            loadRecoveryIntervalMs = if (BuildConfig.WALKSAFE_FASTSAM_BUDGET_SEM8) 2_000L
+                else AUXILIARY_LOAD_RECOVERY_INTERVAL_MS,
         )
     }
 

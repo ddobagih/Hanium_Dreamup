@@ -60,6 +60,7 @@ internal class UnknownCaptureCoordinator(
     private val warningLog: ((String) -> Unit)? = null,
     private val exactCaptureProximity: Boolean = false,
     private val groupedSamPanel: () -> GroupedSamPanel? = { null },
+    private val loadRecoveryIntervalMs: Long = AUXILIARY_LOAD_RECOVERY_INTERVAL_MS,
     private val detectionInFlight: () -> Boolean,
 ) {
     private val recognitionLog = warningLog?.let { ObstacleRecognitionLog(it, "AR") }
@@ -263,7 +264,7 @@ internal class UnknownCaptureCoordinator(
         val recovery = execution.admission == AuxiliaryInferenceAdmission.LOAD_RECOVERY
         if (!execution.permits(recovery)) { note(RecognitionStageReason.SAM_AUXILIARY_HOLD); return null }
         if (recovery && lastAuxiliaryClaimAtMs >= 0L &&
-            nowMs - lastAuxiliaryClaimAtMs < AUXILIARY_LOAD_RECOVERY_INTERVAL_MS) return null
+            nowMs - lastAuxiliaryClaimAtMs < loadRecoveryIntervalMs) return null
         val context = unknownProcessingContext?.takeIf { it.service === service } ?: return execution.admission
         // Backstop for an owner that terminated without a result callback. Do not invent a latency
         // sample; normal discards carry their actual completion time through onDiscard below.

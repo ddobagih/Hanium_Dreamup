@@ -135,6 +135,44 @@ class DirectionalCrosswalkRouteContractTest {
         assertFalse(navigator.isInstructionCompletionCurrent(next, now))
     }
 
+    @Test fun kakaoCompasslessCrossingOnlyIdentifiesLocationAndWaitsForOutgoingMovement() {
+        val route = decode(payload(213)).copy(provider = KAKAO_WALKING_PROVIDER)
+        var now = 1_000L
+        val nav = RouteNavigator(RouteNavigatorConfig(routeGuideVicinityEnabled = true),
+            nowElapsedRealtimeMs = { now }).apply { setRoute(route) }
+        val guide = route.guidePoints[1].point
+        val outgoing = route.polyline.last()
+        fun observe(point: RoutePoint): RouteNavigatorUpdate {
+            now += 1_000
+            return nav.update(TrustedLocation(point.latitude, point.longitude, 2f, now), now, false,
+                facingObservation = null, facingUnavailableReason = RouteCompassHeadingReason.SENSOR_STALLED)
+        }
+
+        val notice = observe(pointBeforeCrossing(route, 7.4))
+        assertEquals("걸어오던 방향 기준, 3시 방향에 횡단보도가 있습니다. 주변을 직접 확인해 주세요.", notice.instruction)
+        assertNoCrossingCommand(requireNotNull(notice.instruction))
+        assertTrue(nav.reserveInstruction(notice))
+        assertTrue(nav.isInstructionCurrent(notice, now, null))
+        nav.acknowledgeInstruction(notice, now)
+        repeat(4) { assertNull(observe(pointBeforeCrossing(route, 7.4)).instruction) }
+        for (remainingM in listOf(5.0, 2.5, 0.5)) {
+            assertNull(observe(pointBeforeCrossing(route, remainingM)).instruction)
+        }
+        assertNull(observe(interpolate(guide, outgoing, 0.015)).instruction)
+
+        val near = interpolate(guide, outgoing, 0.04)
+        repeat(3) {
+            val stationary = observe(near)
+            assertNull(stationary.instruction)
+        }
+        val next = observe(interpolate(guide, outgoing, 0.065))
+        assertEquals("crosswalk_passed", next.reason)
+        assertNull(next.guideIndex)
+        assertEquals("가던 방향으로 계속 가세요.", next.instruction)
+        assertTrue(nav.reserveInstruction(next))
+        assertTrue(nav.isInstructionCurrent(next, now, null))
+    }
+
     @Test
     fun alignedCrosswalkGivesTheNextActionAtTheFieldDistanceWithoutConfirmingPassage() {
         val route = capturedRoute()

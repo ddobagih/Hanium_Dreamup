@@ -320,7 +320,16 @@ class UnknownCaptureCoordinatorTest {
     }
 
     @Test fun recoveryYieldsToHeatBeforeDispatchAndCanRetryAfterItsBoundedInterval() {
-        val f = Fixture(nativeEnabled = true, queueFrames = true, allowSubmission = true)
+        verifyHotRecoveryBoundary(3_000L)
+    }
+
+    @Test fun shorterRecoveryIntervalStillYieldsToHeatAndWaitsTwoSeconds() {
+        verifyHotRecoveryBoundary(2_000L)
+    }
+
+    private fun verifyHotRecoveryBoundary(intervalMs: Long) {
+        val f = Fixture(nativeEnabled = true, queueFrames = true, allowSubmission = true,
+            loadRecoveryIntervalMs = intervalMs)
         val service = f.startService()
         try {
             f.execution = UnknownCaptureExecutionObservation(false, AuxiliaryInferenceAdmission.LOAD_RECOVERY)
@@ -331,10 +340,10 @@ class UnknownCaptureCoordinatorTest {
             assertFalse(f.coordinator.blocksPrimaryAdmission)
             assertEquals(0L, service.stats().admitted)
             f.execution = UnknownCaptureExecutionObservation(false, AuxiliaryInferenceAdmission.LOAD_RECOVERY)
-            f.queueCapture(service, 2_999L)
+            f.queueCapture(service, intervalMs - 1L)
             f.tasks.removeAt(0).run()
             assertEquals(1, f.evidenceCopies)
-            f.queueCapture(service, 3_000L)
+            f.queueCapture(service, intervalMs)
             assertTrue(f.coordinator.blocksPrimaryAdmission)
             assertEquals(2, f.evidenceCopies)
         } finally { f.services.closeActiveForDetector(); service.releasedFuture().get(3, TimeUnit.SECONDS) }
@@ -371,6 +380,7 @@ class UnknownCaptureCoordinatorTest {
         private val allowSubmission: Boolean = false, private val measuredMask: Boolean = false,
         private val regionalSurface: Boolean = false,
         private val exactCaptureProximity: Boolean = false,
+        private val loadRecoveryIntervalMs: Long = 3_000L,
     ) : UnknownCaptureClock {
         var nowMs = 100_100L
         var authorityReads = 0
@@ -469,7 +479,7 @@ class UnknownCaptureCoordinatorTest {
                 override fun cancelFeedbackForTrackPrefix(prefix: String) {}
                 override fun retireTerminalFeedbackForTrackPrefix(prefix: String) {}
                 override fun observeLoad(nowMs: Long, normal: Boolean, completion: RuntimeLoadCompletion) { loadCompletions += completion }
-            }, services, exactCaptureProximity = exactCaptureProximity) { false }
+            }, services, exactCaptureProximity = exactCaptureProximity, loadRecoveryIntervalMs = loadRecoveryIntervalMs) { false }
         fun startService(): FastSamRuntimeService<UnknownRuntimeAttachment> {
             services.startForWalk(UnknownWalkingSource(Any(), Any(), "runtime", 1L, WalkRuntimeEpoch("walk", 1L)) { true }, { TwoModelRuntimeConfig("test", null, TwoModelRuntimeConfig.UNIFIED_MODEL_KEY,
                 null, null, null, null) }, { RuntimeCandidate(RuntimeBackend.CPU, 1) })

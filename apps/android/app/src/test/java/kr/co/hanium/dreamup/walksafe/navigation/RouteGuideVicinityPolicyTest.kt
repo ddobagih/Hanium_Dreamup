@@ -119,6 +119,39 @@ class RouteGuideVicinityPolicyTest {
         assertNull(update(nav, outgoing, nowMs = 10_000L, heading = 180.0).guideIndex)
     }
 
+    @Test fun kakaoWithoutCompassSpeaksOneTurnAndOnlyContinuesAfterPairedOutgoingFix() {
+        val route = cornerRoute().copy(provider = KAKAO_WALKING_PROVIDER)
+        val nav = navigator(route)
+        fun observe(at: Long, raw: RoutePoint, filtered: RoutePoint = raw): RouteNavigatorUpdate =
+            nav.update(fix(raw, at, 2f), at, false, FilteredRoutePosition(filtered, 2.0, at),
+                facingUnavailableReason = RouteCompassHeadingReason.SENSOR_STALLED)
+
+        val approach = observe(1_000L, point(70.0))
+        assertFalse(approach.instruction.orEmpty().contains("꺾으세요"))
+        val turn = observe(4_000L, point(75.0))
+        assertEquals("걸어오던 방향 기준, 3시 방향으로 꺾으세요.", turn.instruction)
+        assertTrue(nav.reserveInstruction(turn))
+        assertTrue(nav.isInstructionCurrent(turn, 4_000L, null))
+        nav.acknowledgeInstruction(turn, 4_000L)
+
+        for (time in 5_000L..9_000L step 1_000L) {
+            val stationary = observe(time, point(75.0))
+            assertEquals(0, stationary.guideIndex)
+            assertNull(stationary.instruction)
+        }
+        val mismatched = observe(12_000L, point(80.0), point(80.0, -4.0))
+        assertEquals(0, mismatched.guideIndex)
+        assertNull(mismatched.instruction)
+        val moving = observe(15_000L, point(80.0, -7.0))
+        assertEquals("compassless_turn_exit", moving.reason)
+        assertEquals("가던 방향으로 계속 가세요.", moving.instruction)
+        assertTrue(nav.reserveInstruction(moving))
+        assertTrue(nav.isInstructionStartContextCurrent(moving, 15_000L))
+        assertTrue(nav.isInstructionCurrent(moving, 15_000L, null))
+        nav.acknowledgeInstruction(moving, 15_000L)
+        assertNull(observe(17_000L, point(80.0, -9.0)).instruction)
+    }
+
     @Test fun completedClockTurnDoesNotRepeatAndSplitOutgoingLegAdvancesByMeasurement() {
         val route = cornerRoute().copy(
             polyline = listOf(point(0.0), point(80.0), point(80.0, -2.0), point(80.0, -80.0)),
